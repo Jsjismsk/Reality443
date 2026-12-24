@@ -1,4 +1,5 @@
 import base64
+import datetime as dt
 import contextlib
 import fcntl
 import getpass
@@ -839,6 +840,7 @@ def tailerror():
             if j.get("msg") in (
                 "certificate obtained successfully",
                 "certificate renewed successfully",
+                "using config from file",
             ):
                 return ""
             if j.get("level") not in ("error", "fatal") and not j.get("error"):
@@ -853,8 +855,41 @@ def tailerror():
                 continue
             msg = l
         msg = re.sub(r"https?://[^ ]+", "[url]", msg)
-        return re.sub(r"[A-Za-z0-9_-]{30,}", "[hidden]", " ".join(msg.split()))[:420]
+        msg = re.sub(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+", "[email]", msg)
+        safe = re.sub(r"[A-Za-z0-9_-]{30,}", "[hidden]", " ".join(msg.split()))
+        if "retry after" in safe.lower() and len(safe) > 420:
+            deadline = re.search(r"retry after [0-9: -]+ UTC", safe, re.I)
+            if deadline:
+                return (
+                    safe[:110]
+                    + " … "
+                    + safe[max(0, deadline.start() - 150) : deadline.end()]
+                )
+        return safe[:420]
     return ""
+
+
+def issuance_failure(message):
+    """Return a terminal error for this attempt only when the CA gives a deadline."""
+    lower = message.lower()
+    if not ("http 429" in lower or "ratelimited" in lower):
+        return ""
+    match = re.search(
+        r"retry after (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC", message, re.I
+    )
+    if not match:
+        return ""
+    try:
+        stamp = dt.datetime.fromisoformat(match[1]).replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return ""
+    if stamp.timestamp() <= time.time():
+        return ""
+    local = stamp.astimezone(dt.timezone(dt.timedelta(hours=8)))
+    return (
+        f"证书签发已受限（HTTP 429）。北京时间 {local:%Y-%m-%d %H:%M:%S} 后可运行 r4 repair。"
+        "请保留当前安装和证书目录，勿反复卸载或重新申请。"
+    )
 
 
 def waitweb(domain, port, seconds):
@@ -877,8 +912,20 @@ def waitweb(domain, port, seconds):
         if n % 4 == 0 or elapsed >= seconds:
             say(f"端口 {port} 已等 {elapsed} 秒，{last}")
             msg = tailerror()
+            if seconds and port == webport():
+                blocked = issuance_failure(msg)
+                if blocked:
+                    raise RuntimeError(blocked)
             if msg and msg != seen:
-                say("最近的 Caddy 错误：" + msg)
+                if (
+                    "certificate not found" in msg.lower()
+                    and "downloading certificate chain" in msg.lower()
+                ):
+                    warn(
+                        "域名验证后，签发机构暂时未返回证书链（404）。正在等待 Caddy 自动重试，请勿重装。"
+                    )
+                else:
+                    say("最近的 Caddy 错误：" + msg)
                 seen = msg
             if (
                 elapsed >= 5
@@ -1577,6 +1624,24 @@ def reload_node():
     launch()
 
 
+def keep_issuer(d):
+    # Carry the existing R4-managed ACME issuer across protocol changes.
+    previous = root / "Caddyfile"
+    if not previous.is_file():
+        return False
+    match = re.search(
+        r"(?m)^        issuer acme https://acme\.zerossl\.com/v2/DV90 \{\n            email [A-Za-z0-9_+.-]+@[A-Za-z0-9.-]+$",
+        previous.read_text(),
+    )
+    if not match:
+        return False
+    path = d / "Caddyfile"
+    body = path.read_text()
+    require(body.count("        issuer acme {") == 1, "无法保留原签发配置，已停止。")
+    path.write_text(body.replace("        issuer acme {", match[0]))
+    return True
+
+
 def change_protocol(mode, index=0, port=None, source=""):
     require(not (root / ".stopped").exists(), "请先启动节点后再修改协议。")
     domain = domain_of(root)
@@ -1600,6 +1665,7 @@ def change_protocol(mode, index=0, port=None, source=""):
             current,
             isolated=(root / "subscriptions").is_dir(),
         )
+        contact = keep_issuer(d)
         prepare_caddy(d, root / "caddy")
         preflight(d)
         user = service_user("hy2" if "hy2" in modes(d) else "other")
@@ -1609,7 +1675,11 @@ def change_protocol(mode, index=0, port=None, source=""):
         }
         paths[root / "xray.json"] = ((d / "xray.json").read_bytes(), 0o640, user)
         for n in ["Caddyfile", "caddy.json"]:
-            paths[root / n] = ((d / n).read_bytes(), 0o644, None)
+            paths[root / n] = (
+                (d / n).read_bytes(),
+                0o640 if contact else 0o644,
+                "r443web" if contact else None,
+            )
         paths[XRAY_UNIT] = (
             unit(
                 "r443-xray", "xray", "run -c /opt/reality443/xray.json", user
