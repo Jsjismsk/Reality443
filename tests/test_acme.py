@@ -30,3 +30,32 @@ class Issuance(unittest.TestCase):
                 (d / "Caddyfile").write_text(email)
                 self.assertTrue(m.keep_issuer(new))
                 self.assertEqual((new / "Caddyfile").read_text(), email)
+
+    def test_rate_limit_is_domain_specific(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log"
+            log.write_text(
+                '{"identifier":"old.example.org","error":"HTTP 429 rateLimited retry after 2099-12-25 01:56:37 UTC"}\n'
+            )
+            self.assertIn("09:56:37", m.prior_limit("old.example.org", log))
+            self.assertEqual(m.prior_limit("new.example.org", log), "")
+
+    def test_healthy_certificate_requires_no_request(self):
+        with (
+            patch.object(m, "existing_cert", return_value=True),
+            patch.object(m, "acme_helper") as h,
+        ):
+            m.ensure_certificate("example.org")
+            h.assert_not_called()
+
+    def test_blocked_domain_does_not_start_caddy(self):
+        with (
+            patch.object(m, "existing_cert", return_value=False),
+            patch.object(m, "prior_limit", return_value="HTTP 429"),
+            patch.object(m, "acme_helper") as helper,
+            patch.object(m, "rc") as service,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "429"):
+                m.ensure_certificate("blocked.example.org")
+            helper.assert_not_called()
+            service.assert_not_called()

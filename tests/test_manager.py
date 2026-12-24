@@ -383,3 +383,54 @@ class Profiles(unittest.TestCase):
         undo.assert_called_once()
         self.assertFalse(target.exists() or node.exists() or alias.is_symlink())
         self.assertTrue(keep.exists())
+
+    def test_domain_preserves_credentials(self):
+        for mode in m.LABELS:
+            initial = m.make_pair("local.example.org", "xray", mode)
+            before = json.dumps(initial)
+            c, ib = m.retarget([initial], "local.example.org", "other.example.org")[0]
+            self.assertNotIn("local.example.org", json.dumps([c, ib]))
+            self.assertEqual(
+                json.dumps([c, ib]),
+                before.replace("local.example.org", "other.example.org"),
+            )
+            self.assertEqual(urlsplit(m.link_for(c)).hostname, "other.example.org")
+
+    def test_change_domain_failed_download_and_resume(self):
+        d = self.d
+        m.promote(d)
+        m.add_peer(d, self.peer)
+        token = m.feed(d).name
+        (d / "www/index.html").write_text("custom page")
+        for key in ["XRAY_UNIT", "XRAY_LOG"]:
+            f = d / key
+            f.write_text("initial")
+            self.mock(m, key, f)
+        self.mock(m.system, "enabled", return_value=False)
+        self.mock(m, "existing_cert", return_value=False)
+        self.mock(m, "ensure_certificate", side_effect=[RuntimeError("404"), None])
+        self.mock(m, "restore_services")
+        self.mock(m, "reload_node")
+        self.mock(m, "verify_feed")
+        self.mock(m, "preflight")
+        self.mock(m, "summary")
+        self.mock(m, "warn")
+        self.mock(m, "ok")
+        self.mock(m.shutil, "chown")
+        self.mock(m.os, "chown")
+        self.mock(
+            m,
+            "prepare_caddy",
+            side_effect=lambda p, b: (p / "caddy.json").write_text("{}"),
+        )
+        with self.assertRaisesRegex(RuntimeError, "404"):
+            m.change_protocol(None, None, new_domain="other.example.org")
+        self.assertEqual(m.domain_of(d), "local.example.org")
+        self.assertEqual(m.records(d), [self.own, self.peer])
+        m.change_protocol(None, None, new_domain="other.example.org")
+        self.assertEqual(
+            m.records(d),
+            [self.own.replace("local.example.org", "other.example.org"), self.peer],
+        )
+        self.assertEqual(m.subscription(d), "https://other.example.org/" + token)
+        self.assertEqual((d / "www/index.html").read_text(), "custom page")

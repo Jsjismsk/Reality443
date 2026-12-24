@@ -33,10 +33,11 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
+ACME_HASHES = json.loads(Path(__file__).with_name("acme-sha256.json").read_text())
 cmd = "menu"
 root = Path("/opt/reality443")
 units = ["r443-web", "r443-xray"]
@@ -1201,42 +1202,117 @@ def optimize():
         raise
 
 
-def maybe_recover(domain):
-    try:
-        page(domain, webport())
-        return
-    except (OSError, RuntimeError):
-        pass
-    logpath = Path("/var/log/r443-web.log")
-    if not logpath.is_file():
-        return
-    with logpath.open("rb") as f:
-        f.seek(max(0, logpath.stat().st_size - 65536))
-        data = f.read().decode(errors="replace")
-    seg = data.split("using config from file")[-1]
-    eligible = "job failed" in seg and (
-        "Certificate not found" in seg
-        or "authorizations for these identifiers not found" in seg
-    )
-    if not eligible or any(
-        t in seg.lower()
-        for t in [
-            "ratelimited",
-            "too many certificates",
-            "retry-after",
-            "http 429",
-            "certificate obtained successfully",
-        ]
+LE_ISSUER = "acme-v02.api.letsencrypt.org-directory"
+
+
+def acme_helper():
+    name = "r4-acme-linux-" + artifacts[platform.machine()][2]
+    expected = ACME_HASHES[name]
+    target = root / "r4-acme"
+    if (
+        target.is_file()
+        and not target.is_symlink()
+        and hashlib.sha256(target.read_bytes()).hexdigest() == expected
     ):
+        return target
+    local = Path(__file__).resolve().parent / name
+    with tempfile.TemporaryDirectory(dir=root) as td:
+        tmp = Path(td) / name
+        if (
+            local.is_file()
+            and hashlib.sha256(local.read_bytes()).hexdigest() == expected
+        ):
+            shutil.copyfile(local, tmp)
+        else:
+            say("正在下载并校验 R4 证书签发工具。")
+            download(
+                f"https://github.com/Jsjismsk/Reality443/releases/download/v{VERSION}/{name}",
+                expected,
+                tmp,
+            )
+        tmp.chmod(0o755)
+        os.replace(tmp, target)
+    system.restore_labels(target)
+    return target
+
+
+def existing_cert(domain):
+    base = root / "state/data/caddy/certificates" / LE_ISSUER / domain
+    return all((base / (domain + ext)).is_file() for ext in (".crt", ".key", ".json"))
+
+
+def prior_limit(domain, log=Path("/var/log/r443-web.log")):
+    if not log.is_file():
+        return ""
+    with log.open("rb") as f:
+        f.seek(max(0, log.stat().st_size - 262144))
+        records = f.read().decode(errors="replace").splitlines()
+    for line in reversed(records):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        message = str(entry.get("error", ""))
+        if entry.get("identifier") != domain and "[" + domain + "]" not in message:
+            continue
+        if entry.get("msg") in (
+            "certificate obtained successfully",
+            "certificate renewed successfully",
+        ):
+            return ""
+        blocked = issuance_failure(message)
+        if blocked:
+            return blocked
+    return ""
+
+
+def ensure_certificate(domain):
+    if existing_cert(domain):
         return
-    stamp = root / ".acme-retry"
-    if stamp.exists() and time.time() - stamp.stat().st_mtime < 1800:
-        return
-    stamp.touch(mode=0o600)
-    say(
-        "证书订单下载或确认失败，已停止重试。保留证书账户，重启 Caddy 一次。30 分钟内不会再次自动重启。"
-    )
-    require(rc(units[0], "restart") == 0, "无法重新启动网页服务。")
+    checkpoint = root / "state/data/caddy/r4-orders" / domain / "order.json"
+    if not checkpoint.exists():
+        blocked = prior_limit(domain)
+        require(not blocked, blocked)
+    program = acme_helper()
+    if rc(units[0], "status", True) == 0:
+        # Never run two ACME clients for the same site.
+        for u in reversed(units):
+            if rc(u, "status", True) == 0:
+                require(rc(u, "stop") == 0, "停止原服务失败。")
+    say("检查已保存的订单。HTTP-01 需要 TCP 80 可达。")
+    family = socket.AF_INET6 if bind_address() == "::" else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("::" if family == socket.AF_INET6 else "0.0.0.0", 80))
+        sock.listen(64)
+        fd = sock.fileno()
+        result = sp.run(
+            [str(program), domain, str(fd)],
+            cwd=root / "state",
+            user="r443web",
+            group="r443web",
+            extra_groups=[],
+            pass_fds=(fd,),
+            timeout=390,
+            stderr=sp.PIPE,
+            text=True,
+            env={"PATH": os.environ["PATH"], "HOME": str(root / "state")},
+        )
+    if result.returncode:
+        error = result.stderr.strip()
+        note = issuance_failure(error)
+        if note:
+            raise RuntimeError(note)
+        if error.startswith("ACME HTTP 404"):
+            raise RuntimeError(
+                "证书链仍未就绪，订单和密钥已保留。请稍后再次执行相同命令，继续下载。"
+            )
+        raise RuntimeError(
+            (error[:260] or "签发进程退出") + "。请检查 DNS 和端口 80，保留现有配置。"
+        )
+    require(existing_cert(domain), "未检测到完整证书，已停止。")
 
 
 def diagnose():
@@ -1289,25 +1365,12 @@ def gates(domain):
 
 def launch():
     domain = host((root / "domain").read_text())
+    if "issuer acme {" in (root / "Caddyfile").read_text():
+        ensure_certificate(domain)
     if rc(units[0], "status", True) != 0:
         require(rc(units[0], "start") == 0, "Caddy 启动失败。请运行 r4 diagnose。")
     say(f"检查 Caddy 的域名证书和本机 {webport()} 首页。")
-    maybe_recover(domain)
-    try:
-        waitweb(domain, webport(), 150)
-    except RuntimeError:
-        before = (
-            (root / ".acme-retry").stat().st_mtime_ns
-            if (root / ".acme-retry").exists()
-            else None
-        )
-        maybe_recover(domain)
-        if (
-            not (root / ".acme-retry").exists()
-            or (root / ".acme-retry").stat().st_mtime_ns == before
-        ):
-            raise
-        waitweb(domain, webport(), 150)
+    waitweb(domain, webport(), 30)
     if rc(units[1], "status", True) != 0:
         preflight(root)
         require(rc(units[1], "start") == 0, "Xray 启动失败。请运行 r4 diagnose。")
@@ -1326,17 +1389,7 @@ def launch():
         summary(root, share=True)
 
 
-def install(domain, mode, primary, port=None, source=""):
-    system.validate()
-    require(platform.machine() in artifacts, "仅支持 x86_64 和 aarch64。")
-    require(not root.exists() and not root.is_symlink(), "拒绝覆盖已有目录。")
-    available(mode, port)
-    for u in units:
-        require(not system.exists(u), "已有同名服务 " + u)
-        for loc in ["/var/log/" + u + ".log"]:
-            require(not os.path.lexists(loc), "拒绝覆盖 " + loc)
-    for user in ["r443web", "r443x"]:
-        setupuser(user)
+def check_dns(domain):
     ips = {a[4][0] for a in socket.getaddrinfo(domain, 443, 0, socket.SOCK_STREAM)}
     require(ips, "请配置本机的 A 或 AAAA 记录。")
     for addr in ips:
@@ -1349,6 +1402,21 @@ def install(domain, mode, primary, port=None, source=""):
                 s.bind((addr, 0))
             except OSError:
                 raise RuntimeError("域名 A / AAAA 记录必须直接指向本机地址。")
+    return sorted(ips)
+
+
+def install(domain, mode, primary, port=None, source=""):
+    system.validate()
+    require(platform.machine() in artifacts, "仅支持 x86_64 和 aarch64。")
+    require(not root.exists() and not root.is_symlink(), "拒绝覆盖已有目录。")
+    available(mode, port)
+    for u in units:
+        require(not system.exists(u), "已有同名服务 " + u)
+        for loc in ["/var/log/" + u + ".log"]:
+            require(not os.path.lexists(loc), "拒绝覆盖 " + loc)
+    for user in ["r443web", "r443x"]:
+        setupuser(user)
+    check_dns(domain)
     if not system.systemd and not shutil.which("setcap"):
         system.install("caps")
     if not root.parent.exists():
@@ -1642,10 +1710,66 @@ def keep_issuer(d):
     return True
 
 
-def change_protocol(mode, index=0, port=None, source=""):
+def retarget(items, old, new):
+    for c, ib in items:
+        require(c["server"] == old, "节点域名与配置不一致。")
+        c["server"] = new
+        if c["name"].startswith(old):
+            c["name"] = new + c["name"][len(old) :]
+        for field_name in ("sni", "servername"):
+            if field_name in c:
+                c[field_name] = new
+        settings = ib["streamSettings"]
+        if profile(c) == "xhttp":
+            c["xhttp-opts"]["host"] = new
+            settings["xhttpSettings"]["host"] = new
+        if "realitySettings" in settings:
+            settings["realitySettings"]["serverNames"] = [new]
+        if profile(c) == "hy2":
+            cert = settings["tlsSettings"]["certificates"][0]
+            for key in ("certificateFile", "keyFile"):
+                cert[key] = cert[key].replace(
+                    "/" + old + "/" + old + ".", "/" + new + "/" + new + "."
+                )
+    return items
+
+
+def change_domain():
+    previous = domain_of(root)
+    name = host(ask("新域名，不带 https:// 或端口"))
+    require(name != previous, "当前已使用该域名。可执行 r4 repair 恢复未完成的签发。")
+    ips = check_dns(name)
+    field("原域名", previous)
+    field("新域名", name, "cyan")
+    field("解析", ", ".join(ips))
+    warn("将短暂停止服务并更新节点地址。保留密钥、路径和网站，客户端需要重新导入。")
+    if feed(root):
+        warn("订阅域名也会变化，请重新复制订阅地址。")
+    if ask("确认更换域名？[y/N]").lower() != "y":
+        return
+    change_protocol(None, None, new_domain=name)
+    ok("域名已更新。用 r4 link 获取链接，主节点用 r4 sub 获取订阅地址。")
+
+
+def restore_services(active, enabled):
+    for u in reversed(units):
+        if system.systemd or rc(u, "status", True) == 0:
+            require(rc(u, "stop") == 0, "回退时停止服务失败。")
+    system.reload()
+    for u in units:
+        if system.enabled(u) != enabled[u]:
+            sub(system.boot(u, enabled[u]))
+        if active[u]:
+            require(rc(u, "start") == 0, "恢复原服务失败。")
+
+
+def change_protocol(mode, index=0, port=None, source="", new_domain=None):
     require(not (root / ".stopped").exists(), "请先启动节点后再修改协议。")
     domain = domain_of(root)
     current = pairs(root)
+    if new_domain:
+        retarget(current, domain, new_domain)
+        domain = new_domain
     peers = peers_of(root) if feed(root) else []
     if index is not None:
         require(0 <= index < len(current), "请选择要修改的协议。")
@@ -1665,14 +1789,22 @@ def change_protocol(mode, index=0, port=None, source=""):
             current,
             isolated=(root / "subscriptions").is_dir(),
         )
-        contact = keep_issuer(d)
+        contact = keep_issuer(d) if not new_domain else False
         prepare_caddy(d, root / "caddy")
-        preflight(d)
+        if new_domain:
+            active = {u: rc(u, "status", True) == 0 for u in units}
+            enabled = {u: system.enabled(u) for u in units}
+            if not existing_cert(domain_of(root)):
+                active = {u: False for u in units}
+        else:
+            preflight(d)
         user = service_user("hy2" if "hy2" in modes(d) else "other")
         paths = {
             root / n: ((d / n).read_bytes(), 0o600, None)
             for n in ["client.txt", "client.yaml"]
         }
+        if new_domain:
+            paths[root / "domain"] = ((d / "domain").read_bytes(), 0o600, None)
         paths[root / "xray.json"] = ((d / "xray.json").read_bytes(), 0o640, user)
         for n in ["Caddyfile", "caddy.json"]:
             paths[root / n] = (
@@ -1698,6 +1830,14 @@ def change_protocol(mode, index=0, port=None, source=""):
         }
         oldlog = log.stat()
         try:
+            if new_domain:
+                ensure_certificate(domain)
+                preflight(d)
+                paths[root / "xray.json"] = (
+                    (d / "xray.json").read_bytes(),
+                    0o640,
+                    user,
+                )
             for p, data in paths.items():
                 atomic(p, *data)
             shutil.chown(log, user=user, group=user)
@@ -1713,11 +1853,14 @@ def change_protocol(mode, index=0, port=None, source=""):
             os.chown(log, oldlog.st_uid, oldlog.st_gid)
             if feed(root):
                 publish(root, peers)
-            reload_node()
+            if new_domain:
+                restore_services(active, enabled)
+            else:
+                reload_node()
             sync_firewall()
             ok("已恢复原配置。")
             raise
-    summary(root, bool(mode))
+    summary(root, bool(mode or new_domain))
 
 
 DEFAULT = {"enc": 8444, "ss2022": 8388, "socks5": 1080}
@@ -2824,6 +2967,8 @@ def action(name):
     if name == "install":
         return wizard()
     require((root / "domain").is_file(), "请先完成安装。")
+    if name == "domain":
+        return change_domain()
     if name == "site":
         return site_menu()
     if name == "role":
@@ -2890,6 +3035,7 @@ def menu():
                     "6": ("repair", "启动或继续签发证书"),
                     "7": ("network", "网络调优与撤销"),
                     "8": ("stop", "停止服务"),
+                    "D": ("domain", "更换域名，保留凭据"),
                     "W": ("site", "查看网址、目录或替换首页"),
                 }
                 if feed(root):
@@ -2958,6 +3104,7 @@ def help_text():
         ("r4 sub", "主节点订阅地址"),
         ("r4 peers", "从节点管理"),
         ("r4 protocol", "添加、切换或删除协议"),
+        ("r4 domain", "更换域名并签发证书"),
         ("r4 web", "查询网址、网页目录与首页文件"),
         ("r4 webroot", "只打印目录路径"),
         ("r4 site", "替换或恢复首页"),
