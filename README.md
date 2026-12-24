@@ -1,73 +1,106 @@
 # R4 · Reality443
 
-Linux 多协议节点与 Realm 转发管理工具，提供中文彩色菜单。用一台机器运行多个节点协议，或让它只负责 Realm 端口转发。安装后输入 **`r4`** 打开菜单。
+R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-## 第一次安装
+[Download v1.2.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.0/Reality443-v1.2.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.0)
 
-请用 root 登录，或在支持 sudo 的机器上执行 `sudo -i`。服务器需要能访问本机软件源、GitHub 和 GitHub Raw。支持 x86_64 和 aarch64，系统 Python 至少 3.9。
+## Install
 
-| 系统 | 包管理器 | 服务管理 |
-|---|---|---|
-| Alpine Linux 3.24 | apk | OpenRC |
-| Debian 12、13 | APT | systemd |
-| Ubuntu 22.04、24.04、26.04 LTS | APT | systemd |
-| Rocky Linux 9、10 | DNF | systemd |
+Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw and the system package repositories. R4 requires Python 3.9 or later and a running service manager.
 
-AlmaLinux、CentOS Stream、RHEL 和 Fedora 也走 DNF 适配，需系统提供相应软件包。未启用 systemd 的精简容器不适合运行此脚本。
+| Distribution | Packages | Services | If curl is missing |
+|---|---|---|---|
+| Alpine Linux 3.24 | apk | OpenRC | `apk add --no-cache ca-certificates curl` |
+| Debian 12 or 13 | APT | systemd | `apt-get update && apt-get install -y ca-certificates curl` |
+| Ubuntu 22.04, 24.04 or 26.04 LTS | APT | systemd | `apt-get update && apt-get install -y ca-certificates curl` |
+| Rocky Linux 9 or 10 | DNF | systemd | `dnf install -y ca-certificates curl` |
 
-**通用安装命令**
+The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://raw.githubusercontent.com/Jsjismsk/Reality443/v1.1.1/install.sh -o /root/r4-install.sh && sh /root/r4-install.sh
+curl -fLsS --retry 3 https://raw.githubusercontent.com/Jsjismsk/Reality443/v1.2.0/install.sh -o /root/r4-install.sh &&
+sh /root/r4-install.sh
 ```
 
-系统缺少 curl 时，先按对应发行版准备下载工具。
+The installer checks the manager's SHA-256 digest, installs it at `/usr/local/bin/r443` and creates the `r4` command. Use `sudo /usr/local/bin/r4` if your sudo path excludes that directory.
 
-| 系统 | 命令 |
+- To install the manager without entering the menu, run `sh /root/r4-install.sh --menu-only` after downloading the installer.
+- To use the manager bundled in the release ZIP, extract it and run `sh install.sh --local` from the extracted directory. Dependencies and service binaries still require network access.
+
+## Language
+
+The menu opens in English by default. Press **L** or run `r4 lang` to choose English, Chinese or Russian. You can also set the language directly with `r4 lang en`, `r4 lang zh` or `r4 lang ru`. R4 remembers the selection.
+
+## Set up a node
+
+1. Point a domain's A or AAAA records directly at the server. Disable CDN proxying. Each published address must belong to this host. IPv6 requires dual-stack sockets.
+2. Allow TCP ports 80 and 443, plus any additional protocol ports below, in the provider firewall and host firewall. Check that no other process uses them.
+3. Run `r4 install`. Choose **Primary** to publish a subscription or **Secondary** to share individual links. Select a protocol and enter the domain.
+4. After the checks pass, copy the entire URI into a compatible client. `r4 status` lists the protocol numbers. `r4 link` prints the first URI and `r4 link 2` prints the second.
+
+**Keep all links private.** A node URI contains credentials. Anyone with a subscription URL can download every URI it contains.
+
+### Protocols and ports
+
+| Protocol | Default public ports | Configuration |
+|---|---|---|
+| VLESS + ENC + REALITY | TCP 443 | Vision with X25519 or ML-KEM-768 authentication |
+| VLESS + XHTTP | TCP 443 | TLS, HTTP/2 and packet-up |
+| Hysteria 2 | UDP 443 | QUIC with a 60-second UDP idle timeout |
+| VLESS + ENC | TCP 8444 | VLESS Encryption with X25519 authentication |
+| Shadowsocks 2022 | TCP and UDP 8388 | `2022-blake3-aes-128-gcm` with a random 16-byte key |
+| SOCKS5 | TCP 1080 | Random username and password, optional source IP or CIDR |
+
+Use `r4 protocol` to add, replace or remove a protocol. You can run one instance of each. The last three allow custom ports. REALITY and XHTTP can share TCP 443. Keep the internal ports 8443 and 18443 private.
+
+Changing a protocol briefly restarts the services. R4 preserves credentials for the other protocols and attempts to restore the previous configuration if validation fails. Import fresh links for replaced protocols.
+
+**SOCKS5 accepts remote connections by default.** Its credentials and traffic travel in cleartext. Restrict the source network and use a protected connection.
+
+### Roles and subscriptions
+
+| Command | Action |
 |---|---|
-| Alpine | `apk add --no-cache ca-certificates curl` |
-| Debian、Ubuntu | `apt-get update && apt-get install -y ca-certificates curl` |
-| Rocky Linux | `dnf install -y ca-certificates curl` |
+| `r4 link` | Print one URI for this node. |
+| `r4 peers` | On a primary, add or remove peer URIs, test the feed or rotate the subscription URL. |
+| `r4 sub` | On a primary, print the HTTPS subscription URL. |
+| `r4 role` | Promote or demote this node. |
 
-如果 sudo 的命令搜索路径不包含本地程序目录，请用 `sudo /usr/local/bin/r4` 打开菜单。
+Copy each desired peer URI into the primary. The primary stores these entries as supplied and publishes a Base64-encoded list of URIs. If a peer changes, remove the old entry and add the new one.
 
-安装器从同一版本标签拉取程序，校验 SHA-256 后安装到 `/usr/local/bin/r443`，同时创建 `r4` 命令。首次进入只显示菜单，选择并确认后才会安装对应服务。也可以下载 [完整压缩包](https://github.com/Jsjismsk/Reality443/releases/download/v1.1.1/Reality443-v1.1.1.zip)，解压后执行 `sh install.sh --local`。安装依赖和服务组件仍需联网。
+Demoting a primary revokes its subscription URL and deletes the peer list. Local credentials remain intact. Promoting it again generates a new URL with only the local protocols. Clients can retain previously downloaded credentials. Replace any exposed credentials separately.
 
-1. **节点模式**　选 1，选择主节点或从节点，再选协议和域名。域名的 A 或 AAAA 记录须直接指向本机公网地址。支持双栈，IPv6 需要内核支持双栈套接字。请关闭 CDN 代理，检查所有地址都可达。
-2. **证书与端口**　所有节点需要 TCP 80 和 443。按下表在服务商安全组放行所用的额外端口。R4 用 HTTP-01 完成首次签发并把证书交给 Caddy 管理续期，其他服务占用端口时安装会停止。签发超时可用 `r4 diagnose` 查看原因，解决后用 `r4 repair` 继续。
-3. **导入手机**　完成后复制终端中的一整行链接，在 Lgclash 导入。终端自动折行正常。使用 `r4 link` 只打印第一条本机链接，`r4 link 2` 打印第 2 条，编号见 `r4 status`。凭据仅在服务器生成。不要公开链接和终端截图。
-4. **纯转发**　首次菜单也可直接按 R。只需要转发规则，无需域名、证书或节点账号。
+### Compare XHTTP connections by address
 
-## 更换域名与恢复签发
+Use **I** or `r4 link-ip` for the first XHTTP node. Use `r4 link-ip 2` to select protocol number 2. The command requires a single public IPv4 record pointing at the server. It prints a separate URI with an IPv4 endpoint and a distinct label. The UUID, TLS verification, server name, HTTP Host and path stay the same. It does not edit the running configuration or the subscription. Keep the URI private.
 
-用 **D** 或 `r4 domain` 输入新域名。程序先检查 A 和 AAAA 记录，确认后短暂停止服务，签发新证书并同步服务器域名、SNI、XHTTP Host 和分享链接。原有 UUID、密钥、XHTTP 路径、网站和已收录的从节点保留。若切换失败会回退原配置。切换成功后重新导入 `r4 link` 输出的链接，主节点还需更新 `r4 sub` 地址。
+## Certificates and domain changes
 
-R4 首次签发或更换域名时，按架构从对应版本的 GitHub Release 下载签发工具并核对 SHA-256。工具以网站服务账户运行，在提交新订单前保存站点私钥，并按域名记录订单地址和证书下载地址。签发成功后只保留 Caddy 的证书与私钥。正常续期由 Caddy 处理。
+Run `r4 domain` to check a new domain and switch to it. R4 updates the server address, SNI, XHTTP Host and share links. It preserves UUIDs, keys, XHTTP paths, website files and peer entries. After a successful switch, reimport the node links and update the subscription URL on clients.
 
-| 提示 | 处理方式 |
+For initial issuance and domain changes, R4 verifies the release helper's SHA-256 digest and runs it under the web service account. The helper uses HTTP-01, saves the key and tracks the order per domain. Caddy handles subsequent renewals.
+
+| Condition | Next step |
 |---|---|
-| 下载证书链返回 404 | 程序只重试下载同一张证书。若退出，首次安装用 `r4 repair`，换域名时再用 `r4 domain` 输入同一新域名 |
-| 签发限额 429 | 有重试时间时会显示北京时间。等到提示时间后再执行相应命令 |
-| 提交结果未知 | 为避免重复申请，程序会停止。保留现有状态，先确认订单情况 |
-| 校验未通过 | 不安装不受信任、域名不符或密钥不匹配的证书 |
+| Certificate chain unavailable, HTTP 404 | R4 retries the same download. If it exits, run `r4 repair` for an initial installation or enter the same target in `r4 domain` for a domain change. |
+| Rate limit, HTTP 429 | Wait until the indicated retry time before resuming. |
+| Uncertain order submission | Inspect the order status before submitting another request. Keep the state directory intact. |
+| Verification failed | Check the domain, system clock and trusted CA certificates. R4 checks the hostname, key and chain before installation. |
 
-签发过程中不要删除 `/opt/reality443/state` 或反复卸载重装。卸载会一并删除证书、站点私钥和未完成的订单记录。仅更新管理命令可对下载好的安装脚本使用 `sh /root/r4-install.sh --menu-only`，它不会部署节点。
+Preserve `/opt/reality443/state` during recovery. Uninstalling removes the keys, certificates and outstanding order records.
 
-## 查询网址与更换网页
+## Website
 
-安装节点后按 **W** 或执行 `r4 web` 查看本机的完整 HTTPS 网址、静态文件目录和首页路径。纯 Realm 前置机不提供本地网页。
+Run **`r4 web`** to see the site's HTTPS URL, document root, index file and Caddy configuration paths.
 
-| 命令或文件 | 用途 |
+| Command or path | Purpose |
 |---|---|
-| `r4 web` | 显示实际网址、目录、首页和 Caddy 配置路径 |
-| `r4 webroot` | 仅输出 `/opt/reality443/www`，适合脚本调用 |
-| `r4 site` | 从服务器本地 HTML 文件替换首页，或恢复内置画廊 |
-| `/opt/reality443/www/index.html` | 网站首页 |
-| `/opt/reality443/subscriptions/` | 主节点的私密订阅文件，独立于网站目录 |
+| `r4 webroot` | Print only the document root for use in shell commands. |
+| `r4 site` | Replace the home page from a local HTML file or restore the bundled gallery. |
+| `/opt/reality443/www/index.html` | Default public home page. |
+| `/opt/reality443/subscriptions/` | Subscription files on new installations. Keep these separate from public assets. |
 
-**替换单个首页**　将自己的 HTML 上传到服务器，例如 `/root/my-site/index.html`。执行 `r4 site`，选择 1，填入绝对路径并确认。程序会通过本机 HTTPS 校验首页，并在有订阅时校验下载。失败会恢复原首页。选择 2 可以恢复内置画廊。
-
-**替换整站**　把已构建的静态站点上传到服务器的 `/root/my-site/`，确认目录仅包含要公开的文件。先复制资源，再切换首页。
+To publish your own site, upload its built files to a private staging directory such as `/root/my-site`. Copy public assets first, then run the site manager.
 
 ```sh
 webroot="$(r4 webroot)" && test -d "$webroot" &&
@@ -76,60 +109,72 @@ chmod -R a+rX "$webroot/assets" &&
 r4 site
 ```
 
-如有其他资源目录也请一并复制。直接更改静态文件无需重启。用 `r4 web` 查看网址，打开浏览器验证。不要把私钥、订阅、环境变量文件或后台源码放入网站目录。只修改网站内容时无需改 Caddy 配置。执行卸载会删除自定义网页，请事先另存一份。
+Choose the import option and enter `/root/my-site/index.html`. R4 checks the page over HTTPS and restores the previous index on failure. Static asset changes take effect without a restart. Keep private keys, configuration files and environment files outside the document root.
 
-## 六种协议
+![Built-in landscape gallery](docs/gallery.png)
 
-| 协议 | 默认监听 | 连接参数 |
+## Realm relay
+
+Run `r4 relay` to add TCP, UDP or combined forwarding rules. A destination can be a hostname, IPv4 address or IPv6 address. Avoid forwarding a port back to itself. A standalone relay requires no local website or certificate.
+
+Switching to relay mode stops the node services and reverses node tuning. A successful switch also revokes a primary's feed and removes its peer list. R4 keeps the local node credentials. Run `r4 node` to return to node mode. Check the destination from a client after activating the relay.
+
+## Security
+
+![Firewall and Fail2ban tables with sample data](docs/security.png)
+
+Run **`r4 security`** or press **F**, then choose **1** for the live status tables. Review allowed TCP and UDP ports, source restrictions and the active input policy. The SSH table shows current and cumulative login failures and bans, followed by the IPv4 and IPv6 addresses currently banned.
+
+| Control | What to check | Effect |
 |---|---|---|
-| VLESS + ENC + REALITY | TCP 443 | Vision、TCP 保活，推荐短 X25519 认证，可选长 ML-KEM-768 认证 |
-| VLESS + XHTTP | TCP 443 | TLS、HTTP/2、packet-up 和实时刷新，内部端口 18443 |
-| Hysteria 2 | UDP 443 | QUIC、60 秒 UDP 空闲时间，保留包长自动探测，无额外限速 |
-| VLESS + ENC | TCP 8444 | 独立 VLESS Encryption，短认证和 TCP 保活 |
-| SS2022 | TCP 和 UDP 8388 | 2022-blake3-aes-128-gcm，随机 16 字节密钥 |
-| SOCKS5 | TCP 1080 | 随机账号密码、TCP 保活，来源 IP 或 CIDR 可选 |
+| nftables | Review detected SSH ports, service ports and allowed sources before applying. | R4's own IPv4 and IPv6 input table allows loopback, established and related connections, ICMP, DHCP, SSH and active service ports. It drops other new inbound traffic. |
+| SSH confirmation | Keep the original session open and establish a second independent SSH connection. | After typing `FIREWALL`, run `r4 confirm` in the new session within 120 seconds. The trial rolls back automatically if unconfirmed. |
+| Fail2ban | Check SSH protection status, failed attempts and banned IPs. | Six failed SSH authentications within 10 minutes trigger an hour-long SSH ban. |
 
-后三种可自选端口。SOCKS5 默认接受远程连接，账号密码和数据可能被沿途读取，建议限制来源或在受保护的网络使用。SOCKS5 只提供 TCP 转发。
+The R4 firewall may block unrelated services. R4 updates its rules when you change protocols or forwarding rules. Review your cloud security group, UFW or firewalld separately. If sudo drops the SSH environment, use `sudo env SSH_CONNECTION="$SSH_CONNECTION" /usr/local/bin/r4 confirm` in the second session.
 
-每种协议可启用一条。菜单 3 可添加、替换或删除，包括删除最后一条。修改会重启节点服务，保留其他协议的凭据，并尝试在检查失败时回退。REALITY 的两种认证方式二选一。REALITY 和 XHTTP 可共用 TCP 443，Caddy 在内部处理网站与 XHTTP。请勿向公网单独开放内部端口 8443 和 18443。
+Fail2ban reads OpenSSH logs from `/var/log/messages` on Alpine and the journal on systemd. Rocky Linux may require EPEL. Allow enough free memory for DNF metadata.
 
-VLESS 导出 `vless://`，其他协议使用各自的 URI。REALITY 的 `pbk` 公钥为 43 字符。长链接中占空间的主要是 `encryption`。R4 同时写入 `support-x25519mlkem768=1`。保留这一项以便 Lgclash 读取相同的握手设置。
+## Optional TCP tuning
 
-## 角色与订阅
+Open the network menu with **7** and review the proposed changes before applying a profile. Tuning affects the host's network stack and uses the installed kernel. Use `r4 untune` before switching profiles.
 
-| 操作 | 结果 |
+| Profile | Buffer ceilings | Requirements |
+|---|---|---|
+| BBR + CAKE | Raises TCP receive and send ceilings to at least 8 MiB. | Kernel BBR and CAKE support and a compatible network queue. |
+| BBR + fq | Raises TCP and core receive and send ceilings to at least 32 MiB and enables TCP SACK. | Kernel BBR and fq support, at least 512 MiB total and 128 MiB available memory. |
+
+| Inspect or apply | Command |
 |---|---|
-| 主节点运行 `r4 peers` | 录入、查看、删除从节点，或更换订阅地址。粘贴链接时不回显 |
-| 主节点运行 `r4 sub` | 只输出一条 HTTPS 订阅地址，包含本机协议和收录的从节点 |
-| 从节点运行 `r4 link` | 只分享本机单条链接。把每条需要的链接粘贴到主节点 |
-| `r4 role` 从转主 | 创建新的随机地址，初始订阅只包含本机协议 |
-| `r4 role` 主转从 | 输入 DELETE 后删除订阅和所有从节点记录。保留本机凭据，再升主也不会恢复旧地址 |
+| Show current values | `r4 tcp-status` |
+| Preview CAKE or fq | `r4 tcp-plan` or `r4 tcp-plan-fq` |
+| Apply CAKE or fq after service checks | `r4 tune` or `r4 tune-fq` |
+| Restore the previous settings | `r4 untune` |
 
-订阅是多条 URI 按行组合后的 Base64 文件。随机地址相当于密码，拿到地址的人可以读取全部凭据。更换地址或删除订阅不能清除手机已保存的节点。凭据泄露时请替换对应协议。从节点链接按粘贴内容保存，变更后需要在主节点移除旧条目并重新录入。主节点不会远程控制其他机器。
+R4 keeps its TCP changes in a separate sysctl drop-in. It leaves IP forwarding, loopback routing, file limits and ECN untouched. Both profiles enable receive autotuning, window scaling and TCP MTU probing. Higher existing ceilings are preserved. These values limit buffer growth and do not reserve that memory up front. TCP congestion control does not govern Hysteria 2's QUIC transport.
 
-## Realm 前置机
+## Maintenance
 
-运行 `r4 relay`，添加 TCP、UDP 或两者的转发规则，目标支持域名、IPv4 和 IPv6。选应用并输入 REALM。请避免指回本机同一端口。
+| Command | Purpose |
+|---|---|
+| `r4 status` | List enabled protocols and services. |
+| `r4 check` | Check the site, proxy connections and any active subscription. |
+| `r4 diagnose` | Review DNS, certificate and service diagnostics. |
+| `r4 repair` | Start and check the existing node or resume initial issuance. |
+| `r4 stop` | Stop node services and undo R4 tuning while retaining the configuration. |
+| `r4 uninstall` | Remove the installation and revert R4-managed network changes. |
 
-切换到前置机会停止本机网站和代理，撤回本工具的节点调优，保留本机凭据。原主节点的订阅和收录链接会在切换成功后删除。Realm 只做端口转发，不导出节点。用 `r4 node` 切回节点模式，已有节点以从节点身份恢复。监听成功后仍需从客户端检查目标可达性。
+Back up custom pages and any credentials you need before confirming `UNINSTALL`. Removal includes service accounts, certificates, subscriptions, node settings, relay rules and manager commands. Shared system packages, system logs and separately downloaded archives remain.
 
-## 安全和调优
+## Development
 
-- **F → 防火墙**　选择启用后，会显示 nftables 规则。确认 SSH 端口无误并保持当前会话，输入 FIREWALL。在 120 秒内新开独立 SSH 连接执行 `r4 confirm`，否则定时撤销。R4 使用自己的 inet 表，保留回环、已建立的连接、ICMP、DHCP、SSH 及实际服务端口，其余新入站默认丢弃。其他服务的端口也会被限制。后续协议和转发规则变化会同步更新。云安全组、UFW 和 firewalld 的放行策略也需要单独核对。使用 sudo 时可在第二个 SSH 终端运行 `sudo env SSH_CONNECTION="$SSH_CONNECTION" /usr/local/bin/r4 confirm`。
-- **F → Fail2ban**　Alpine 使用 OpenSSH 和 `/var/log/messages`，systemd 系统使用日志服务。Rocky Linux 首次启用时可能需要确认安装 EPEL 软件源。小内存主机上 DNF 生成元数据时可能耗尽内存，建议先确认可用内存。10 分钟内 6 次 SSH 认证失败会封禁来源的 SSH 访问 1 小时。可查看状态和撤销。该规则不分析代理内容。
-- **7 → 网络调优**　可先预览，再选择启用内核自带 BBR、CAKE 和 TCP 参数。只在自检通过后应用，不替换内核。内核或队列不适合时停止调优。TCP 参数不会改变 HY2 的 QUIC 拥塞控制。用 `r4 untune` 回退。
-- **U → 一键卸载**　也可执行 `r4 uninstall`，输入 UNINSTALL 后停止服务、取消开机启动、按记录回退调优，清除本工具管理的防火墙和封禁配置、服务用户、节点凭据、订阅、网站、证书、程序及命令。保留共享软件包、系统日志和手动下载的压缩包。若外部改动导致无法还原，请按提示检查，避免强制删除回退记录。
+The editable sources are in `src/` and `tools/acme-recovery/`. Build the ACME helpers with Go 1.26.4, then regenerate the manager and installer. The test CA runs locally.
 
-## 画廊与验证
+```sh
+(cd tools/acme-recovery && go test ./...)
+sh tools/build-acme.sh
+python3 tools/build.py
+python3 -m unittest discover -s tests
+```
 
-首页提供 6 幅程序生成的风景画，可调整太阳高度和山脊层数、导出 3200 × 2240 PNG。渲染和导出在浏览器本地完成。
-
-![Fold Atlas 画廊](docs/gallery.png)
-
-脚本源码位于 `src/`。签发工具位于 `tools/acme-recovery/`，使用 [acmez v3.1.7](https://github.com/mholt/acmez/tree/v3.1.7) 的 ACME 客户端，随附依赖许可。修改工具后先用 Go 1.26.4 和 `sh tools/build-acme.sh` 生成两个 Linux 目标文件及摘要，再用 `python3 tools/build.py` 重建管理程序及安装器，再运行 `python3 -m unittest discover -s tests`。发行版固定并核对 [Xray 26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22)、[Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)、[Realm 2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) 的下载摘要。
-
-1.1.1 的证书流程用本地模拟 ACME 服务验证，包括连续 404、程序重启后续传、429 和拒绝不受信任的证书。没有向正式签发机构提交测试订单。
-
-1.1.0 在 ARM64 虚拟机上验证了 Alpine 3.24、Debian 12、Ubuntu 24.04 和 Rocky Linux 9。四套环境均测试了服务启动、代理请求、订阅下载、替换与恢复首页和卸载。另在 Debian 上测试了防火墙和重启恢复，在 Ubuntu 上测试了 Realm 切换及 TCP 调优回退，Rocky 保持 SELinux 强制模式。测试使用本地域名和临时证书，公网 DNS 与 ACME 签发需在部署环境中检查。六种协议的 Android 内核互通测试使用隔离环境，未覆盖所有客户端版本和运营商网络。
-
-相关文档包括 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)、[systemd 服务执行环境](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) 和 [Fail2ban 的 nftables 动作](https://github.com/fail2ban/fail2ban/blob/master/config/action.d/nftables.conf)。
+Release dependencies include [Xray 26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22), [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9), [Realm 2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) and [acmez 3.1.7](https://github.com/mholt/acmez/tree/v3.1.7). The ACME helper directory includes the Go and acmez licenses.

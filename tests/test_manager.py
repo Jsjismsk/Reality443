@@ -24,6 +24,8 @@ class Profiles(unittest.TestCase):
         self.d = Path(clean.enter_context(tempfile.TemporaryDirectory()))
         self.mock = lambda *a, **kw: clean.enter_context(patch.object(*a, **kw))
         self.mock(m, "root", self.d)
+        self.mock(m, "language", "en")
+        self.mock(m, "LANG_FILE", self.d / "lang")
         self.mock(m, "guard", self.d / "guard")
         self.mock(m, "relay", self.d / "relay")
         self.mock(m, "pending", self.d / "pending")
@@ -172,10 +174,10 @@ class Profiles(unittest.TestCase):
             tty.isatty = lambda: True
             m.menu()
             self.assertIn("\033[", tty.getvalue())
-            self.assertNotIn("订阅与从节点管理", tty.getvalue())
+            self.assertNotIn("Subscription and secondary links", tty.getvalue())
             m.promote(self.d)
             m.menu()
-            self.assertIn("订阅与从节点管理", tty.getvalue())
+            self.assertIn("Subscription and secondary links", tty.getvalue())
             self.assertNotIn(self.own, tty.getvalue())
             self.assertNotIn(m.subscription(self.d), tty.getvalue())
 

@@ -10,7 +10,7 @@ class Issuance(unittest.TestCase):
     def test_blocked(self):
         msg = "HTTP 429 urn:ietf:params:acme:error:rateLimited - retry after 2030-01-01 21:12:30 UTC"
         with patch.object(m.time, "time", return_value=1):
-            self.assertIn("2030-01-02 05:12:30", m.issuance_failure(msg))
+            self.assertIn("2030-01-01 21:12:30", m.issuance_failure(msg))
             self.assertFalse(m.issuance_failure(msg.replace("2030-01", "2030-99")))
             self.assertFalse(m.issuance_failure("HTTP 404 Certificate not found"))
         with patch.object(m.time, "time", return_value=2_000_000_000):
@@ -37,7 +37,7 @@ class Issuance(unittest.TestCase):
             log.write_text(
                 '{"identifier":"old.example.org","error":"HTTP 429 rateLimited retry after 2099-12-25 01:56:37 UTC"}\n'
             )
-            self.assertIn("09:56:37", m.prior_limit("old.example.org", log))
+            self.assertIn("01:56:37", m.prior_limit("old.example.org", log))
             self.assertEqual(m.prior_limit("new.example.org", log), "")
 
     def test_healthy_certificate_requires_no_request(self):

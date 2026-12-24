@@ -31,6 +31,19 @@ const issuer = "acme-v02.api.letsencrypt.org-directory"
 var domainName = regexp.MustCompile("^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$")
 var deadline = regexp.MustCompile("retry after ([0-9-]+ [0-9:]+) UTC")
 
+// Only user-facing progress is localized. ACME response codes and
+// Retry-After timestamps remain machine-readable for the manager.
+func localized(en, zh, ru string) string {
+	switch os.Getenv("R4_LANG") {
+	case "zh":
+		return zh
+	case "ru":
+		return ru
+	default:
+		return en
+	}
+}
+
 func write(path string, b []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -204,7 +217,7 @@ func (j *job) obtain(ctx context.Context) error {
 		return fmt.Errorf("HTTP 429 retry after %s UTC", cp.RetryAfter.UTC().Format(time.DateTime))
 	}
 	if cp.Submitted && cp.Order == "" {
-		return errors.New("previous order submission uncertain; refusing to duplicate")
+		return errors.New("previous order status unknown, duplicate submission blocked")
 	}
 	if err := j.login(ctx); err != nil {
 		return err
@@ -242,9 +255,17 @@ func (j *job) obtain(ctx context.Context) error {
 		if err = save(path, cp); err != nil {
 			return err
 		}
-		fmt.Println("已保存站点私钥和订单。")
+		fmt.Println(localized(
+			"Saved the site key and certificate order.",
+			"\u5df2\u4fdd\u5b58\u7ad9\u70b9\u79c1\u94a5\u548c\u8bc1\u4e66\u8ba2\u5355\u3002",
+			"\u041a\u043b\u044e\u0447 \u0441\u0430\u0439\u0442\u0430 \u0438 \u0437\u0430\u044f\u0432\u043a\u0430 \u043d\u0430 \u0441\u0435\u0440\u0442\u0438\u0444\u0438\u043a\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u044b.",
+		))
 	} else {
-		fmt.Println("沿用已保存的订单和站点私钥。")
+		fmt.Println(localized(
+			"Resuming the saved certificate order with its original key.",
+			"\u7ee7\u7eed\u5904\u7406\u5df2\u4fdd\u5b58\u7684\u8ba2\u5355\uff0c\u6cbf\u7528\u539f\u79c1\u94a5\u3002",
+			"\u041e\u0431\u0440\u0430\u0431\u043e\u0442\u043a\u0430 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d\u043d\u043e\u0439 \u0437\u0430\u044f\u0432\u043a\u0438 \u0441 \u0438\u0441\u0445\u043e\u0434\u043d\u044b\u043c \u043a\u043b\u044e\u0447\u043e\u043c.",
+		))
 	}
 	if cp.Certificate == "" {
 		ord, e := j.client.GetOrder(ctx, j.account, acme.Order{Location: cp.Order})
@@ -279,7 +300,7 @@ func (j *job) obtain(ctx context.Context) error {
 			}
 		}
 		if ord.Status != "valid" || ord.Certificate == "" {
-			return fmt.Errorf("order status %s; no new order created", ord.Status)
+			return fmt.Errorf("order status %s, no new order created", ord.Status)
 		}
 		cp.Certificate = ord.Certificate
 		if err = save(path, cp); err != nil {
@@ -299,7 +320,11 @@ func (j *job) obtain(ctx context.Context) error {
 		if !errors.As(e, &p) || p.Status != 404 || n >= len(j.delays) {
 			return e
 		}
-		fmt.Printf("证书链暂未就绪（404），%s 后只下载原证书。\n", j.delays[n])
+		fmt.Printf(localized(
+			"Certificate chain unavailable (404). Retrying the same download in %s.\n",
+			"\u8bc1\u4e66\u94fe\u5c1a\u672a\u5c31\u7eea\uff08404\uff09\uff0c%s \u540e\u91cd\u8bd5\u4e0b\u8f7d\u540c\u4e00\u5f20\u8bc1\u4e66\u3002\n",
+			"\u0426\u0435\u043f\u043e\u0447\u043a\u0430 \u0441\u0435\u0440\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u043e\u0432 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430 (404). \u041f\u043e\u0432\u0442\u043e\u0440 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 \u0442\u043e\u0439 \u0436\u0435 \u0446\u0435\u043f\u043e\u0447\u043a\u0438 \u0447\u0435\u0440\u0435\u0437 %s.\n",
+		), j.delays[n])
 		if err = sleep(ctx, j.delays[n]); err != nil {
 			return err
 		}
@@ -362,7 +387,11 @@ func (j *job) install(chains []acme.Certificate) error {
 		// The only long-lived key copy now belongs to Caddy.
 		os.Remove(j.state("site.key"))
 		os.Remove(j.state("order.json"))
-		fmt.Println("域名、私钥和证书链校验通过，已交给 Caddy 管理。")
+		fmt.Println(localized(
+			"Verified the hostname, key and certificate chain. Caddy will manage renewal.",
+			"\u57df\u540d\u3001\u79c1\u94a5\u548c\u8bc1\u4e66\u94fe\u9a8c\u8bc1\u901a\u8fc7\u3002\u540e\u7eed\u7531 Caddy \u81ea\u52a8\u7eed\u671f\u3002",
+			"\u0418\u043c\u044f \u0445\u043e\u0441\u0442\u0430, \u043a\u043b\u044e\u0447 \u0438 \u0446\u0435\u043f\u043e\u0447\u043a\u0430 \u0441\u0435\u0440\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u043e\u0432 \u043f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u044b. \u041f\u0440\u043e\u0434\u043b\u0435\u043d\u0438\u0435\u043c \u0437\u0430\u0439\u043c\u0451\u0442\u0441\u044f Caddy.",
+		))
 		return nil
 	}
 	return errors.New("certificate chain, hostname or private key did not verify")
@@ -402,7 +431,7 @@ func main() {
 	f.Close()
 	defer ln.Close()
 	h := &http.Client{Transport: &transport{next: http.DefaultTransport}, Timeout: 30 * time.Second}
-	j := job{base: "data/caddy", domain: os.Args[1], listener: ln, client: &acme.Client{Directory: directory, HTTPClient: h, UserAgent: "Reality443/1.1.1", PollInterval: 2 * time.Second}, delays: []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second, 45 * time.Second, 90 * time.Second}}
+	j := job{base: "data/caddy", domain: os.Args[1], listener: ln, client: &acme.Client{Directory: directory, HTTPClient: h, UserAgent: "Reality443/1.2.0", PollInterval: 2 * time.Second}, delays: []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second, 45 * time.Second, 90 * time.Second}}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	if err := j.obtain(ctx); err != nil {
@@ -412,7 +441,11 @@ func main() {
 		} else if strings.HasPrefix(err.Error(), "HTTP 429 retry after ") {
 			fmt.Fprintln(os.Stderr, err)
 		} else {
-			fmt.Fprintf(os.Stderr, "签发流程未完成 (%T)，已保留现场。\n", err)
+			fmt.Fprintf(os.Stderr, localized(
+				"Certificate issuance stopped (%T). Existing state was preserved.\n",
+				"\u8bc1\u4e66\u7b7e\u53d1\u4e2d\u6b62\uff08%T\uff09\uff0c\u5df2\u4fdd\u7559\u7b7e\u53d1\u8fdb\u5ea6\u3002\n",
+				"\u0412\u044b\u043f\u0443\u0441\u043a \u0441\u0435\u0440\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u0430 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d (%T). \u0421\u043e\u0441\u0442\u043e\u044f\u043d\u0438\u0435 \u0437\u0430\u044f\u0432\u043a\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e.\n",
+			), err)
 		}
 		os.Exit(1)
 	}

@@ -33,7 +33,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -45,8 +45,73 @@ XRAY_UNIT = system.path("r443-xray")
 XRAY_LOG = Path("/var/log/r443-xray.log")
 
 
+LANG_FILE = Path("/etc/r4-language")
+LANGUAGES = {
+    "en": "English",
+    "zh": "\u7b80\u4f53\u4e2d\u6587",
+    "ru": "\u0420\u0443\u0441\u0441\u043a\u0438\u0439",
+}
+LOCALES = {
+    key: value
+    for source in sorted(Path(__file__).with_name("locales").glob("*.json"))
+    for key, value in json.loads(source.read_text()).items()
+}
+
+
+def preferred_language():
+    try:
+        lang = LANG_FILE.read_text().strip() if LANG_FILE.is_file() else "en"
+    except (OSError, UnicodeError):
+        lang = "en"
+    lang = os.environ.get("R4_LANG", lang)
+    return lang if lang in LANGUAGES else "en"
+
+
+language = preferred_language()
+
+
+def tr(message):
+    value = LOCALES.get(message)
+    if language == "en" or not value:
+        return message
+    return value[0 if language == "zh" else 1]
+
+
+system.translate = tr
+
+
+def set_language(code=None):
+    global language
+    if code is None:
+        order = list(LANGUAGES)
+        choice = choose(
+            "Language",
+            {
+                **{str(i + 1): LANGUAGES[lang] for i, lang in enumerate(order)},
+                "0": "Back",
+            },
+        )
+        if choice == "0":
+            return
+        code = order[int(choice) - 1]
+    require(code in LANGUAGES, "Use r4 lang en, zh or ru.")
+    require(os.geteuid() == 0, "Run this command as root.")
+    if os.path.lexists(LANG_FILE):
+        require(
+            LANG_FILE.is_file()
+            and not LANG_FILE.is_symlink()
+            and LANG_FILE.stat().st_uid == 0
+            and LANG_FILE.read_text(errors="replace").strip() in LANGUAGES,
+            "Unexpected language file.",
+        )
+    atomic(LANG_FILE, (code + "\n").encode(), 0o644)
+    language = code
+    os.environ["R4_LANG"] = code
+    ok(tr("Language saved") + " · " + LANGUAGES[code])
+
+
 def say(s):
-    print(paint("› ", "cyan") + str(s), flush=True)
+    print(paint("› ", "cyan") + tr(str(s)), flush=True)
 
 
 def logline(s):
@@ -87,32 +152,36 @@ def banner(title):
     rule()
     logline(
         paint(" R4 ", "badge")
-        + paint("  " + title, "white")
+        + paint("  " + tr(title), "white")
         + paint("  v" + VERSION, "muted")
     )
     rule()
 
 
 def field(k, v, t="white"):
-    logline("  " + paint(k, "muted") + "  " + paint(str(v), t))
+    logline("  " + paint(tr(k), "muted") + "  " + paint(tr(str(v)), t))
 
 
 def warn(s):
-    logline(paint("  ! " + s, "amber"))
+    logline(paint("  ! " + tr(s), "amber"))
 
 
 def ok(s):
-    logline(paint("  ✓ " + s, "green"))
+    logline(paint("  ✓ " + tr(s), "green"))
 
 
 def human_error(e):
     if isinstance(e, RuntimeError):
-        return str(e)
+        return tr(str(e))
     if isinstance(e, sp.TimeoutExpired):
-        return "操作超时，请检查网络和服务。"
+        return tr("Operation timed out. Check the network and services.")
     if isinstance(e, OSError):
-        return "系统错误 · " + (e.strerror or type(e).__name__)
-    return "配置校验失败（" + type(e).__name__ + "），未输出敏感内容。"
+        return tr("System error · ") + (e.strerror or type(e).__name__)
+    return (
+        tr("Validation failed (")
+        + type(e).__name__
+        + tr("). Sensitive details are hidden.")
+    )
 
 
 def require(ok, reason):
@@ -124,7 +193,9 @@ def sub(args, stdin=None):
     r = sp.run([str(x) for x in args], capture_output=True, input=stdin, timeout=45)
     require(
         r.returncode == 0,
-        "执行失败：" + str(args[0]) + "。请检查权限、依赖和服务日志。",
+        tr("Command failed · ")
+        + str(args[0])
+        + tr(". Check permissions, dependencies and service logs."),
     )
     return r.stdout.decode()
 
@@ -146,20 +217,20 @@ def host(x):
             for s in x.split(".")
         )
         and not x.split(".")[-1].isdigit(),
-        "请输入完整域名，不带协议和端口。",
+        tr("Enter a full domain name without a scheme or port."),
     )
     return x
 
 
 def enc_pair(xray, mode):
-    require(mode in ("x25519", "mlkem"), "ENC 选项无效。")
+    require(mode in ("x25519", "mlkem"), tr("Invalid ENC option."))
     raw = sub([xray, "vlessenc"])
     pairs = re.findall(
         r'"decryption"\s*:\s*"([^"]+)"\s*,?\s*"encryption"\s*:\s*"([^"]+)"', raw
     )
     require(
         len(pairs) == 2 and len(pairs[0][1]) < 150 and len(pairs[1][1]) > 1000,
-        "ENC 格式变化，已停止。",
+        tr("Unexpected ENC format. Operation stopped."),
     )
     return pairs[mode == "mlkem"]
 
@@ -250,11 +321,11 @@ def vless_uri(client):
         client["type"] == "vless"
         and client["network"] == "tcp"
         and client["tls"] is True,
-        "客户端配置类型不匹配。",
+        tr("Client configuration type mismatch."),
     )
     address = host(client["server"])
     port = int(client["port"])
-    require(1 <= port <= 65535, "客户端端口无效。")
+    require(1 <= port <= 65535, tr("Invalid client port."))
     uid = str(uuid.UUID(client["uuid"]))
     reality = client["reality-opts"]
     args = {
@@ -273,12 +344,12 @@ def vless_uri(client):
             isinstance(v, str) and v and not any(ord(c) < 32 for c in v)
             for v in args.values()
         ),
-        "客户端分享参数不完整。",
+        tr("The client link is missing required fields."),
     )
     require(
         re.fullmatch(r"[A-Za-z0-9_-]{43}", args["pbk"])
         and re.fullmatch(r"(?:[A-Fa-f0-9]{2}){1,8}", args["sid"]),
-        "REALITY 公钥或 Short ID 无效。",
+        tr("Invalid REALITY public key or short ID."),
     )
     require(
         (
@@ -286,7 +357,7 @@ def vless_uri(client):
             or args["encryption"].startswith("mlkem768x25519plus.")
         )
         and args["flow"] == "xtls-rprx-vision",
-        "缺少 ENC 或 Vision 参数。",
+        tr("Missing ENC or Vision settings."),
     )
     return (
         "vless://"
@@ -309,7 +380,7 @@ def clients(d):
         and not src.is_symlink()
         and src.stat().st_uid == os.geteuid()
         and src.stat().st_mode & 0o077 == 0,
-        "请确认已安装，且 client.yaml 权限为 600。",
+        tr("Check the installation and set client.yaml permissions to 600."),
     )
     items = json.loads(src.read_text())["proxies"]
     return items
@@ -317,7 +388,7 @@ def clients(d):
 
 def client(d):
     items = clients(d)
-    require(items, "请先添加协议。")
+    require(items, tr("Add a protocol first."))
     return items[0]
 
 
@@ -336,7 +407,10 @@ def domain_of(d):
 def pairs(d):
     config = json.loads((d / "xray.json").read_text())
     items = clients(d)
-    require(len(items) == len(config["inbounds"]), "本机协议配置不一致。")
+    require(
+        len(items) == len(config["inbounds"]),
+        tr("Local protocol settings are inconsistent."),
+    )
     return list(zip(items, config["inbounds"]))
 
 
@@ -352,14 +426,14 @@ def bind_address():
 
 
 def make_pair(domain, xray, mode, port=None, source=""):
-    require(mode in LABELS, "不支持该协议。")
+    require(mode in LABELS, tr("Unsupported protocol."))
     path = "/transfer/" + secrets.token_hex(12)
     uid = str(uuid.uuid4())
     if mode in ("enc", "ss2022", "socks5"):
         port = int(port or DEFAULT[mode])
         require(
             1024 <= port <= 65535 and port not in (8443, 18443),
-            "请选择 1024–65535，避开 8443、18443。",
+            tr("Choose a port from 1024 to 65535, excluding 8443 and 18443."),
         )
         client = dict(
             name=domain + " · " + LABELS[mode],
@@ -472,7 +546,10 @@ def make_pair(domain, xray, mode, port=None, source=""):
         public = re.search(r"Password \(PublicKey\):\s*(\S+)", keys)[1]
         sid = secrets.token_hex(8)
         dec, enc = enc_pair(xray, mode)
-        require(len(private) == 43 and len(public) == 43, "REALITY 密钥格式不匹配。")
+        require(
+            len(private) == 43 and len(public) == 43,
+            tr("Unexpected REALITY key format."),
+        )
         flow = "xtls-rprx-vision"
         reality = {
             "show": False,
@@ -542,10 +619,10 @@ def render(d, domain, xray, items, isolated=True):
     active = [profile(c) for c in cs]
     require(
         len(set(active)) == len(active) and not {"x25519", "mlkem"}.issubset(active),
-        "每种协议只能启用一次，REALITY 两种 ENC 方式请二选一。",
+        tr("Enable each protocol once. Choose one ENC method for REALITY."),
     )
     ports = [c["port"] for c in cs if c["port"] != 443]
-    require(len(ports) == len(set(ports)), "协议端口重复。")
+    require(len(ports) == len(set(ports)), tr("Two protocols use the same port."))
     cfg = {
         "log": {"loglevel": "warning", "access": "none"},
         "inbounds": [i for c, i in items],
@@ -646,12 +723,15 @@ artifacts = {
 def download(link, expected, output):
     h = hashlib.sha256()
     with urllib.request.urlopen(link, timeout=45) as r, output.open("xb") as f:
-        require(r.url.startswith("https://"), "下载跳转不安全")
+        require(r.url.startswith("https://"), tr("Unsafe download redirect"))
         for b in iter(lambda: r.read(262144), b""):
             h.update(b)
             f.write(b)
-            require(f.tell() < 180 * 1024 * 1024, "安装包异常")
-    require(h.hexdigest() == expected, "安装包校验不符，已停止。")
+            require(f.tell() < 180 * 1024 * 1024, tr("Invalid installation package"))
+    require(
+        h.hexdigest() == expected,
+        tr("Package checksum mismatch. Installation stopped."),
+    )
 
 
 def fetch(d):
@@ -659,7 +739,7 @@ def fetch(d):
     with tempfile.TemporaryDirectory() as tmp:
         z = Path(tmp) / "x.zip"
         tg = Path(tmp) / "c.tar.gz"
-        say("下载并核对 Xray 26.12.22 和 Caddy 2.11.9 官方发行文件。")
+        say(tr("Downloading and verifying Xray 26.12.22 and Caddy 2.11.9."))
         download(
             "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-"
             + x
@@ -698,7 +778,7 @@ def prepare_caddy(d, bin):
         timeout=20,
         env=env,
     )
-    require(r.returncode == 0, "Caddyfile 校验失败")
+    require(r.returncode == 0, tr("Caddyfile validation failed"))
     cfg = json.loads(r.stdout)
     # The HTTPS listener is local only. The ACME HTTP-01 listener must be public.
     for p in cfg["apps"]["tls"]["automation"]["policies"]:
@@ -711,7 +791,7 @@ def prepare_caddy(d, bin):
         timeout=20,
         env=env,
     )
-    require(r.returncode == 0, "Caddy JSON 校验失败")
+    require(r.returncode == 0, tr("Caddy JSON validation failed"))
 
 
 def check_port(ip, port, kind=socket.SOCK_STREAM):
@@ -724,7 +804,11 @@ def check_port(ip, port, kind=socket.SOCK_STREAM):
             if kind == socket.SOCK_STREAM:
                 probe.listen(1)
     except OSError as exc:
-        raise RuntimeError(f"端口 {port} 不可用。未停止占用端口的程序。") from exc
+        raise RuntimeError(
+            tr(
+                "Port {port} is unavailable. The process using it is still running."
+            ).format(port=port)
+        ) from exc
 
 
 def available(mode, port=None):
@@ -747,7 +831,7 @@ def setupuser(name):
     require(
         not any(u.pw_name == name for u in pwd.getpwall())
         and not any(g.gr_name == name for g in grp.getgrall()),
-        "服务用户或组名已存在：" + name,
+        tr("Service user or group already exists · ") + name,
     )
 
 
@@ -773,7 +857,7 @@ depend() {{
 '''
 
 
-def rc(name, action, quiet=False):
+def rc(name, action, quiet=True):
     return sp.run(
         system.service(name, action),
         timeout=45,
@@ -784,11 +868,11 @@ def rc(name, action, quiet=False):
 
 def fail_reason(e):
     if isinstance(e, ssl.SSLCertVerificationError):
-        return "证书不可信或域名不匹配：" + e.verify_message
+        return tr("Untrusted certificate or hostname mismatch · ") + e.verify_message
     if isinstance(e, ConnectionRefusedError):
-        return "未监听"
+        return tr("No listener")
     if isinstance(e, TimeoutError):
-        return "连接或读取超时"
+        return tr("Connection or read timeout")
     return str(e)[:170]
 
 
@@ -811,7 +895,9 @@ def page(domain, port, ctx=None):
             res = http.client.HTTPResponse(sock)
             res.begin()
             require(
-                res.status == 200, "TLS 证书已通过，但首页返回 HTTP " + str(res.status)
+                res.status == 200,
+                tr("TLS certificate verified. Home page returned HTTP ")
+                + str(res.status),
             )
             with (root / "www/index.html").open("rb") as index:
                 size = 0
@@ -819,12 +905,12 @@ def page(domain, port, ctx=None):
                     block = index.read(65536)
                     require(
                         res.read(len(block) or 1) == block,
-                        "HTTPS 首页与本机 index.html 不匹配。",
+                        tr("The HTTPS response differs from the local index.html."),
                     )
                     if not block:
                         break
                     size += len(block)
-                require(size > 0, "首页为空。")
+                require(size > 0, tr("The home page is empty."))
             return end
 
 
@@ -886,10 +972,11 @@ def issuance_failure(message):
         return ""
     if stamp.timestamp() <= time.time():
         return ""
-    local = stamp.astimezone(dt.timezone(dt.timedelta(hours=8)))
-    return (
-        f"证书签发已受限（HTTP 429）。北京时间 {local:%Y-%m-%d %H:%M:%S} 后可运行 r4 repair。"
-        "请保留当前安装和证书目录，勿反复卸载或重新申请。"
+    local = stamp
+    return tr(
+        "Certificate rate limit reached (HTTP 429). Run r4 repair after {local:%Y-%m-%d %H:%M:%S} UTC. "
+    ).format(local=local) + tr(
+        "Keep the installation and certificate files. Avoid reinstalling or placing another order."
     )
 
 
@@ -901,7 +988,11 @@ def waitweb(domain, port, seconds):
     while True:
         try:
             end = page(domain, port)
-            say(f"端口 {port} 的 TLS 1.3、证书和首页均通过，到期时间 {end}")
+            say(
+                tr(
+                    "Port {port} · TLS 1.3, certificate and home page verified. Expires {end}"
+                ).format(port=port, end=end)
+            )
             return
         except (OSError, RuntimeError, ValueError, http.client.HTTPException) as e:
             last = fail_reason(e)
@@ -911,7 +1002,11 @@ def waitweb(domain, port, seconds):
                 break
         elapsed = int(time.monotonic() - start)
         if n % 4 == 0 or elapsed >= seconds:
-            say(f"端口 {port} 已等 {elapsed} 秒，{last}")
+            say(
+                tr("Port {port} · {elapsed}s elapsed · {last}").format(
+                    port=port, elapsed=elapsed, last=last
+                )
+            )
             msg = tailerror()
             if seconds and port == webport():
                 blocked = issuance_failure(msg)
@@ -923,10 +1018,12 @@ def waitweb(domain, port, seconds):
                     and "downloading certificate chain" in msg.lower()
                 ):
                     warn(
-                        "域名验证后，签发机构暂时未返回证书链（404）。正在等待 Caddy 自动重试，请勿重装。"
+                        tr(
+                            "Domain validated. The certificate chain is pending (404). Waiting for Caddy to retry. Keep the current installation."
+                        )
                     )
                 else:
-                    say("最近的 Caddy 错误：" + msg)
+                    say(tr("Latest Caddy error · ") + msg)
                 seen = msg
             if (
                 elapsed >= 5
@@ -938,7 +1035,9 @@ def waitweb(domain, port, seconds):
         time.sleep(min(3, seconds - elapsed))
         n += 1
     raise RuntimeError(
-        f"端口 {port} 检查未通过，{last}。请运行 r4 diagnose 查看日志。未执行加速设置。"
+        tr(
+            "Port {port} failed the check · {last}. Run r4 diagnose for details. Tuning skipped."
+        ).format(port=port, last=last)
     )
 
 
@@ -946,7 +1045,7 @@ def readn(s, n):
     b = b""
     while len(b) < n:
         v = s.recv(n - len(b))
-        require(bool(v), "代理连接提前断开")
+        require(bool(v), tr("Proxy connection closed early"))
         b += v
     return b
 
@@ -1008,7 +1107,7 @@ def outbound(cfg):
 
 def check_proxy():
     for c in clients(root):
-        say("检查 " + LABELS[profile(c)])
+        say(tr("Checking ") + LABELS[profile(c)])
         verify_proxy(c)
 
 
@@ -1038,7 +1137,10 @@ def verify_proxy(cfg):
         proc.stdin.write(json.dumps(conf).encode())
         proc.stdin.close()
         for _ in range(60):
-            require(proc.poll() is None, "临时代理自检进程异常退出。")
+            require(
+                proc.poll() is None,
+                tr("The temporary proxy test process exited unexpectedly."),
+            )
             try:
                 with socket.create_connection(("127.0.0.1", p), timeout=0.35):
                     break
@@ -1054,7 +1156,7 @@ def verify_proxy(cfg):
                 with socket.create_connection(("127.0.0.1", p), timeout=6) as s:
                     s.settimeout(8)
                     s.sendall(b"\x05\x01\x00")
-                    require(readn(s, 2) == b"\x05\x00", "SOCKS 握手失败")
+                    require(readn(s, 2) == b"\x05\x00", tr("SOCKS handshake failed"))
                     s.sendall(
                         b"\x05\x01\x00"
                         + (b"\x04" if ":" in ip else b"\x01")
@@ -1062,7 +1164,7 @@ def verify_proxy(cfg):
                         + b"\x01\xbb"
                     )
                     a = readn(s, 4)
-                    require(a[1] == 0, "代理连接失败")
+                    require(a[1] == 0, tr("Proxy connection failed"))
                     readn(
                         s,
                         {1: 4, 4: 16}.get(a[3], 0) + 2
@@ -1085,13 +1187,19 @@ def verify_proxy(cfg):
                         r.begin()
                         require(
                             r.status == expect and r.read(8),
-                            "外部 HTTPS 状态 " + str(r.status),
+                            tr("External HTTPS status ") + str(r.status),
                         )
-                        say("本机代理认证及外部 HTTPS 请求通过。")
+                        say(
+                            tr(
+                                "Proxy authentication and external HTTPS request passed."
+                            )
+                        )
                         return
             except (OSError, RuntimeError, http.client.HTTPException) as e:
                 errors.append(fail_reason(e))
-        raise RuntimeError("代理自检失败，未修改内核参数。" + str(errors))
+        raise RuntimeError(
+            tr("Proxy check failed. Kernel settings are unchanged. ") + str(errors)
+        )
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -1107,19 +1215,21 @@ tcp_script = Path(__file__).with_name("tcp-tune.sh").read_text()
 
 def tcp(action):
     result = sp.run(["/bin/sh", "-c", tcp_script, "tcp-tune.sh", action])
-    require(result.returncode == 0, "TCP 调优未完成，请检查上方提示。")
+    require(result.returncode == 0, tr("TCP tuning failed. Check the messages above."))
 
 
 def disable_net():
     if Path("/etc/r443-tcp-state.json").is_file():
         tcp("undo")
     if (root / "cake-before.json").is_file():
-        require(netprogram.is_file(), "未找到网络回退程序")
+        require(netprogram.is_file(), tr("Network rollback tool missing"))
         if rc("r443-cake", "status", True) == 0:
-            require(rc("r443-cake", "stop") == 0, "停止 CAKE 服务失败。")
+            require(
+                rc("r443-cake", "stop") == 0, tr("Could not stop the tuning service.")
+            )
         require(
-            sp.run(["python3", "-I", str(netprogram), "undo"]).returncode == 0,
-            "请核查 BBR 和 CAKE 回退状态。",
+            sp.run(["python3", "-I", "-c", netcode, "undo"]).returncode == 0,
+            tr("Check queue and BBR rollback status."),
         )
 
 
@@ -1128,7 +1238,7 @@ netprogram = root / "cake.py"
 netcode = Path(__file__).with_name("network.py").read_text()
 unitcode = """#!/sbin/openrc-run
 # Managed by Reality443 Alpine v3
-description="Apply stock TCP BBR and CAKE after Reality443 services"
+description="Apply the saved BBR and queue settings after Reality443 services"
 depend() {
     need r443-web r443-xray
     after networking sysctl
@@ -1150,13 +1260,13 @@ def managed(path, data, mode):
     if os.path.lexists(path):
         require(
             not path.is_symlink() and path.is_file() and path.stat().st_uid == 0,
-            "拒绝替换未知文件 " + str(path),
+            tr("Refusing to replace an unknown file · ") + str(path),
         )
         if path.read_text() == data:
             return
         require(
             "Managed by Reality443" in path.read_text()[:140],
-            "拒绝替换非本工具的文件 " + str(path),
+            tr("Refusing to replace a file outside R4 management · ") + str(path),
         )
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
         f.write(data)
@@ -1171,33 +1281,42 @@ def netfiles():
     system.reload()
 
 
-def optimize():
+def optimize(profile="cake"):
     if cmd == "repair-only" or os.environ.get("REALITY443_NO_TUNE") == "1":
-        say("已按要求跳过网络优化。")
+        say(tr("Network tuning skipped as requested."))
         return
-    say("网络调优预检：TCP 自动缓冲区与 MTU 探测")
-    tcp("plan")
+    say(tr("Checking TCP buffer autotuning and MTU probing."))
+    suffix = "-fq" if profile == "fq" else ""
+    tcp("plan" + suffix)
     had_state = (root / "cake-before.json").is_file()
     if not shutil.which("tc"):
         system.install("tc")
     netfiles()
-    say("检查当前内核的 BBR 和 CAKE 支持。")
-    result = sp.run(["python3", str(netprogram), "apply"])
+    say(
+        tr("Checking kernel support for BBR and {queue}.").format(
+            queue="fq" if profile == "fq" else "CAKE"
+        )
+    )
+    result = sp.run(["python3", "-I", str(netprogram), "apply" + suffix])
     if result.returncode == 3:
         raise RuntimeError(
-            "网站和代理已就绪。当前内核没有可用的 BBR，保留原网络设置，不会安装内核。"
+            tr(
+                "Website and proxy ready. BBR is unavailable. Existing network settings and kernel retained."
+            )
         )
     elif result.returncode:
-        raise RuntimeError("网站和代理自检已通过，网络优化未完成。")
-    say("最后一步：应用并核对 TCP 参数。")
+        raise RuntimeError(
+            tr("Website and proxy checks passed. Network tuning is incomplete.")
+        )
+    say(tr("Applying and verifying TCP settings."))
     try:
-        tcp("apply")
+        tcp("apply" + suffix)
     except BaseException:
         if not had_state:
-            say("TCP 调优失败，撤回本次新启用的 BBR 和 CAKE。")
+            say(tr("TCP tuning failed. Restoring the previous network settings."))
             require(
-                sp.run(["python3", "-I", str(netprogram), "undo"]).returncode == 0,
-                "请检查 BBR 和 CAKE 回退状态。",
+                sp.run(["python3", "-I", "-c", netcode, "undo"]).returncode == 0,
+                tr("Check queue and BBR rollback status."),
             )
         raise
 
@@ -1224,7 +1343,7 @@ def acme_helper():
         ):
             shutil.copyfile(local, tmp)
         else:
-            say("正在下载并校验 R4 证书签发工具。")
+            say(tr("Downloading and verifying the R4 certificate helper."))
             download(
                 f"https://github.com/Jsjismsk/Reality443/releases/download/v{VERSION}/{name}",
                 expected,
@@ -1280,8 +1399,8 @@ def ensure_certificate(domain):
         # Never run two ACME clients for the same site.
         for u in reversed(units):
             if rc(u, "status", True) == 0:
-                require(rc(u, "stop") == 0, "停止原服务失败。")
-    say("检查已保存的订单。HTTP-01 需要 TCP 80 可达。")
+                require(rc(u, "stop") == 0, tr("Could not stop the previous service."))
+    say(tr("Checking saved orders. HTTP-01 requires inbound TCP port 80."))
     family = socket.AF_INET6 if bind_address() == "::" else socket.AF_INET
     with socket.socket(family, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -1298,7 +1417,11 @@ def ensure_certificate(domain):
             timeout=390,
             stderr=sp.PIPE,
             text=True,
-            env={"PATH": os.environ["PATH"], "HOME": str(root / "state")},
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": str(root / "state"),
+                "R4_LANG": language,
+            },
         )
     if result.returncode:
         error = result.stderr.strip()
@@ -1307,55 +1430,58 @@ def ensure_certificate(domain):
             raise RuntimeError(note)
         if error.startswith("ACME HTTP 404"):
             raise RuntimeError(
-                "证书链仍未就绪，订单和密钥已保留。请稍后再次执行相同命令，继续下载。"
+                tr(
+                    "Certificate chain still pending. The order and key are saved. Repeat the same command later to resume the download."
+                )
             )
         raise RuntimeError(
-            (error[:260] or "签发进程退出") + "。请检查 DNS 和端口 80，保留现有配置。"
+            (error[:260] or tr("Certificate helper exited"))
+            + tr(". Check DNS and port 80. Keep the current configuration.")
         )
-    require(existing_cert(domain), "未检测到完整证书，已停止。")
+    require(
+        existing_cert(domain), tr("Incomplete certificate files. Operation stopped.")
+    )
 
 
 def diagnose():
-    say("当前 UTC 时间 " + time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()))
-    if not (root / "domain").is_file():
-        say("没有找到已安装的配置。")
+    banner("Diagnostics")
+    if not node_ready():
+        say("No node configuration found.")
         return
-    name = host((root / "domain").read_text())
-    say("域名 " + name)
+    name = domain_of(root)
+    info = [
+        ("UTC", time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())),
+        ("Domain", name),
+        ("Kernel", os.uname().release),
+    ]
     try:
-        ips = sorted(
-            set(z[4][0] for z in socket.getaddrinfo(name, 443, 0, socket.SOCK_STREAM))
+        addresses = sorted(
+            {
+                addr[4][0]
+                for addr in socket.getaddrinfo(name, 443, 0, socket.SOCK_STREAM)
+            }
         )
-        say("本机 DNS：" + ", ".join(ips))
-        if any(":" in i for i in ips):
-            say("已发现 IPv6 AAAA 记录，监听地址 " + bind_address())
+        info.append(("DNS", ", ".join(addresses)))
     except OSError as e:
-        say("本机 DNS 失败：" + fail_reason(e))
+        info.append(("DNS", fail_reason(e)))
     for u in units:
-        rc(u, "status")
-    for p in sorted({webport(), 443}):
+        info.append((u, "Active" if rc(u, "status", True) == 0 else "Stopped"))
+    for port in sorted({webport(), 443}):
         try:
-            say(f"{p} 网页与证书检查通过，到期 " + page(name, p))
+            info.append((f"TLS {port}", page(name, port)))
         except Exception as e:
-            say(f"{p} " + fail_reason(e))
-    say("Caddy 最近日志：" + (tailerror() or "近期没有错误条目"))
+            info.append((f"TLS {port}", fail_reason(e)))
+    info.append(("Caddy", tailerror() or "OK"))
+    table(("Field", "Value"), info)
     tcp("status")
-    if (root / "cake.py").is_file():
-        sp.run(["python3", str(root / "cake.py"), "status"])
-    else:
-        say(
-            "内核 "
-            + os.uname().release
-            + "，拥塞控制 "
-            + Path("/proc/sys/net/ipv4/tcp_congestion_control").read_text().strip()
-            + "，默认队列 "
-            + Path("/proc/sys/net/core/default_qdisc").read_text().strip()
-        )
+    sp.run(["python3", "-I", "-c", netcode, "status"])
 
 
 def gates(domain):
     for u in units:
-        require(rc(u, "status", True) == 0, u + " 未运行，未完成安装。")
+        require(
+            rc(u, "status", True) == 0, u + tr(" is down. Installation is incomplete.")
+        )
     if webport() != 443:
         waitweb(domain, 8443, 0)
     waitweb(domain, 443, 6)
@@ -1368,22 +1494,30 @@ def launch():
     if "issuer acme {" in (root / "Caddyfile").read_text():
         ensure_certificate(domain)
     if rc(units[0], "status", True) != 0:
-        require(rc(units[0], "start") == 0, "Caddy 启动失败。请运行 r4 diagnose。")
-    say(f"检查 Caddy 的域名证书和本机 {webport()} 首页。")
+        require(
+            rc(units[0], "start") == 0, tr("Caddy failed to start. Run r4 diagnose.")
+        )
+    say(
+        tr(
+            "Checking the domain certificate and local home page on port {port}."
+        ).format(port=webport())
+    )
     waitweb(domain, webport(), 30)
     if rc(units[1], "status", True) != 0:
         preflight(root)
-        require(rc(units[1], "start") == 0, "Xray 启动失败。请运行 r4 diagnose。")
+        require(
+            rc(units[1], "start") == 0, tr("Xray failed to start. Run r4 diagnose.")
+        )
     time.sleep(0.6)
     gates(domain)
     for name in units:
         if not system.enabled(name):
             sub(system.boot(name, True))
-    ok("证书、网页和当前协议检查通过。")
+    ok(tr("Certificate, website and active protocols verified."))
     if cmd in ("install", "node"):
         if tuning and profile(client(root)) != "hy2":
             try:
-                optimize()
+                optimize("fq" if tuning == "fq" else "cake")
             except Exception as e:
                 warn(human_error(e))
         summary(root, share=True)
@@ -1391,29 +1525,37 @@ def launch():
 
 def check_dns(domain):
     ips = {a[4][0] for a in socket.getaddrinfo(domain, 443, 0, socket.SOCK_STREAM)}
-    require(ips, "请配置本机的 A 或 AAAA 记录。")
+    require(ips, tr("Create an A or AAAA record for this server."))
     for addr in ips:
         ip = ipaddress.ip_address(addr)
-        require(ip.is_global, "域名需要指向公网地址。")
+        require(ip.is_global, tr("The domain must resolve to a public IP address."))
         if ip.version == 6:
-            require(bind_address() == "::", "需要支持 IPv6 双栈套接字。")
+            require(bind_address() == "::", tr("IPv6 requires dual-stack sockets."))
         with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET) as s:
             try:
                 s.bind((addr, 0))
             except OSError:
-                raise RuntimeError("域名 A / AAAA 记录必须直接指向本机地址。")
+                raise RuntimeError(
+                    tr("Every A and AAAA record must point directly to this server.")
+                )
     return sorted(ips)
 
 
 def install(domain, mode, primary, port=None, source=""):
     system.validate()
-    require(platform.machine() in artifacts, "仅支持 x86_64 和 aarch64。")
-    require(not root.exists() and not root.is_symlink(), "拒绝覆盖已有目录。")
+    require(
+        platform.machine() in artifacts,
+        tr("Supported architectures are x86_64 and aarch64."),
+    )
+    require(
+        not root.exists() and not root.is_symlink(),
+        tr("The target directory already exists. Installation stopped."),
+    )
     available(mode, port)
     for u in units:
-        require(not system.exists(u), "已有同名服务 " + u)
+        require(not system.exists(u), tr("Service already exists · ") + u)
         for loc in ["/var/log/" + u + ".log"]:
-            require(not os.path.lexists(loc), "拒绝覆盖 " + loc)
+            require(not os.path.lexists(loc), tr("Refusing to overwrite ") + loc)
     for user in ["r443web", "r443x"]:
         setupuser(user)
     check_dns(domain)
@@ -1423,7 +1565,7 @@ def install(domain, mode, primary, port=None, source=""):
         root.parent.mkdir()
         root.parent.chmod(0o755)
     if not bool(root.parent.stat().st_mode & 1):
-        raise RuntimeError("/opt 不可遍历，请检查权限")
+        raise RuntimeError(tr("Cannot access /opt. Check directory permissions."))
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         d = Path(tmp) / "service"
         d.mkdir()
@@ -1532,7 +1674,7 @@ def preflight(d):
         )
         require(
             len(certs) == 1 and certs[0].with_suffix(".key").is_file(),
-            "未找到唯一的 Caddy 证书和私钥，请运行 r4 diagnose。",
+            tr("Expected one Caddy certificate and its private key. Run r4 diagnose."),
         )
         cfg = json.loads((d / "xray.json").read_text())
         next(i for i in cfg["inbounds"] if i["protocol"] == "hysteria")[
@@ -1546,7 +1688,9 @@ def preflight(d):
 
 def feed_dir(d):
     folder = d / "subscriptions"
-    require(not folder.is_symlink(), "订阅目录不能是符号链接。")
+    require(
+        not folder.is_symlink(), tr("The subscription directory cannot be a symlink.")
+    )
     return folder if folder.is_dir() else d / "www"
 
 
@@ -1560,14 +1704,14 @@ def feed(d):
             and re.fullmatch("sub-[a-f0-9]{64}", p.name)
             for p in files
         ),
-        "订阅目录异常，已停止。",
+        tr("Unexpected subscription directory contents. Operation stopped."),
     )
     return files[0] if files else None
 
 
 def primary_file(d):
     f = feed(d)
-    require(f, "只有主节点可以管理和导出订阅。")
+    require(f, tr("Only a primary node can manage and export subscriptions."))
     return f
 
 
@@ -1593,7 +1737,7 @@ def publish(d, peers):
 
 
 def promote(d):
-    require(not feed(d), "当前已经是主节点。")
+    require(not feed(d), tr("This node is already primary."))
     atomic(
         feed_dir(d) / ("sub-" + secrets.token_hex(32)),
         encode(local_links(d)),
@@ -1609,7 +1753,7 @@ def demote(d):
 def endpoint(uri):
     require(
         0 < len(uri) <= 8192 and not re.search(r"[\s\x00-\x1f\x7f]", uri),
-        "请粘贴完整的一行节点链接。",
+        tr("Paste the full node link on one line."),
     )
     u = urllib.parse.urlsplit(uri)
     require(
@@ -1617,14 +1761,14 @@ def endpoint(uri):
         and u.hostname
         and u.port
         and u.username,
-        "只接受带凭据和端口的 VLESS、HY2、SS 或 SOCKS5 单节点链接。",
+        tr("Enter a single VLESS, HY2, SS or SOCKS5 URI with credentials and a port."),
     )
     require(
         not any(
             ord(x) < 32 or ord(x) == 127 or x in "\u0085\u2028\u2029"
             for x in urllib.parse.unquote(uri)
         ),
-        "链接含控制字符。",
+        tr("The link contains control characters."),
     )
     try:
         addr = str(ipaddress.ip_address(u.hostname))
@@ -1632,7 +1776,7 @@ def endpoint(uri):
         addr = host(u.hostname)
     if u.scheme == "vless":
         uuid.UUID(u.username)
-        require(not u.password, "VLESS 用户名格式错误。")
+        require(not u.password, tr("Invalid VLESS username."))
     transport = urllib.parse.parse_qs(u.query).get("type", ["tcp"])[0]
     return (
         addr,
@@ -1652,15 +1796,20 @@ def add_peer(d, uri):
     key = endpoint(uri)
     require(
         key not in [endpoint(x) for x in links + local_links(d)],
-        "本机或重复地址，更新时请先移除旧条目。",
+        tr("Local or duplicate address. Remove the old entry before updating it."),
     )
-    require(len(links) < 128, "已达到 128 条上限。")
+    require(
+        len(links) < 128, tr("The subscription has reached its limit of 128 entries.")
+    )
     publish(d, peers_of(d) + [uri])
 
 
 def remove_peer(d, n):
     peers = peers_of(d)
-    require(1 <= n <= len(peers), "无效编号，不能删除本机。")
+    require(
+        1 <= n <= len(peers),
+        tr("Invalid selection. Local nodes cannot be removed here."),
+    )
     del peers[n - 1]
     publish(d, peers)
 
@@ -1679,16 +1828,16 @@ def verify_feed(d):
             res.begin()
             require(
                 res.status == 200 and res.read(2**21) == primary_file(d).read_bytes(),
-                "订阅下载内容不匹配，请检查网站和权限。",
+                tr("Subscription contents differ. Check the website and permissions."),
             )
-    ok("HTTPS 订阅下载校验通过。")
+    ok(tr("HTTPS subscription download verified."))
 
 
 def reload_node():
     system.reload()
     for name in reversed(units):
         if system.systemd or rc(name, "status", True) == 0:
-            require(rc(name, "stop") == 0, "服务停止失败。")
+            require(rc(name, "stop") == 0, tr("Could not stop the service."))
     launch()
 
 
@@ -1705,14 +1854,20 @@ def keep_issuer(d):
         return False
     path = d / "Caddyfile"
     body = path.read_text()
-    require(body.count("        issuer acme {") == 1, "无法保留原签发配置，已停止。")
+    require(
+        body.count("        issuer acme {") == 1,
+        tr("Could not preserve the previous certificate settings. Operation stopped."),
+    )
     path.write_text(body.replace("        issuer acme {", match[0]))
     return True
 
 
 def retarget(items, old, new):
     for c, ib in items:
-        require(c["server"] == old, "节点域名与配置不一致。")
+        require(
+            c["server"] == old,
+            tr("The node domain differs from the configured domain."),
+        )
         c["server"] = new
         if c["name"].startswith(old):
             c["name"] = new + c["name"][len(old) :]
@@ -1736,35 +1891,53 @@ def retarget(items, old, new):
 
 def change_domain():
     previous = domain_of(root)
-    name = host(ask("新域名，不带 https:// 或端口"))
-    require(name != previous, "当前已使用该域名。可执行 r4 repair 恢复未完成的签发。")
+    name = host(ask(tr("New domain without https:// or a port")))
+    require(
+        name != previous,
+        tr(
+            "This domain is already in use. Run r4 repair to resume certificate issuance."
+        ),
+    )
     ips = check_dns(name)
-    field("原域名", previous)
-    field("新域名", name, "cyan")
-    field("解析", ", ".join(ips))
-    warn("将短暂停止服务并更新节点地址。保留密钥、路径和网站，客户端需要重新导入。")
+    field(tr("Current domain"), previous)
+    field(tr("New domain"), name, "cyan")
+    field(tr("Resolved addresses"), ", ".join(ips))
+    warn(
+        tr(
+            "Services will stop briefly to update the address. Keys, paths and website files stay intact. Reimport the client links afterward."
+        )
+    )
     if feed(root):
-        warn("订阅域名也会变化，请重新复制订阅地址。")
-    if ask("确认更换域名？[y/N]").lower() != "y":
+        warn(tr("The subscription domain will change. Copy the new URL afterward."))
+    if ask(tr("Change domain? [y/N]")).lower() != "y":
         return
     change_protocol(None, None, new_domain=name)
-    ok("域名已更新。用 r4 link 获取链接，主节点用 r4 sub 获取订阅地址。")
+    ok(
+        tr(
+            "Domain updated. Run r4 link for a node URI or r4 sub for the primary's subscription URL."
+        )
+    )
 
 
 def restore_services(active, enabled):
     for u in reversed(units):
         if system.systemd or rc(u, "status", True) == 0:
-            require(rc(u, "stop") == 0, "回退时停止服务失败。")
+            require(
+                rc(u, "stop") == 0, tr("Could not stop the service during rollback.")
+            )
     system.reload()
     for u in units:
         if system.enabled(u) != enabled[u]:
             sub(system.boot(u, enabled[u]))
         if active[u]:
-            require(rc(u, "start") == 0, "恢复原服务失败。")
+            require(rc(u, "start") == 0, tr("Could not restore the previous service."))
 
 
 def change_protocol(mode, index=0, port=None, source="", new_domain=None):
-    require(not (root / ".stopped").exists(), "请先启动节点后再修改协议。")
+    require(
+        not (root / ".stopped").exists(),
+        tr("Start the node before changing protocols."),
+    )
     domain = domain_of(root)
     current = pairs(root)
     if new_domain:
@@ -1772,13 +1945,13 @@ def change_protocol(mode, index=0, port=None, source="", new_domain=None):
         domain = new_domain
     peers = peers_of(root) if feed(root) else []
     if index is not None:
-        require(0 <= index < len(current), "请选择要修改的协议。")
+        require(0 <= index < len(current), tr("Select a protocol to modify."))
         del current[index]
     if mode:
         current.insert(0, make_pair(domain, root / "xray", mode, port, source))
     require(
         not ({endpoint(link_for(c)) for c, i in current} & set(map(endpoint, peers))),
-        "从节点中有相同的地址与协议。",
+        tr("A peer already uses this address and protocol."),
     )
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         d = Path(tmp)
@@ -1847,7 +2020,7 @@ def change_protocol(mode, index=0, port=None, source="", new_domain=None):
                 publish(root, peers)
                 verify_feed(root)
         except BaseException:
-            warn("切换未通过，正在恢复原配置。")
+            warn(tr("Checks failed. Restoring the previous configuration."))
             for p, data in original.items():
                 atomic(p, *data)
             os.chown(log, oldlog.st_uid, oldlog.st_gid)
@@ -1858,7 +2031,7 @@ def change_protocol(mode, index=0, port=None, source="", new_domain=None):
             else:
                 reload_node()
             sync_firewall()
-            ok("已恢复原配置。")
+            ok(tr("Previous configuration restored."))
             raise
     summary(root, bool(mode or new_domain))
 
@@ -1877,57 +2050,75 @@ tuning = False
 
 
 def facts(d):
-    field(
-        "角色",
-        "主节点  ·  已添加 " + str(len(peers_of(d))) + " 个从节点"
-        if feed(d)
-        else "从节点",
-        "purple",
-    )
-    field("域名", domain_of(d), "cyan")
-    field("网页", "https://" + domain_of(d) + "/  ·  r4 web")
-    for n, c in enumerate(clients(d), 1):
-        transport = {"hy2": "UDP", "ss2022": "TCP/UDP"}.get(profile(c), "TCP")
-        field(str(n), LABELS[profile(c)] + " · " + transport + " " + str(c["port"]))
-    if not clients(d):
-        warn("暂无代理协议，网站仍保留。")
+    items = clients(d)
+    details = [
+        (
+            "Role",
+            tr("Primary  ·  ") + str(len(peers_of(d))) + tr(" secondary links")
+            if feed(d)
+            else "Secondary",
+        ),
+        ("Website", "https://" + domain_of(d) + "/"),
+    ]
     if d == root:
-        field(
-            "安全",
-            "防火墙 "
-            + ("开启" if (guard / "enabled").exists() else "未开启")
-            + "  ·  Fail2ban "
-            + ("已配置" if (guard / "ban.json").exists() else "未配置"),
+        details.extend(
+            [
+                (
+                    "Firewall",
+                    "Trial"
+                    if pending.exists()
+                    else "Enabled"
+                    if (guard / "enabled").is_file()
+                    else "Off",
+                ),
+                ("Fail2ban", "Enabled" if (guard / "ban.json").is_file() else "Off"),
+            ]
         )
-    if d == root and (shutil.which("rc-service") or system.systemd):
-        field(
-            "服务",
-            "   ".join(
-                n + " " + ("运行中" if rc(n, "status", True) == 0 else "已停止")
-                for n in units
-            ),
-            "white",
+        if shutil.which("rc-service") or system.systemd:
+            details.extend(
+                (u, "Active" if rc(u, "status", True) == 0 else "Stopped")
+                for u in units
+            )
+    table(("Field", "Value"), details)
+    if items:
+        table(
+            ("#", "Protocol", "Transport", "Port"),
+            [
+                (
+                    n,
+                    LABELS[profile(c)],
+                    {"hy2": "UDP", "ss2022": "TCP/UDP"}.get(profile(c), "TCP"),
+                    c["port"],
+                )
+                for n, c in enumerate(items, 1)
+            ],
         )
+    else:
+        warn("No proxies configured. The website is still available.")
 
 
 def summary(d, share=False):
-    banner("节点信息")
+    banner(tr("Node overview"))
     facts(d)
     if share and clients(d):
         rule()
         if sys.stdout.isatty() and os.environ.get("REALITY443_HIDE_LINK") != "1":
-            warn("本机导入链接含凭据，请完整复制下面一行并保密。")
+            warn(
+                tr(
+                    "This link includes credentials. Copy the full line and keep it private."
+                )
+            )
             logline(link_for(client(d)))
         else:
-            say("请在私密终端输入 r4 link 获取本机链接。")
+            say(tr("Run r4 link in a private terminal to view the local link."))
         if feed(d):
-            say("使用 r4 sub 查看订阅地址。")
+            say(tr("Run r4 sub to view your subscription URL."))
     rule()
-    say("随时输入 r4 打开菜单。")
+    say(tr("Type r4 to reopen this menu."))
 
 
 def ask(label):
-    return input(paint("  › " + label + "  ", "cyan")).strip()
+    return input(paint("  › " + tr(label) + "  ", "cyan")).strip()
 
 
 def choose(title, options):
@@ -1937,37 +2128,37 @@ def choose(title, options):
             "  "
             + paint(" " + k + " ", "badge" if k != "0" else "muted")
             + "  "
-            + paint(label, "white" if k != "0" else "muted")
+            + paint(tr(label), "white" if k != "0" else "muted")
         )
     rule()
     while True:
-        a = ask("输入编号").upper()
+        a = ask(tr("Select")).upper()
         if a in options:
             return a
-        warn("请选择菜单中的编号。")
+        warn(tr("Choose one of the listed options."))
 
 
 def select_protocol():
     v = choose(
-        "选择协议",
+        tr("Select a protocol"),
         {
             "1": "VLESS + ENC + REALITY  ·  TCP 443",
             "2": "VLESS + XHTTP + TLS    ·  TCP 443",
             "3": "HY2                    ·  UDP 443",
             "4": "VLESS + ENC  ·  TCP",
             "5": "SS2022  ·  TCP / UDP",
-            "6": "SOCKS5  ·  用户名和密码",
-            "0": "返回",
+            "6": tr("SOCKS5  ·  Username and password"),
+            "0": tr("Back"),
         },
     )
     if v == "1":
         return {"1": "x25519", "2": "mlkem"}.get(
             choose(
-                "ENC 认证方式",
+                tr("ENC authentication"),
                 {
-                    "1": "X25519  ·  短链接，推荐",
-                    "2": "ML-KEM-768  ·  长链接",
-                    "0": "返回",
+                    "1": tr("X25519  ·  Short link, recommended"),
+                    "2": tr("ML-KEM-768  ·  Long link"),
+                    "0": tr("Back"),
                 },
             )
         )
@@ -1976,13 +2167,13 @@ def select_protocol():
 
 def wizard():
     global tuning
-    require(not root.exists(), "已有服务，安装操作已取消。")
+    require(not root.exists(), tr("A node is already installed. Setup cancelled."))
     role = choose(
-        "选择节点角色",
+        tr("Choose a role"),
         {
-            "1": "主节点  ·  汇总并导出订阅",
-            "2": "从节点  ·  只分享本机链接",
-            "0": "返回",
+            "1": tr("Primary  ·  Collect links and publish a subscription"),
+            "2": tr("Secondary  ·  Share only local links"),
+            "0": tr("Back"),
         },
     )
     if role == "0":
@@ -1990,40 +2181,59 @@ def wizard():
     mode = select_protocol()
     if not mode:
         return
-    banner("安装准备")
-    say("请使用直接指向本机的 A 或 AAAA 记录。")
-    say("请放行 TCP 80 和 443。" + ("还需放行 UDP 443。" if mode == "hy2" else ""))
-    domain = host(ask("完整域名"))
+    banner(tr("Before you install"))
+    say(tr("Point your A or AAAA records directly to this server."))
+    say(
+        tr("Allow inbound TCP 80 and 443.")
+        + (tr(" Also allow UDP 443.") if mode == "hy2" else "")
+    )
+    domain = host(ask(tr("Full domain name")))
     options = protocol_options(mode)
     tuning = False
     if mode != "hy2":
-        tuning = ask("自检通过后启用系统 BBR、CAKE 和 TCP 调优？[y/N]").lower() == "y"
-    banner("确认安装")
-    field("角色", "主节点" if role == "1" else "从节点", "purple")
-    field("协议", LABELS[mode])
+        profile = ask(
+            "Tuning after checks · 1 CAKE / 8 MiB · 2 fq / 32 MiB · Enter to skip"
+        )
+        require(profile.lower() in ("", "n", "y", "1", "2", "0"), "Invalid selection.")
+        tuning = {"1": "cake", "2": "fq", "y": "cake"}.get(profile.lower())
+    banner(tr("Confirm setup"))
+    field(tr("Role"), tr("Primary") if role == "1" else tr("Secondary"), "purple")
+    field(tr("Protocol"), LABELS[mode])
     if mode in DEFAULT:
         field(
-            "另需放行",
+            tr("Extra ports"),
             ("TCP + UDP " if mode == "ss2022" else "TCP ") + str(options["port"]),
         )
-    field("域名", domain, "cyan")
-    field("调优", "启用，不更换内核" if tuning else "跳过")
-    if ask("安装并设置开机启动？[y/N]").lower() == "y":
+    field(tr("Domain"), domain, "cyan")
+    field(
+        tr("Tuning"),
+        ("BBR + fq / 32 MiB" if tuning == "fq" else "BBR + CAKE / 8 MiB")
+        if tuning
+        else tr("Skip"),
+    )
+    if ask(tr("Install and start on boot? [y/N]")).lower() == "y":
         install(domain, mode, role == "1", **options)
 
 
 def switch():
     if feed(root):
         warn(
-            f"降为从节点会立即撤销订阅，删除全部 {len(peers_of(root))} 个从节点链接。仅保留自己的链接。"
+            tr(
+                "Switching to secondary revokes the subscription and deletes all {count} secondary links. Local links stay intact."
+            ).format(count=len(peers_of(root)))
         )
-        if ask("输入 DELETE 确认，其他输入取消") == "DELETE":
+        if ask(tr("Type DELETE to confirm or anything else to cancel")) == "DELETE":
             demote(root)
-            ok("已切换为从节点，旧订阅地址失效。")
+            ok(tr("Now secondary. The old subscription URL has expired."))
     else:
-        if ask("升为主节点并创建新的订阅地址？[y/N]").lower() == "y":
+        if (
+            ask(
+                tr("Promote to primary and create a new subscription URL? [y/N]")
+            ).lower()
+            == "y"
+        ):
             promote(root)
-            ok("已升为主节点。")
+            ok(tr("This node is now primary."))
             verify_feed(root)
 
 
@@ -2031,73 +2241,91 @@ def manage_peers():
     primary_file(root)
     while True:
         a = choose(
-            "主节点 · 订阅管理",
+            tr("Primary  ·  Subscription"),
             {
-                "1": "显示订阅地址",
-                "2": "添加从节点",
-                "3": "查看从节点",
-                "4": "移除从节点",
-                "5": "检查订阅下载",
-                "6": "更换订阅地址，保留节点",
-                "0": "返回",
+                "1": tr("Show subscription URL"),
+                "2": tr("Add a secondary link"),
+                "3": tr("List secondary links"),
+                "4": tr("Remove a secondary link"),
+                "5": tr("Verify subscription download"),
+                "6": tr("Rotate the URL and keep all links"),
+                "0": tr("Back"),
             },
         )
         if a == "0":
             return
         if a == "1":
-            warn("订阅包含全部节点，地址请保密。")
+            warn(tr("This URL grants access to every node. Keep it private."))
             logline(subscription(root))
         elif a == "2":
             value = getpass.getpass(
-                paint("  粘贴一条 VLESS、HY2、SS 或 SOCKS5 链接，输入不回显  ", "cyan")
+                paint(
+                    tr("  Paste one VLESS, HY2, SS or SOCKS5 link. Input is hidden  "),
+                    "cyan",
+                )
             ).strip()
             add_peer(root, value)
-            ok("已加入订阅，客户端刷新后生效。")
+            ok(tr("Added. Refresh the subscription on your client."))
         elif a in ("3", "4"):
             peers = peers_of(root)
             if not peers:
-                warn("还没有从节点。")
+                warn(tr("No secondary links yet."))
                 continue
-            for n, uri in enumerate(peers, 1):
-                addr, port, net = endpoint(uri)
-                field(str(n), f"{addr}  ·  {net.upper()} {port}")
+            table(
+                ("#", "Server", "Port", "Transport"),
+                [
+                    (n, addr, port, net.upper())
+                    for n, (addr, port, net) in enumerate(map(endpoint, peers), 1)
+                ],
+            )
             if a == "4":
-                index = ask("输入要移除的编号，留空取消")
-                if index and ask("确认移除？[y/N]").lower() == "y":
+                index = ask(tr("Enter the number to remove, or leave blank to cancel"))
+                if index and ask(tr("Remove this link? [y/N]")).lower() == "y":
                     remove_peer(root, int(index))
-                    ok("已移除。")
+                    ok(tr("Removed."))
         elif a == "5":
             verify_feed(root)
-        elif a == "6" and ask("旧地址将立即失效，确认更换？[y/N]").lower() == "y":
+        elif (
+            a == "6"
+            and ask(tr("The old URL will expire immediately. Continue? [y/N]")).lower()
+            == "y"
+        ):
             current = primary_file(root)
             os.replace(current, current.with_name("sub-" + secrets.token_hex(32)))
-            ok("已更换，请重新导出订阅。")
+            ok(tr("URL rotated. Export the subscription again."))
 
 
 @contextlib.contextmanager
 def locked():
-    require(os.geteuid() == 0, "请使用 root 运行。")
+    require(os.geteuid() == 0, tr("Run this command as root."))
     system.validate()
     with open("/run/r443.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError("另一个菜单正在操作，请稍后再试。")
+            raise RuntimeError(tr("Another R4 command is running. Try again later."))
         yield
 
 
 def protocol_options(mode):
     if mode not in DEFAULT:
         return {}
-    port = int(ask(f"监听端口，默认 {DEFAULT[mode]}") or DEFAULT[mode])
+    port = int(
+        ask(tr("Listen port, default {port}").format(port=DEFAULT[mode]))
+        or DEFAULT[mode]
+    )
     require(
         1024 <= port <= 65535 and port not in (8443, 18443),
-        "请使用 1024–65535，避开 8443、18443。",
+        tr("Use 1024–65535 except 8443 and 18443."),
     )
     opts = {"port": port}
     if mode == "socks5":
-        warn("公网 SOCKS5 使用随机账号密码，传输明文。建议在可信网络使用。")
-        source = ask("限制来源 IP 或 CIDR，回车允许任意来源")
+        warn(
+            tr(
+                "SOCKS5 uses random credentials but sends data in cleartext. Use a trusted network."
+            )
+        )
+        source = ask(tr("Source IP or CIDR, blank for any source"))
         if source:
             opts["source"] = str(ipaddress.ip_network(source, strict=False))
     return opts
@@ -2105,17 +2333,17 @@ def protocol_options(mode):
 
 def pick_index():
     items = clients(root)
-    require(items, "暂无协议。")
+    require(items, tr("No protocols configured."))
     if len(items) == 1:
         return 0
     n = choose(
-        "选择本机协议",
+        tr("Select a local protocol"),
         {
             **{
                 str(i): LABELS[profile(c)] + " · " + str(c["port"])
                 for i, c in enumerate(items, 1)
             },
-            "0": "返回",
+            "0": tr("Back"),
         },
     )
     return int(n) - 1 if n != "0" else None
@@ -2123,26 +2351,26 @@ def pick_index():
 
 def protocol_menu():
     op = choose(
-        "协议管理",
+        tr("Protocols"),
         {
-            "1": "添加协议，保留现有协议",
-            "2": "替换一条协议",
-            "3": "删除一条协议",
-            "4": "查看各协议优化",
-            "0": "返回",
+            "1": tr("Add a protocol"),
+            "2": tr("Replace a protocol"),
+            "3": tr("Remove a protocol"),
+            "4": tr("View protocol settings"),
+            "0": tr("Back"),
         },
     )
     if op == "0":
         return
     if op == "4":
-        banner("协议配置")
+        banner(tr("Protocol settings"))
         for name, details in [
-            ("REALITY", "Vision，短或长 ENC，TCP 保活"),
-            ("XHTTP", "TLS + HTTP/2，分包上行，反代实时刷新"),
-            ("HY2", "QUIC，UDP 会话空闲 60 秒，不限制包长"),
-            ("VLESS ENC", "X25519 短认证，TCP 保活"),
-            ("SS2022", "AES-128-GCM，TCP 与 UDP 共用端口"),
-            ("SOCKS5", "TCP 保活，关闭 UDP 转发，可限来源"),
+            ("REALITY", tr("Vision, short or long ENC, TCP keepalive")),
+            ("XHTTP", tr("TLS + HTTP/2, packet upload, immediate flushing")),
+            ("HY2", tr("QUIC, 60 s UDP idle timeout, automatic packet sizing")),
+            ("VLESS ENC", tr("X25519, TCP keepalive")),
+            ("SS2022", tr("AES-128-GCM, shared TCP and UDP port")),
+            ("SOCKS5", tr("TCP keepalive, no UDP relay, optional source filter")),
         ]:
             field(name, details)
         return
@@ -2156,8 +2384,12 @@ def protocol_menu():
         if not mode:
             return
         opts = protocol_options(mode)
-    warn("会短暂重启网页和代理。删除或替换的链接将失效，其他凭据保留。")
-    if ask("输入 CHANGE 确认") == "CHANGE":
+    warn(
+        tr(
+            "The site and proxy will restart briefly. Replaced or removed links expire. Other credentials stay valid."
+        )
+    )
+    if ask(tr("Type CHANGE to confirm")) == "CHANGE":
         change_protocol(mode, idx, **opts)
 
 
@@ -2179,7 +2411,7 @@ def node_ready():
 
 def forget(name):
     if system.exists(name) and (system.systemd or rc(name, "status", True) == 0):
-        require(rc(name, "stop") == 0, "服务未能停止 " + name)
+        require(rc(name, "stop") == 0, tr("Could not stop ") + name)
     if system.enabled(name):
         sub(system.boot(name, False))
 
@@ -2187,13 +2419,14 @@ def forget(name):
 def ssh_ports():
     ports = set()
     conn = os.environ.get("SSH_CONNECTION", "").split()
-    if len(conn) == 4:
+    if len(conn) == 4 and conn[3].isdigit():
         ports.add(int(conn[3]))
     if shutil.which("sshd"):
-        r = sp.run(["sshd", "-T"], capture_output=True, text=True)
+        r = sp.run(["sshd", "-T"], capture_output=True, text=True, timeout=10)
         ports.update(map(int, re.findall(r"^port (\d+)$", r.stdout, re.M)))
     require(
-        ports and all(0 < p < 65536 for p in ports), "无法确认 SSH 端口，未修改防火墙。"
+        ports and all(0 < p < 65536 for p in ports),
+        "SSH ports could not be verified. The firewall is unchanged.",
     )
     return ports
 
@@ -2225,7 +2458,10 @@ def ruleset(ssh, cs, forward=None):
     tcp.update(ssh)
 
     def numbers(ports):
-        require(all(isinstance(p, int) and 0 < p <= 65535 for p in ports), "无效端口。")
+        require(
+            all(isinstance(p, int) and 0 < p <= 65535 for p in ports),
+            "Port numbers must be between 1 and 65535.",
+        )
         return ", ".join(map(str, sorted(ports)))
 
     lines = [
@@ -2254,9 +2490,13 @@ def ruleset(ssh, cs, forward=None):
     return "\n".join(lines + [" }", "}", ""])
 
 
-def desired_rules():
+def desired_rules(ssh=None):
     cs = clients(root) if node_ready() and not (root / ".stopped").exists() else None
-    return ruleset(ssh_ports(), cs, relay_records() if front_active() else None)
+    return ruleset(
+        ssh_ports() if ssh is None else ssh,
+        cs,
+        relay_records() if front_active() else None,
+    )
 
 
 def nft_apply(data):
@@ -2291,13 +2531,273 @@ if system.systemd:
     GUARD_INIT = system.oneshot("r4-guard")
 
 
+def table(headers, rows):
+    """Render translated values without truncating addresses or counts."""
+    import unicodedata
+
+    def clean(value):
+        return (
+            "".join(c if c.isprintable() else " " for c in tr(str(value))).strip()
+            or "-"
+        )
+
+    def width(value):
+        return sum(
+            2 if unicodedata.east_asian_width(c) in "WF" else 1
+            for c in value
+            if not unicodedata.combining(c)
+        )
+
+    def wrap(value, size):
+        lines = []
+        current = ""
+        used = 0
+        for char in value:
+            cells = width(char)
+            if used + cells > size:
+                split = current.rfind(" ")
+                if split > 0 and char != " ":
+                    lines.append(current[:split])
+                    current = current[split + 1 :]
+                else:
+                    lines.append(current.rstrip())
+                    current = ""
+                used = width(current)
+            if char != " " or current:
+                current += char
+                used += cells
+        if current:
+            lines.append(current)
+        return lines or ["-"]
+
+    headers = tuple(map(clean, headers))
+    rows = [tuple(map(clean, row)) for row in rows]
+    if not headers or any(len(row) != len(headers) for row in rows):
+        raise ValueError("Expected one value for every table column.")
+    limit = max(16, min(100, shutil.get_terminal_size((80, 24)).columns - 1))
+    budget = limit - 3 * len(headers) - 1
+    if len(headers) > 2 and budget < sum(max(6, width(h)) for h in headers):
+        for row in rows:
+            table(("Field", "Value"), zip(headers, row))
+        return
+
+    sizes = [max(map(width, column)) for column in zip(headers, *rows)]
+    while sum(sizes) > budget:
+        i = sizes.index(max(sizes))
+        sizes[i] -= 1
+
+    tones = {
+        tr(key): tone
+        for tone, keys in (
+            ("green", ("Active", "Allow", "Enabled", "Removed", "Saved", "Accept")),
+            ("amber", ("Trial", "Unavailable", "Pending")),
+            ("red", ("Drop", "Banned", "Failed")),
+            ("muted", ("Off", "Disabled", "Inactive")),
+        )
+        for key in keys
+    }
+
+    def border(left, split, right):
+        logline(paint(left + split.join("─" * (s + 2) for s in sizes) + right, "muted"))
+
+    def line(row, heading=False):
+        parts = [wrap(cell, size) for cell, size in zip(row, sizes)]
+        joiner = paint("│", "muted")
+        for index in range(max(map(len, parts))):
+            content = []
+            for col, (part, size) in enumerate(zip(parts, sizes)):
+                val = part[index] if index < len(part) else ""
+                val += " " * (size - width(val))
+                tone = (
+                    "cyan"
+                    if heading
+                    else tones.get(row[col], "white" if col == 0 else None)
+                )
+                content.append(" " + (paint(val, tone) if tone else val) + " ")
+            logline(joiner + joiner.join(content) + joiner)
+
+    border("┌", "┬", "┐")
+    line(headers, True)
+    border("├", "┼", "┤")
+    for row in rows:
+        line(row)
+    border("└", "┴", "┘")
+
+
+def inbound_rows(data, ssh):
+    """Interpret only R4's own rule forms, including nft's numeric list output."""
+    rows, unknown = [], False
+    for line in data.splitlines():
+        line = " ".join(line.split()).rstrip(";")
+        if "dport" not in line:
+            continue
+        if "udp sport 67 udp dport 68" in line or "udp sport 547 udp dport 546" in line:
+            continue
+        match = re.fullmatch(
+            r"(?:(?:ip6|ip) saddr ([0-9a-fA-F:./]+) )?(tcp|udp) dport (?:\{ ([\d, ]+) \}|(\d+)) accept",
+            line,
+        )
+        if not match:
+            unknown = True
+            continue
+        src, proto, group, single = match.groups()
+        try:
+            source = str(ipaddress.ip_network(src, strict=False)) if src else "Any"
+            ports = [int(s.strip()) for s in (group or single).split(",")]
+            if not all(1 <= p <= 65535 for p in ports):
+                raise ValueError
+        except ValueError:
+            unknown = True
+            continue
+        for port in ports:
+            purpose = "SSH" if proto == "tcp" and port in ssh else "Service"
+            rows.append((purpose, proto.upper(), port, source))
+    return rows, unknown
+
+
+def show_inbound(data, ssh):
+    rows, unknown = inbound_rows(data, ssh)
+    if rows:
+        # Take ports and sources from live rules. Annotate only known R4 services.
+        labels = {}
+        try:
+            if front_active():
+                for route in relay_records():
+                    for proto in ("tcp", "udp"):
+                        if route[proto]:
+                            labels[proto.upper(), route["port"]] = "Realm"
+            elif node_ready() and not (root / ".stopped").exists():
+                labels["TCP", 80] = "HTTP"
+                labels["TCP", 443] = "HTTPS"
+                for c in clients(root):
+                    kind = profile(c)
+                    if kind in ("ss2022", "hy2"):
+                        labels["UDP", int(c["port"])] = kind.upper()
+                    if c["port"] != 443 and kind != "hy2":
+                        labels["TCP", int(c["port"])] = kind.upper()
+        except (OSError, ValueError, KeyError, RuntimeError, TypeError):
+            pass
+        rows = [
+            (
+                "SSH" if purpose == "SSH" else labels.get((proto, port), purpose),
+                proto,
+                port,
+                source,
+            )
+            for purpose, proto, port, source in rows
+        ]
+        table(("Access", "Protocol", "Port", "Allowed source"), rows)
+    else:
+        warn("No R4 service ports could be identified.")
+    if unknown:
+        warn("Some port rules differ from the R4 format. The list is incomplete.")
+    if not any(row[0] == "SSH" for row in rows):
+        warn("Check SSH access before closing your current session.")
+
+
+def firewall_status():
+    banner("Inbound firewall")
+    trial = pending.exists()
+    saved = (guard / "enabled").exists()
+    state = "Trial" if trial else "Saved" if saved else "Off"
+    if not trial and not saved:
+        table(("Firewall", "State"), [("R4 inbound filter", "Off")])
+        return
+    try:
+        data = sub(["nft", "-n", "list", "table", "inet", "r4_guard"])
+        policy = re.search(r"\bpolicy\s+(drop|accept)\b", data)
+        if not policy:
+            raise ValueError
+    except (OSError, sp.TimeoutExpired, RuntimeError, ValueError):
+        table(("Configuration", "Live rules"), [(state, "Unavailable")])
+        warn("Could not read the R4 table. Check nftables and the firewall service.")
+        return
+    table(
+        ("Configuration", "Live rules", "Input policy"),
+        [(state, "Active", policy[1].title())],
+    )
+    try:
+        ssh = ssh_ports()
+    except (OSError, ValueError, RuntimeError, sp.TimeoutExpired):
+        ssh = set()
+    show_inbound(data, ssh)
+    if trial:
+        warn("Run r4 confirm from a second SSH session before the trial expires.")
+
+
+def ban_details(data):
+    """Only forward verified counters and canonical IP addresses to the UI."""
+    counts = {}
+    for key in ("Currently failed", "Total failed", "Currently banned", "Total banned"):
+        m = re.search(re.escape(key) + r"[ \t]*:[ \t]*(\d+)[ \t]*$", data, re.M | re.I)
+        if m:
+            counts[key] = int(m[1])
+    if not counts:
+        raise ValueError("Missing counters.")
+    iplist = re.search(r"\bBanned IP list\s*:(.*)", data, re.S | re.I)
+    ips = []
+    if iplist:
+        for addr in iplist[1].split():
+            try:
+                if "%" not in addr:
+                    ips.append(ipaddress.ip_address(addr))
+            except ValueError:
+                continue
+    return counts, ips
+
+
+def ban_status():
+    banner("Fail2ban · SSH")
+    path = guard / "ban.json"
+    if not path.is_file():
+        table(("Protection", "State"), [("R4 SSH jail", "Off")])
+        return
+    try:
+        section = json.loads(path.read_text())["section"]
+        if section not in ("r4-sshd", "sshd"):
+            raise ValueError
+        counts, ips = ban_details(sub(["fail2ban-client", "status", section]))
+    except (KeyError, TypeError, OSError, sp.TimeoutExpired, RuntimeError, ValueError):
+        table(("Configuration", "Live data"), [("Saved", "Unavailable")])
+        warn("Could not read the SSH jail. Check Fail2ban and its service.")
+        return
+    table(
+        ("SSH jail", "Status", "Threshold", "Ban time"),
+        [(section, "Active", "6 failures in 10 min", "1 hour")],
+    )
+    table(
+        ("Metric", "Current", "Total"),
+        [
+            (
+                "Failed logins",
+                counts.get("Currently failed", "-"),
+                counts.get("Total failed", "-"),
+            ),
+            (
+                "Bans",
+                counts.get("Currently banned", "-"),
+                counts.get("Total banned", "-"),
+            ),
+        ],
+    )
+    if ips:
+        table(
+            ("Family", "Banned address", "SSH"),
+            [(f"IPv{ip.version}", str(ip), "Banned") for ip in ips],
+        )
+    if len(ips) != counts.get("Currently banned"):
+        warn("The current ban list is incomplete. Refresh the status to check again.")
+    elif not ips:
+        ok("No active SSH bans.")
+
+
 def security_dir():
     if not guard.exists():
         guard.mkdir(mode=0o700)
         text(guard / "managed", "r4")
     require(
         not guard.is_symlink() and (guard / "managed").read_text() == "r4",
-        "非 R4 安全目录。",
+        "The security directory is not managed by R4.",
     )
 
 
@@ -2305,20 +2805,26 @@ def start_guard():
     security_dir()
     require(
         not pending.exists() and not (guard / "enabled").exists(),
-        "防火墙已启用或正在试运行。",
+        "The R4 firewall is enabled or in a trial.",
     )
-    require(not system.exists("r4-guard"), "已存在同名服务。")
-    data = desired_rules()
-    logline(data)
-    warn("仅允许列出的入站端口和必要网络控制流量。已有连接会保留。")
-    warn("试运行 120 秒。请新开一个 SSH 连接执行 r4 confirm，超时自动撤销。")
-    if ask("输入 FIREWALL 开始试运行") != "FIREWALL":
+    require(not system.exists("r4-guard"), "A service with this name already exists.")
+    ssh = ssh_ports()
+    data = desired_rules(ssh)
+    banner("Firewall preview")
+    show_inbound(data, ssh)
+    warn(
+        "Other new inbound traffic will be dropped. Existing connections, loopback, ICMP and DHCP remain allowed."
+    )
+    warn(
+        "Keep this session open. Run r4 confirm from a second SSH session within 120 seconds or the trial will roll back."
+    )
+    if ask("Type FIREWALL to start the trial") != "FIREWALL":
         return
     if not shutil.which("nft"):
         system.install("guard")
     require(
         "table inet r4_guard" not in sub(["nft", "list", "tables"]),
-        "发现已有同名规则，已停止。",
+        "An existing R4 table was found. No changes made.",
     )
     token = secrets.token_hex(16)
     text(pending, token + "\n" + os.environ.get("SSH_CONNECTION", ""))
@@ -2341,17 +2847,21 @@ def start_guard():
         sp.run(["nft", "delete", "table", "inet", "r4_guard"], capture_output=True)
         pending.unlink(missing_ok=True)
         raise
-    ok("试运行中，请在新的 SSH 会话运行 r4 confirm。")
+    table(("Firewall", "Rollback", "Action"), [("Trial", "120 seconds", "r4 confirm")])
+    ok("Run r4 confirm in a new SSH session within 120 seconds.")
 
 
 def confirm_guard():
-    require(pending.is_file(), "没有待确认的防火墙规则。")
+    require(pending.is_file(), "No firewall trial is pending.")
     require(
         os.environ.get("SSH_CONNECTION")
         and pending.read_text().split("\n")[1] != os.environ.get("SSH_CONNECTION"),
-        "需要新开的独立 SSH 连接。",
+        "Open a new, independent SSH connection to confirm.",
     )
-    require("table inet r4_guard" in sub(["nft", "list", "tables"]), "试运行已过期。")
+    require(
+        "table inet r4_guard" in sub(["nft", "list", "tables"]),
+        "The firewall trial has expired.",
+    )
     text(guard_unit, GUARD_INIT, 0o644 if system.systemd else 0o755)
     try:
         text(guard / "enabled", "1")
@@ -2359,7 +2869,11 @@ def confirm_guard():
         system.reload()
         sub(system.boot("r4-guard", True))
         pending.unlink()
-        ok("已保存防火墙规则，协议和模式变化时自动同步。")
+        table(
+            ("Firewall", "State", "On boot"),
+            [("R4 inbound filter", "Active", "Enabled")],
+        )
+        ok("Firewall saved. Rules will follow future protocol and mode changes.")
     except BaseException:
         clear_guard()
         raise
@@ -2367,6 +2881,7 @@ def confirm_guard():
 
 def clear_guard():
     if not pending.exists() and not (guard / "enabled").exists():
+        say("No R4 firewall rules to remove.")
         return
     if guard_unit.is_file() and guard_unit.read_text() == GUARD_INIT:
         forget("r4-guard")
@@ -2377,18 +2892,19 @@ def clear_guard():
     pending.unlink(missing_ok=True)
     for key in ("enabled", "input.nft"):
         (guard / key).unlink(missing_ok=True)
-    ok("已撤销 R4 防火墙。")
+    table(("Firewall", "State"), [("R4 inbound filter", "Removed")])
 
 
 def protect():
     security_dir()
     require(
-        not jail.exists() and not (guard / "ban.json").exists(), "Fail2ban 已配置。"
+        not jail.exists() and not (guard / "ban.json").exists(),
+        "Fail2ban is already configured.",
     )
     ports = ssh_ports()
-    require(shutil.which("sshd"), "未发现 OpenSSH 服务端。")
+    require(shutil.which("sshd"), "OpenSSH server was not found.")
     if not system.systemd:
-        require(Path("/var/log/messages").exists(), "请先启用 syslog。")
+        require(Path("/var/log/messages").exists(), "Enable syslog before continuing.")
     existing = system.exists("fail2ban")
     state = {
         "boot": existing and system.enabled("fail2ban"),
@@ -2401,10 +2917,10 @@ def protect():
         and sp.run(["rpm", "-q", "epel-release"], capture_output=True).returncode
     ):
         require(
-            ask("Fail2ban 需要 EPEL 软件源。安装 epel-release？[y/N]").lower() == "y",
-            "已取消。",
+            ask("Fail2ban needs EPEL. Install epel-release? [y/N]").lower() == "y",
+            "Cancelled.",
         )
-        sub(["dnf", "install", "-y", "epel-release"])
+        system.install("epel")
     system.install("ban")
     system.reload()
     section = "r4-sshd" if state["running"] else "sshd"
@@ -2435,7 +2951,7 @@ bantime = 3600
         if rc("fail2ban", "status", True) == 0:
             sub(["fail2ban-client", "reload"])
         else:
-            require(rc("fail2ban", "start") == 0, "Fail2ban 启动失败。")
+            require(rc("fail2ban", "start", True) == 0, "Could not start Fail2ban.")
         for _ in range(20):
             if (
                 sp.run(
@@ -2451,18 +2967,19 @@ bantime = 3600
     except BaseException:
         unprotect()
         raise
-    ok("Fail2ban 已启用。10 分钟内 6 次 SSH 认证失败，封禁 SSH 访问 1 小时。")
+    ok("SSH login protection is active.")
 
 
 def unprotect():
     before = guard / "ban.json"
     if not before.exists():
+        say("No R4 Fail2ban settings to restore.")
         return
     state = json.loads(before.read_text())
     if jail.exists():
         require(
             jail.read_text().startswith("# R4 ssh protection"),
-            "发现手工改动，请检查 Fail2ban。",
+            "Manual configuration changes detected. Review the Fail2ban jail.",
         )
         jail.unlink()
     if not state["boot"] and system.enabled("fail2ban"):
@@ -2471,53 +2988,48 @@ def unprotect():
         if state["running"]:
             sub(["fail2ban-client", "reload"])
         else:
-            require(rc("fail2ban", "stop") == 0, "Fail2ban 停止失败。")
+            require(rc("fail2ban", "stop") == 0, "Could not stop Fail2ban.")
     before.unlink()
-    ok("已移除 R4 的 SSH 封禁设置。")
+    table(
+        ("SSH protection", "Previous service", "On boot"),
+        [
+            (
+                "R4 jail removed",
+                "Active" if state["running"] else "Inactive",
+                "Enabled" if state["boot"] else "Disabled",
+            )
+        ],
+    )
 
 
 def security_menu():
     v = choose(
-        "安全设置",
+        "Security",
         {
-            "1": "查看防火墙与封禁状态",
-            "2": "启用 IPv4 / IPv6 防火墙",
-            "3": "启用 Fail2ban · SSH 防护",
-            "4": "撤销防火墙",
-            "5": "撤销 Fail2ban 配置",
-            "0": "返回",
+            "1": "Firewall and SSH ban status",
+            "2": "Enable the IPv4 / IPv6 firewall",
+            "3": "Enable Fail2ban for SSH",
+            "4": "Remove the R4 firewall",
+            "5": "Restore previous Fail2ban settings",
+            "0": "Back",
         },
     )
     if v == "1":
-        field(
-            "入站策略",
-            "试运行"
-            if pending.exists()
-            else "已启用"
-            if (guard / "enabled").exists()
-            else "未启用",
-        )
-        if (guard / "enabled").exists():
-            logline(sub(["nft", "list", "table", "inet", "r4_guard"]))
-        if (guard / "ban.json").exists():
-            logline(
-                sub(
-                    [
-                        "fail2ban-client",
-                        "status",
-                        json.loads((guard / "ban.json").read_text())["section"],
-                    ]
-                )
-            )
-        else:
-            field("Fail2ban", "R4 未配置")
-    if v == "2":
+        firewall_status()
+        ban_status()
+    elif v == "2":
         start_guard()
-    if v == "3" and ask("启用 SSH 登录失败封禁？[y/N]").lower() == "y":
-        protect()
-    if v == "4" and ask("删除 R4 的入站限制？[y/N]").lower() == "y":
+    elif v == "3":
+        table(
+            ("Service", "Threshold", "Ban time"),
+            [("SSH", "6 failures in 10 min", "1 hour")],
+        )
+        if ask("Enable SSH login protection? [y/N]").lower() == "y":
+            protect()
+            ban_status()
+    elif v == "4" and ask("Remove R4 inbound restrictions? [y/N]").lower() == "y":
         clear_guard()
-    if v == "5" and ask("撤销 R4 的 SSH 封禁设置？[y/N]").lower() == "y":
+    elif v == "5" and ask("Restore previous Fail2ban settings? [y/N]").lower() == "y":
         unprotect()
 
 
@@ -2568,11 +3080,11 @@ def realm_config(routes, listen):
         require(
             all(1 <= n <= 65535 for n in [local, remote])
             and (row["tcp"] or row["udp"]),
-            "无效转发端口或协议。",
+            tr("Invalid forwarding port or protocol."),
         )
         for flag in ["tcp", "udp"]:
             if row[flag]:
-                require((local, flag) not in used, "转发端口重复。")
+                require((local, flag) not in used, tr("Duplicate forwarding port."))
                 used.add((local, flag))
         eps.append(
             dict(
@@ -2587,7 +3099,7 @@ def realm_config(routes, listen):
                 },
             )
         )
-    require(eps, "请至少添加一条转发。")
+    require(eps, tr("Add at least one route."))
     return {"log": {"level": "warn"}, "endpoints": eps}
 
 
@@ -2597,13 +3109,13 @@ def provision_relay():
             not relay.is_symlink()
             and relay_unit.read_text() == RELAY_INIT
             and (relay / "realm").is_file(),
-            "Realm 目录异常。",
+            tr("Unexpected Realm installation directory."),
         )
         return
     arch = platform.machine()
     require(
         arch in REALM_HASH and not system.exists("r4-relay"),
-        "架构不支持或已有同名服务。",
+        tr("Unsupported architecture or conflicting service."),
     )
     setupuser("r4relay")
     if not system.systemd and not shutil.which("setcap"):
@@ -2656,9 +3168,9 @@ def stop_node():
 
 
 def relay_start(routes):
-    require(rc("r4-relay", "start") == 0, "Realm 启动失败。")
+    require(rc("r4-relay", "start") == 0, tr("Realm failed to start."))
     time.sleep(0.7)
-    require(rc("r4-relay", "status", True) == 0, "Realm 未在运行。")
+    require(rc("r4-relay", "status", True) == 0, tr("Realm is not running."))
     pid = int(
         sub(["systemctl", "show", "--property=MainPID", "--value", "r4-relay.service"])
         if system.systemd
@@ -2683,7 +3195,7 @@ def relay_start(routes):
                     listening.add(int(fields[1].split(":")[1], 16))
         require(
             all(not r[proto] or r["port"] in listening for r in routes),
-            "Realm 未完整监听 " + proto.upper(),
+            tr("Realm could not bind all ports for ") + proto.upper(),
         )
     sub(system.boot("r4-relay", True))
     (relay / "active").touch(mode=0o600)
@@ -2694,7 +3206,7 @@ def enter_relay(routes):
     conf = realm_config(routes, bind_address())
     require(
         not (ssh_ports() & {r["port"] for r in routes if r["tcp"]}),
-        "转发端口与 SSH 冲突。",
+        tr("The forwarding port conflicts with SSH."),
     )
     before = front_active()
     was_node = node_ready() and not before and not (root / ".stopped").exists()
@@ -2727,7 +3239,7 @@ def enter_relay(routes):
         else:
             sync_firewall()
         raise
-    ok("Realm 已监听。请从客户端验证目标服务。")
+    ok(tr("Realm is listening. Verify the destination from your client."))
 
 
 def sync_before_launch():
@@ -2736,8 +3248,8 @@ def sync_before_launch():
 
 
 def return_node():
-    warn("将停用 Realm 转发，恢复节点服务。")
-    if ask("确认切换？[y/N]").lower() != "y":
+    warn(tr("This stops Realm and restores node services."))
+    if ask(tr("Switch modes? [y/N]")).lower() != "y":
         return
     routes = relay_records()
     forget("r4-relay")
@@ -2749,7 +3261,7 @@ def return_node():
             summary(root)
         else:
             wizard()
-            require(node_ready(), "已取消安装。")
+            require(node_ready(), tr("Setup cancelled."))
     except BaseException:
         if node_ready():
             stop_node()
@@ -2760,33 +3272,45 @@ def return_node():
 def relay_menu():
     routes = relay_records()
     while True:
-        for n, row in enumerate(routes, 1):
-            kind = "+".join(x.upper() for x in ("tcp", "udp") if row[x])
-            field(str(n), f"{kind} {row['port']} → {row['host']} · {row['remote']}")
+        if routes:
+            table(
+                ("#", "Transport", "Local port", "Destination", "Destination port"),
+                [
+                    (
+                        n,
+                        "+".join(x.upper() for x in ("tcp", "udp") if row[x]),
+                        row["port"],
+                        row["host"],
+                        row["remote"],
+                    )
+                    for n, row in enumerate(routes, 1)
+                ],
+            )
         v = choose(
-            "Realm 纯转发",
+            tr("Realm relay"),
             {
-                "1": "添加转发",
-                "2": "移除转发",
-                "3": "应用并进入前置机模式",
-                "0": "取消",
+                "1": tr("Add a route"),
+                "2": tr("Remove a route"),
+                "3": tr("Apply and switch to relay mode"),
+                "0": tr("Cancel"),
             },
         )
         if v == "0":
             return
         if v == "2":
-            n = int(ask("要移除的转发编号"))
-            require(1 <= n <= len(routes), "无效编号。")
+            n = int(ask(tr("Route number to remove")))
+            require(1 <= n <= len(routes), tr("Invalid selection."))
             del routes[n - 1]
         if v == "1":
             choice = choose(
-                "转发协议", {"1": "TCP", "2": "UDP", "3": "TCP + UDP", "0": "返回"}
+                tr("Transport"),
+                {"1": "TCP", "2": "UDP", "3": "TCP + UDP", "0": tr("Back")},
             )
             if choice == "0":
                 continue
-            local = int(ask("本机端口"))
-            target = ask("目标域名、IPv4 或 IPv6").strip("[]")
-            remote = int(ask("目标端口"))
+            local = int(ask(tr("Local port")))
+            target = ask(tr("Destination hostname, IPv4 or IPv6")).strip("[]")
+            remote = int(ask(tr("Destination port")))
             row = dict(
                 host=target,
                 remote=remote,
@@ -2797,10 +3321,18 @@ def relay_menu():
             realm_config(routes + [row], bind_address())
             routes.append(row)
         if v == "3":
-            warn("将只运行 Realm，停止本机代理和网页并撤销节点调优。保留本机凭据。")
+            warn(
+                tr(
+                    "Realm will replace proxy and web services and undo node tuning. Local credentials will be retained."
+                )
+            )
             if node_ready() and feed(root):
-                warn("原主节点订阅将失效，所有收录的从节点链接会被删除。")
-            if ask("输入 REALM 确认") == "REALM":
+                warn(
+                    tr(
+                        "This revokes the primary subscription and deletes all secondary links."
+                    )
+                )
+            if ask(tr("Type REALM to confirm")) == "REALM":
                 enter_relay(routes)
             return
 
@@ -2813,10 +3345,14 @@ def remove_user(name):
 
 
 def uninstall():
-    banner("卸载 R4")
-    warn("删除节点、订阅、凭据、网站、证书、Realm 和程序，恢复本工具的网络修改。")
-    warn("保留共享系统包、系统日志及其他程序的配置。")
-    if ask("输入 UNINSTALL 确认永久删除") != "UNINSTALL":
+    banner(tr("Uninstall R4"))
+    warn(
+        tr(
+            "Remove credentials, subscriptions, site, certificates, Realm and R4 files. Restore prior network settings."
+        )
+    )
+    warn(tr("Shared packages, system logs and other apps are preserved."))
+    if ask(tr("Type UNINSTALL to permanently remove R4")) != "UNINSTALL":
         return
     if node_ready():
         require(
@@ -2831,13 +3367,13 @@ def uninstall():
                 )
                 for u in units
             ),
-            "服务文件不属于 R4，未删除。",
+            tr("Unrecognized service files. Removal stopped."),
         )
         stop_node()
     if relay.exists():
         require(
             not relay.is_symlink() and relay_unit.read_text() == RELAY_INIT,
-            "Realm 服务文件不匹配。",
+            tr("Realm service file does not match."),
         )
         forget("r4-relay")
     if guard.exists():
@@ -2882,47 +3418,64 @@ def uninstall():
         and boot.read_bytes().startswith(b"#!/bin/sh\n# Reality443 | ")
     ):
         boot.unlink()
+    if (
+        LANG_FILE.is_file()
+        and not LANG_FILE.is_symlink()
+        and LANG_FILE.stat().st_uid == 0
+        and LANG_FILE.read_text(errors="replace").strip() in LANGUAGES
+    ):
+        LANG_FILE.unlink()
     Path("/run/r443.lock").unlink(missing_ok=True)
-    ok("已卸载 R4。")
+    ok(tr("R4 removed."))
     raise SystemExit(0)
 
 
 def site_info():
-    require(node_ready(), "本机没有节点网站，Realm 纯转发无需网站。")
-    banner("网站位置")
-    field("访问地址", "https://" + domain_of(root) + "/", "cyan")
-    field("网页目录", root / "www")
-    field("首页文件", root / "www/index.html")
-    field("Caddy 配置", root / "Caddyfile")
-    field("生效配置", root / "caddy.json")
+    require(
+        node_ready(), tr("This machine has no node website. Realm runs without one.")
+    )
+    banner(tr("Website locations"))
+    field(tr("Public URL"), "https://" + domain_of(root) + "/", "cyan")
+    field(tr("Web root"), root / "www")
+    field(tr("Homepage"), root / "www/index.html")
+    field(tr("Caddy source"), root / "Caddyfile")
+    field(tr("Active config"), root / "caddy.json")
     if front_active() or (root / ".stopped").exists():
-        warn("当前节点网站已停用。")
+        warn(tr("The website is currently offline."))
     if feed_dir(root) == root / "www":
-        warn("此目录可能含 sub-* 订阅文件，请仅替换首页。")
-    say("仅替换 index.html 或静态资源即可。文件应可读，目录应可进入，无需重启。")
+        warn(tr("This directory may contain sub-* files. Replace only the homepage."))
+    say(
+        tr(
+            "Replace index.html or static assets. Allow file reads and directory traversal. No restart needed."
+        )
+    )
 
 
 def site_menu():
     site_info()
     v = choose(
-        "网站管理",
-        {"1": "从本机 HTML 文件替换首页", "2": "恢复内置风景画廊", "0": "返回"},
+        tr("Website"),
+        {
+            "1": tr("Import a local HTML file"),
+            "2": tr("Restore the built-in gallery"),
+            "0": tr("Back"),
+        },
     )
     if v == "0":
         return
-    require(not (root / ".stopped").exists(), "请先启动节点网站。")
+    require(not (root / ".stopped").exists(), tr("Start the website first."))
     if v == "1":
-        src = Path(ask("服务器上的 HTML 文件绝对路径"))
+        src = Path(ask(tr("Absolute path to the HTML file on this server")))
         require(
             src.is_absolute()
             and src.is_file()
             and not src.is_symlink()
             and src.suffix.lower() in (".html", ".htm"),
-            "需要可读的本地 HTML 文件。",
+            tr("Select a readable local HTML file."),
         )
         require(
             0 < src.stat().st_size <= 32 * 1024 * 1024,
-            "首页应为非空文件且不超过 32 MiB。",
+            tr("The homepage must be nonempty and at most 32 MiB."),
         )
         data = src.read_bytes()
     else:
@@ -2930,9 +3483,9 @@ def site_menu():
     path = root / "www/index.html"
     require(
         path.is_file() and not path.is_symlink() and not path.parent.is_symlink(),
-        "首页路径异常。",
+        tr("Invalid homepage path."),
     )
-    if ask("将公开此首页并覆盖当前内容，确认？[y/N]").lower() != "y":
+    if ask(tr("Publish this file over the current homepage? [y/N]")).lower() != "y":
         return
     before = path.read_bytes()
     try:
@@ -2941,9 +3494,9 @@ def site_menu():
         verify_feed(root)
     except BaseException:
         atomic(path, before, 0o644)
-        warn("校验失败，已恢复原首页。")
+        warn(tr("Verification failed. Original homepage restored."))
         raise
-    ok("首页替换并校验成功。")
+    ok(tr("Homepage updated and verified."))
 
 
 def action(name):
@@ -2957,16 +3510,20 @@ def action(name):
         return security_menu()
     require(
         not pending.exists(),
-        "请先在新的 SSH 中执行 r4 confirm 或等待防火墙试运行结束。",
+        tr(
+            "Use r4 confirm in a new SSH session or wait for the firewall trial to end."
+        ),
     )
     if name == "relay":
         return relay_menu()
     if name == "node" and front_active():
         return return_node()
-    require(not front_active(), "当前是 Realm 前置机，请先切换回节点模式。")
+    require(
+        not front_active(), tr("Relay mode is active. Switch back to node mode first.")
+    )
     if name == "install":
         return wizard()
-    require((root / "domain").is_file(), "请先完成安装。")
+    require((root / "domain").is_file(), tr("Install a node first."))
     if name == "domain":
         return change_domain()
     if name == "site":
@@ -2977,6 +3534,9 @@ def action(name):
         return manage_peers()
     if name == "protocol":
         protocol_menu()
+    elif name == "link-ip":
+        warn("Copy this entire line. Treat it as a secret.")
+        logline(ip_test_link(root))
     elif name == "export":
         atomic(
             root / "client.txt", "".join(u + "\n" for u in local_links(root)).encode()
@@ -2985,7 +3545,7 @@ def action(name):
             publish(root, peers_of(root))
         pos = pick_index()
         if pos is not None:
-            warn("完整复制下一行，请勿泄露。")
+            warn(tr("Copy this entire line. Treat it as a secret."))
             logline(local_links(root)[pos])
     elif name == "diagnose":
         diagnose()
@@ -2993,24 +3553,36 @@ def action(name):
         sync_before_launch()
         launch()
         summary(root, True)
-    elif name in ("check", "tune"):
+    elif name in ("check", "tune", "tune-fq"):
         gates(host((root / "domain").read_text()))
-        if name == "tune":
+        if name in ("tune", "tune-fq"):
             if "hy2" in modes(root):
-                warn("HY2 使用 QUIC。系统 TCP 调优不改变 HY2 的拥塞控制。")
-            optimize()
+                warn(
+                    tr(
+                        "HY2 uses QUIC. TCP settings do not change its congestion control."
+                    )
+                )
+            optimize("fq" if name == "tune-fq" else "cake")
     elif name == "untune":
         disable_net()
-    elif name == "tcp-plan":
-        tcp("plan")
+    elif name in ("tcp-plan", "tcp-plan-fq"):
+        tcp("plan-fq" if name.endswith("-fq") else "plan")
+    elif name == "tcp-status":
+        tcp("status")
+        sp.run(["python3", "-I", "-c", netcode, "status"])
     elif name == "stop":
-        if ask("撤销本工具的调优，停止服务并取消开机启动？[y/N]").lower() != "y":
+        if (
+            ask(
+                tr("Undo tuning, stop services and disable automatic startup? [y/N]")
+            ).lower()
+            != "y"
+        ):
             return
         stop_node()
         sync_firewall()
-        ok("已停用服务，保留配置。")
+        ok(tr("Services stopped. Configuration retained."))
     else:
-        raise RuntimeError("未知操作，请运行 r4 help。")
+        raise RuntimeError(tr("Unknown action. Run r4 help."))
 
 
 def menu():
@@ -3018,112 +3590,171 @@ def menu():
         try:
             ready = (root / "domain").is_file()
             if front_active():
-                banner("Realm · 前置机")
-                field("转发规则", len(relay_records()))
+                banner(tr("Realm  ·  Relay"))
+                field(tr("Routes"), len(relay_records()))
                 entries = {
-                    "1": ("relay", "管理 TCP / UDP 转发"),
-                    "2": ("node", "切回本机节点"),
+                    "1": ("relay", tr("Manage TCP and UDP routes")),
+                    "2": ("node", tr("Switch to node mode")),
                 }
             elif ready:
                 summary(root)
                 entries = {
-                    "1": ("export", "本机导入链接"),
-                    "2": ("role", "切换主从角色"),
-                    "3": ("protocol", "添加、切换或删除协议"),
-                    "4": ("check", "验证代理与网页"),
-                    "5": ("diagnose", "查看诊断"),
-                    "6": ("repair", "启动或继续签发证书"),
-                    "7": ("network", "网络调优与撤销"),
-                    "8": ("stop", "停止服务"),
-                    "D": ("domain", "更换域名，保留凭据"),
-                    "W": ("site", "查看网址、目录或替换首页"),
+                    "1": ("export", tr("Show a local link")),
+                    "2": ("role", tr("Change node role")),
+                    "3": ("protocol", tr("Add, replace or remove protocols")),
+                    "4": ("check", tr("Verify proxies and website")),
+                    "5": ("diagnose", tr("Diagnostics")),
+                    "6": ("repair", tr("Start services or resume issuance")),
+                    "7": ("network", tr("Network tuning and rollback")),
+                    "8": ("stop", tr("Stop services")),
+                    "D": ("domain", tr("Change domain and keep credentials")),
+                    "W": ("site", tr("Website paths and homepage")),
                 }
+                if "xhttp" in modes(root):
+                    entries["I"] = ("link-ip", "XHTTP test link with an IPv4 endpoint")
                 if feed(root):
-                    entries["9"] = ("peers", "订阅与从节点管理")
+                    entries["9"] = ("peers", tr("Subscription and secondary links"))
             else:
                 entries = {
-                    "1": ("install", "安装节点  ·  选择主从与协议"),
-                    "2": ("help", "查看安装条件和命令"),
+                    "1": ("install", tr("Install a node")),
+                    "2": ("help", tr("Requirements and commands")),
                 }
             if not front_active():
-                entries["R"] = ("relay", "Realm 纯转发模式")
-            entries["F"] = ("security", "防火墙与 Fail2ban")
-            entries["U"] = ("uninstall", "一键卸载并恢复网络")
+                entries["R"] = ("relay", tr("Realm relay mode"))
+            entries["F"] = ("security", tr("Firewall and Fail2ban"))
+            entries["L"] = ("lang", "Language  ·  EN / ZH / RU")
+            entries["U"] = ("uninstall", tr("Uninstall and restore the network"))
             choice = choose(
-                "Reality443  /  管理菜单",
-                {**{k: v[1] for k, v in entries.items()}, "0": "退出"},
+                tr("Reality443  /  Main menu"),
+                {**{k: v[1] for k, v in entries.items()}, "0": tr("Exit")},
             )
             if choice == "0":
                 return
             name = entries[choice][0]
+            if name == "lang":
+                set_language()
+                continue
             if name == "help":
                 help_text()
                 continue
             if name == "network":
+                table(
+                    ("Profile", "Queue", "Buffer ceiling"),
+                    [("1 / 2", "BBR + CAKE", "8 MiB"), ("3 / 4", "BBR + fq", "32 MiB")],
+                )
                 v = choose(
-                    "系统网络设置",
+                    "Network tuning",
                     {
-                        "1": "预览 TCP 参数",
-                        "2": "应用 BBR + CAKE 和 TCP 调优",
-                        "3": "撤销本工具的调优",
-                        "0": "返回",
+                        "1": "Preview BBR + CAKE",
+                        "2": "Apply BBR + CAKE",
+                        "3": "Preview BBR + fq",
+                        "4": "Apply BBR + fq",
+                        "5": "Network and TCP status",
+                        "6": "Undo R4 tuning",
+                        "0": "Back",
                     },
                 )
                 if v == "0":
                     continue
-                if v != "1" and ask("确认更改系统网络设置？[y/N]").lower() != "y":
+                if (
+                    v in ("2", "4", "6")
+                    and ask("Change system network settings? [y/N]").lower() != "y"
+                ):
                     continue
-                name = {"1": "tcp-plan", "2": "tune", "3": "untune"}[v]
+                name = {
+                    "1": "tcp-plan",
+                    "2": "tune",
+                    "3": "tcp-plan-fq",
+                    "4": "tune-fq",
+                    "5": "tcp-status",
+                    "6": "untune",
+                }[v]
             with locked():
                 action(name)
-            ask("回车返回主菜单")
+            ask(tr("Press Enter for the main menu"))
         except (EOFError, KeyboardInterrupt):
             logline("")
             return
         except Exception as e:
             logline(paint("  × " + human_error(e), "red"))
             try:
-                ask("回车继续，Ctrl+C 退出")
+                ask(tr("Press Enter to continue or Ctrl+C to exit"))
             except (KeyboardInterrupt, EOFError):
                 return
 
 
 def help_text():
-    banner("使用帮助")
+    banner(tr("Command reference"))
     say("Alpine / Debian / Ubuntu / Rocky Linux · x86_64 / aarch64 · root")
-    say("独立域名和公网 IPv4 或 IPv6，放行 TCP 80、443，HY2 另需 UDP 443。")
-    for key, desc in [
-        ("r4", "彩色菜单"),
-        ("r4 relay", "Realm 转发"),
-        ("r4 node", "切回节点"),
-        ("r4 security", "入站防火墙与 SSH 封禁"),
-        ("r4 uninstall", "一键卸载"),
-        ("r4 install", "安装向导"),
-        ("r4 link", "只显示本机链接"),
-        ("r4 role", "切换角色"),
-        ("r4 sub", "主节点订阅地址"),
-        ("r4 peers", "从节点管理"),
-        ("r4 protocol", "添加、切换或删除协议"),
-        ("r4 domain", "更换域名并签发证书"),
-        ("r4 web", "查询网址、网页目录与首页文件"),
-        ("r4 webroot", "只打印目录路径"),
-        ("r4 site", "替换或恢复首页"),
-        ("r4 status", "节点信息"),
-        ("r4 check", "代理自检"),
-        ("r4 diagnose", "诊断"),
-        ("r4 repair", "启动并检查服务"),
-        ("r4 stop", "停止服务"),
-        ("r4 tcp-plan", "预览参数"),
-        ("r4 tune", "执行调优"),
-        ("r4 untune", "撤销调优"),
-    ]:
-        field(key, desc)
+    say(
+        tr(
+            "Point a public IPv4 or IPv6 record here. Allow TCP 80/443 and UDP 443 for HY2."
+        )
+    )
+    table(
+        ("Command", "Purpose"),
+        [
+            ("r4", tr("Interactive menu")),
+            ("r4 lang", "Language  ·  EN / ZH / RU"),
+            ("r4 relay", tr("Realm relay")),
+            ("r4 node", tr("Return to node mode")),
+            ("r4 security", tr("Inbound firewall and SSH bans")),
+            ("r4 uninstall", tr("Uninstall")),
+            ("r4 install", tr("Setup wizard")),
+            ("r4 link", tr("Print one local link")),
+            ("r4 link-ip", "XHTTP test link with an IPv4 endpoint"),
+            ("r4 role", tr("Change role")),
+            ("r4 sub", tr("Primary subscription URL")),
+            ("r4 peers", tr("Secondary links")),
+            ("r4 protocol", tr("Add, replace or remove protocols")),
+            ("r4 domain", tr("Replace domain and issue a certificate")),
+            ("r4 web", tr("Show public URL and file paths")),
+            ("r4 webroot", tr("Print only the web root")),
+            ("r4 site", tr("Replace or restore the homepage")),
+            ("r4 status", tr("Node overview")),
+            ("r4 check", tr("Verify the proxy")),
+            ("r4 diagnose", tr("Diagnose issues")),
+            ("r4 repair", tr("Start and verify services")),
+            ("r4 stop", tr("Stop services")),
+            ("r4 tcp-plan", tr("Preview settings")),
+            ("r4 tcp-plan-fq", "Preview 32 MiB TCP settings"),
+            ("r4 tcp-status", "Network and TCP status"),
+            ("r4 tune", "BBR + CAKE / 8 MiB"),
+            ("r4 tune-fq", "BBR + fq / 32 MiB"),
+            ("r4 untune", tr("Undo tuning")),
+        ],
+    )
+
+
+def ip_test_link(d, index=None):
+    items = clients(d)
+    if index is None:
+        c = next((item for item in items if profile(item) == "xhttp"), None)
+    else:
+        require(1 <= index <= len(items), "Invalid selection.")
+        c = items[index - 1]
+    require(
+        c is not None and profile(c) == "xhttp" and c.get("tls") is True,
+        "Select a VLESS XHTTP TLS node first.",
+    )
+    name = host(c["server"])
+    addresses = [
+        addr for addr in check_dns(name) if ipaddress.ip_address(addr).version == 4
+    ]
+    require(len(addresses) == 1, "The site needs exactly one local public IPv4 record.")
+    url = urllib.parse.urlsplit(link_for(c))
+    target = url.netloc.rsplit("@", 1)[0] + "@" + addresses[0] + ":" + str(url.port)
+    return url._replace(netloc=target, fragment=url.fragment + "%20%5BIPv4%5D").geturl()
 
 
 def main(args):
     os.umask(0o077)
     os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    os.environ["R4_LANG"] = language
     name = args[0] if args else "menu"
+    if name == "lang":
+        require(len(args) <= 2, "Use r4 lang en, zh or ru.")
+        return set_language(args[1] if len(args) == 2 else None)
     if name in ("version", "--version"):
         return logline(VERSION)
     if name in ("help", "--help", "-h"):
@@ -3133,21 +3764,29 @@ def main(args):
         d = Path(args[2]).resolve()
         d.mkdir(mode=0o700)
         return generate(d, domain, Path(args[3]).resolve(), args[4])
-    if name in ("link", "sub"):
-        require(not front_active(), "前置机不导出节点或订阅。")
+    if name in ("link", "link-ip", "sub"):
+        require(
+            not front_active(), tr("Relay mode cannot export nodes or subscriptions.")
+        )
+    if name == "link-ip":
+        require(
+            len(args) == 1 or (len(args) == 2 and args[1].isdigit()),
+            "Invalid selection.",
+        )
+        return logline(ip_test_link(root, int(args[1]) if len(args) == 2 else None))
     if name == "link" and len(args) == 2 and args[1].isdigit():
         n = int(args[1])
-        require(1 <= n <= len(clients(root)), "无效编号。")
+        require(1 <= n <= len(clients(root)), tr("Invalid selection."))
         return logline(local_links(root)[n - 1])
     if name == "link" and len(args) <= 2:
         return logline(
             link_for(client(Path(args[1]).resolve() if len(args) == 2 else root))
         )
-    require(len(args) <= 1, "请运行 r4 help 查看命令。")
+    require(len(args) <= 1, tr("Run r4 help to see commands."))
     if name == "web":
         return site_info()
     if name == "webroot":
-        require(node_ready(), "本机没有节点网站。")
+        require(node_ready(), tr("No local website found."))
         return logline(str(root / "www"))
     if name == "menu":
         return menu()
@@ -3155,7 +3794,7 @@ def main(args):
         return logline(subscription(root))
     if name == "status":
         if front_active():
-            return field("Realm 转发规则", len(relay_records()))
+            return field(tr("Realm routes"), len(relay_records()))
         return summary(root)
     with locked():
         action(name)
@@ -3167,5 +3806,5 @@ if __name__ == "__main__":
     except (EOFError, KeyboardInterrupt):
         sys.exit(130)
     except Exception as e:
-        print(paint("操作未完成 · " + human_error(e), "red"), file=sys.stderr)
+        print(paint(tr("Action failed · ") + human_error(e), "red"), file=sys.stderr)
         sys.exit(1)

@@ -1,15 +1,118 @@
 # Managed by Reality443
+"""Apply and undo the selected kernel BBR and egress queue profile."""
+
+import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess as sp
 import sys
+import tempfile
+import unicodedata
 from pathlib import Path
+
+
+CC = "/proc/sys/net/ipv4/tcp_congestion_control"
+QD = "/proc/sys/net/core/default_qdisc"
+# Keep the original file and service names for installed CAKE profiles.
+state = Path("/opt/reality443/cake-before.json")
+SYSTEMD = Path("/run/systemd/system").is_dir()
+QUEUES = {"cake", "fq", "fq_codel", "pfifo_fast"}
+PROFILES = {"cake": "BBR + CAKE", "fq": "BBR + fq"}
+
+
+# fmt: off
+TEXT = {
+    "unknown": ["\u672a\u77e5", "\u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u043e"],
+    "none": ["\u65e0", "\u043d\u0435\u0442"],
+    "tc unavailable": ["\u672a\u627e\u5230 tc", "tc \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430"],
+    "BBR unavailable": ["BBR \u4e0d\u53ef\u7528", "BBR \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d"],
+    "Kernel": ["\u5185\u6838", "\u042f\u0434\u0440\u043e"],
+    "Module version": ["\u6a21\u5757\u7248\u672c", "\u0412\u0435\u0440\u0441\u0438\u044f \u043c\u043e\u0434\u0443\u043b\u044f"],
+    "Available": ["\u53ef\u7528\u7b97\u6cd5", "\u0410\u043b\u0433\u043e\u0440\u0438\u0442\u043c\u044b"],
+    "Action": ["\u64cd\u4f5c", "\u0414\u0435\u0439\u0441\u0442\u0432\u0438\u0435"],
+    "Kept current settings and kernel": ["\u5df2\u4fdd\u7559\u539f\u6709\u8bbe\u7f6e\u53ca\u5185\u6838", "\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0438 \u044f\u0434\u0440\u043e \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u044b"],
+    "Network profile applied": ["\u5df2\u5e94\u7528\u7f51\u7edc\u914d\u7f6e", "\u0421\u0435\u0442\u0435\u0432\u043e\u0439 \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u043f\u0440\u0438\u043c\u0435\u043d\u0451\u043d"],
+    "Profile": ["\u914d\u7f6e\u65b9\u6848", "\u041f\u0440\u043e\u0444\u0438\u043b\u044c"],
+    "Interface": ["\u7f51\u5361", "\u0418\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441"],
+    "Congestion control": ["\u62e5\u585e\u63a7\u5236", "\u041a\u043e\u043d\u0442\u0440\u043e\u043b\u044c \u043f\u0435\u0440\u0435\u0433\u0440\u0443\u0437\u043a\u0438"],
+    "Default queue": ["\u9ed8\u8ba4\u961f\u5217", "\u041e\u0447\u0435\u0440\u0435\u0434\u044c \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e"],
+    "Interface queue": ["\u7f51\u5361\u961f\u5217", "\u041e\u0447\u0435\u0440\u0435\u0434\u044c \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0430"],
+    "Kernel networking": ["\u5185\u6838\u7f51\u7edc\u53c2\u6570", "\u0421\u0435\u0442\u0435\u0432\u044b\u0435 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b \u044f\u0434\u0440\u0430"],
+    "BBR module version": ["BBR \u6a21\u5757\u7248\u672c", "\u0412\u0435\u0440\u0441\u0438\u044f \u043c\u043e\u0434\u0443\u043b\u044f BBR"],
+    "Saved profile": ["\u5df2\u4fdd\u5b58\u65b9\u6848", "\u0421\u043e\u0445\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0439 \u043f\u0440\u043e\u0444\u0438\u043b\u044c"],
+    "Network settings restored": ["\u5df2\u6062\u590d\u7f51\u7edc\u8bbe\u7f6e", "\u0421\u0435\u0442\u0435\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u044b"],
+    "No R4 network profile to undo.": ["\u6ca1\u6709\u9700\u8981\u64a4\u9500\u7684 R4 \u7f51\u7edc\u914d\u7f6e\u3002", "\u041d\u0435\u0442 \u0441\u0435\u0442\u0435\u0432\u043e\u0433\u043e \u043f\u0440\u043e\u0444\u0438\u043b\u044f R4 \u0434\u043b\u044f \u043e\u0442\u043c\u0435\u043d\u044b."],
+    "Could not set {}": ["\u65e0\u6cd5\u8bbe\u7f6e {}", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0434\u0430\u0442\u044c {}"],
+    "Cannot identify a single default IPv4 interface.": ["\u65e0\u6cd5\u786e\u5b9a\u552f\u4e00\u7684 IPv4 \u9ed8\u8ba4\u7f51\u5361\u3002", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043e\u043f\u0440\u0435\u0434\u0435\u043b\u0438\u0442\u044c \u0435\u0434\u0438\u043d\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0439 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u0439 \u0441\u0435\u0442\u0435\u0432\u043e\u0439 \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441 IPv4."],
+    "Could not read the egress queue on {}": ["\u65e0\u6cd5\u8bfb\u53d6 {} \u7684\u51fa\u53e3\u961f\u5217\u3002", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u0442\u044c \u0438\u0441\u0445\u043e\u0434\u044f\u0449\u0443\u044e \u043e\u0447\u0435\u0440\u0435\u0434\u044c {}."],
+    "Multi-queue or custom shaping detected. Settings preserved.": ["\u68c0\u6d4b\u5230\u591a\u961f\u5217\u6216\u81ea\u5b9a\u4e49\u6574\u5f62\uff0c\u5df2\u4fdd\u7559\u539f\u8bbe\u7f6e\u3002", "\u041e\u0431\u043d\u0430\u0440\u0443\u0436\u0435\u043d\u043e \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u043e\u0447\u0435\u0440\u0435\u0434\u0435\u0439 \u0438\u043b\u0438 \u0440\u0443\u0447\u043d\u0430\u044f \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430. \u0418\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439 \u043d\u0435\u0442."],
+    "Could not update the tuning service at boot.": ["\u65e0\u6cd5\u4fee\u6539\u5f00\u673a\u8c03\u4f18\u670d\u52a1\u3002", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0430\u0432\u0442\u043e\u0437\u0430\u043f\u0443\u0441\u043a \u0441\u043b\u0443\u0436\u0431\u044b \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0441\u0435\u0442\u0438."],
+    "Unsafe rollback file: {}": ["\u56de\u9000\u6587\u4ef6\u4e0d\u5b89\u5168\uff1a{}", "\u041d\u0435\u0431\u0435\u0437\u043e\u043f\u0430\u0441\u043d\u044b\u0439 \u0444\u0430\u0439\u043b \u043e\u0442\u043a\u0430\u0442\u0430: {}"],
+    "Invalid rollback data: {}": ["\u56de\u9000\u6570\u636e\u65e0\u6548\uff1a{}", "\u041d\u0435\u0432\u0435\u0440\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u043e\u0442\u043a\u0430\u0442\u0430: {}"],
+    "The default interface changed. Check the rollback file.": ["\u9ed8\u8ba4\u7f51\u5361\u5df2\u53d8\u66f4\uff0c\u8bf7\u6838\u5bf9\u56de\u9000\u8bb0\u5f55\u3002", "\u041e\u0441\u043d\u043e\u0432\u043d\u043e\u0439 \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0444\u0430\u0439\u043b \u043e\u0442\u043a\u0430\u0442\u0430."],
+    "Network settings changed outside R4. No changes made.": ["\u7f51\u7edc\u53c2\u6570\u5df2\u88ab\u5176\u4ed6\u7a0b\u5e8f\u4fee\u6539\uff0c\u672a\u7ee7\u7eed\u3002", "\u0421\u0435\u0442\u0435\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u044b \u0432\u043d\u0435 R4. \u041e\u043f\u0435\u0440\u0430\u0446\u0438\u044f \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u0430."],
+    "Could not restore or set {} on {}": ["\u65e0\u6cd5\u5c06\u961f\u5217 {} \u5e94\u7528\u4e8e\u7f51\u5361 {}\u3002", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0438\u0442\u044c \u043e\u0447\u0435\u0440\u0435\u0434\u044c {} \u043d\u0430 \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0435 {}."],
+    "Missing tuning state. Skipping boot setup.": ["\u7f3a\u5c11\u8c03\u4f18\u8bb0\u5f55\uff0c\u5df2\u8df3\u8fc7\u5f00\u673a\u8bbe\u7f6e\u3002", "\u041d\u0435\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0445 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a. \u041f\u0440\u0438\u043c\u0435\u043d\u0435\u043d\u0438\u0435 \u043f\u0440\u0438 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0435 \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d\u043e."],
+    "Run r4 untune before switching queue profiles.": ["\u8bf7\u5148\u8fd0\u884c r4 untune\uff0c\u518d\u5207\u6362\u961f\u5217\u65b9\u6848\u3002", "\u041f\u0435\u0440\u0435\u0434 \u0441\u043c\u0435\u043d\u043e\u0439 \u043e\u0447\u0435\u0440\u0435\u0434\u0438 \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u0435 r4 untune."],
+    "Install the tc utility to manage egress queues.": ["\u8bf7\u5148\u5b89\u88c5 tc \u7ba1\u7406\u51fa\u53e3\u961f\u5217\u3002", "\u0414\u043b\u044f \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u043e\u0447\u0435\u0440\u0435\u0434\u044f\u043c\u0438 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u0435 tc."],
+    "Required kernel network controls are missing.": ["\u5185\u6838\u7f3a\u5c11\u5fc5\u8981\u7684\u7f51\u7edc\u63a7\u5236\u9879\u3002", "\u041e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u044e\u0442 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u044b\u0435 \u0441\u0435\u0442\u0435\u0432\u044b\u0435 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b \u044f\u0434\u0440\u0430."],
+    "Custom egress queue detected. Settings preserved.": ["\u68c0\u6d4b\u5230\u81ea\u5b9a\u4e49\u51fa\u53e3\u961f\u5217\uff0c\u5df2\u4fdd\u7559\u539f\u914d\u7f6e\u3002", "\u041e\u0431\u043d\u0430\u0440\u0443\u0436\u0435\u043d\u0430 \u043d\u0435\u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u0430\u044f \u043e\u0447\u0435\u0440\u0435\u0434\u044c. \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u044b."],
+    "The requested network settings did not take effect.": ["\u7f51\u7edc\u8bbe\u7f6e\u672a\u751f\u6548\u3002", "\u0421\u0435\u0442\u0435\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043d\u0435 \u0432\u0441\u0442\u0443\u043f\u0438\u043b\u0438 \u0432 \u0441\u0438\u043b\u0443."],
+    "Start the website and proxy before tuning.": ["\u8bf7\u5728\u7f51\u7ad9\u548c\u4ee3\u7406\u670d\u52a1\u542f\u52a8\u540e\u6267\u884c\u8c03\u4f18\u3002", "\u041f\u0435\u0440\u0435\u0434 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u043e\u0439 \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0441\u0430\u0439\u0442 \u0438 \u043f\u0440\u043e\u043a\u0441\u0438."],
+    "Expected status, apply, apply-fq, boot or undo.": ["\u9700\u8981 status\u3001apply\u3001apply-fq\u3001boot \u6216 undo\u3002", "\u0414\u043e\u043f\u0443\u0441\u0442\u0438\u043c\u044b status, apply, apply-fq, boot \u0438\u043b\u0438 undo."],
+    "Pass one network action.": ["\u8bf7\u6307\u5b9a\u4e00\u4e2a\u7f51\u7edc\u64cd\u4f5c\u3002", "\u0423\u043a\u0430\u0436\u0438\u0442\u0435 \u043e\u0434\u043d\u043e \u0441\u0435\u0442\u0435\u0432\u043e\u0435 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435."],
+    "Network setup failed: {}": ["\u7f51\u7edc\u8bbe\u7f6e\u5931\u8d25\uff1a{}", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0438\u0442\u044c \u0441\u0435\u0442\u044c: {}"],
+}
+# fmt: on
+
+
+def t(key, *args):
+    lang = os.environ.get("R4_LANG", "en")
+    if lang in ("zh", "ru") and key in TEXT:
+        key = TEXT[key][lang == "ru"]
+    return key.format(*args) if args else key
+
+
+def columns(s):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+
+
+def pad(text, width, right=False):
+    gap = " " * max(0, width - columns(text))
+    return gap + text if right else text + gap
 
 
 def say(s):
     print(s, flush=True)
+
+
+def table(title, rows):
+    title = t(title)
+    width = max(16, min(46, shutil.get_terminal_size().columns - 28))
+    rule = "+-" + "-" * 20 + "-+-" + "-" * width + "-+"
+    if (
+        sys.stdout.isatty()
+        and "NO_COLOR" not in os.environ
+        and os.getenv("TERM") != "dumb"
+    ):
+        title = "\033[1;36m" + title + "\033[0m"
+    say(title)
+    say(rule)
+    for label, value in rows:
+        label = t(label)
+        value = t(str(value or "unknown"))
+        while value:
+            end = min(len(value), width)
+            while columns(value[:end]) > width:
+                end -= 1
+            if end < len(value) and value.rfind(" ", 0, end) > 0:
+                end = value.rfind(" ", 0, end)
+            say(f"| {pad(label, 20)} | {pad(value[:end], width)} |")
+            label = ""
+            value = value[end:].lstrip()
+    say(rule)
 
 
 def run(*args):
@@ -27,7 +130,7 @@ def write_sys(k, v):
     if read(k) != v:
         Path(k).write_text(v + "\n")
         if read(k) != v:
-            raise RuntimeError("写入内核参数失败 " + k)
+            raise RuntimeError(t("Could not set {}", k))
 
 
 def probe_bbr():
@@ -38,35 +141,29 @@ def probe_bbr():
 
 def devname():
     names = {
-        l.split()[0]
-        for l in read("/proc/net/route").splitlines()[1:]
-        if len(l.split()) > 3
-        and l.split()[1] == "00000000"
-        and int(l.split()[3], 16) & 1
+        line.split()[0]
+        for line in read("/proc/net/route").splitlines()[1:]
+        if len(line.split()) >= 8
+        and line.split()[1] == line.split()[7] == "00000000"
+        and int(line.split()[3], 16) & 1
     }
     if len(names) != 1 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", next(iter(names))):
-        raise RuntimeError("无法确定唯一的默认 IPv4 网卡")
+        raise RuntimeError(t("Cannot identify a single default IPv4 interface."))
     return next(iter(names))
 
 
-def disc(dev):
+def root_queue(dev):
     r = run("tc", "-j", "qdisc", "show", "dev", dev)
     if r.returncode:
-        raise RuntimeError("无法读取当前网卡队列")
-    q = json.loads(r.stdout)
-    roots = [v["kind"] for v in q if v.get("root") is True]
-    if (
-        len(roots) != 1
-        or len([i for i in q if i.get("kind") not in ["ingress", "clsact"]]) != 1
-    ):
-        raise RuntimeError("存在多队列或自定义整形，保留原设置")
-    return roots[0]
-
-
-CC = "/proc/sys/net/ipv4/tcp_congestion_control"
-QD = "/proc/sys/net/core/default_qdisc"
-state = Path("/opt/reality443/cake-before.json")
-SYSTEMD = Path("/run/systemd/system").is_dir()
+        raise RuntimeError(t("Could not read the egress queue on {}", dev))
+    queues = [
+        q for q in json.loads(r.stdout) if q.get("kind") not in ("ingress", "clsact")
+    ]
+    if len(queues) != 1 or queues[0].get("root") is not True:
+        raise RuntimeError(
+            t("Multi-queue or custom shaping detected. Settings preserved.")
+        )
+    return queues[0]
 
 
 def change_boot(enable):
@@ -84,7 +181,7 @@ def change_boot(enable):
             return
         args = ["rc-update", "add" if enable else "del", "r443-cake", "default"]
     if run(*args).returncode:
-        raise RuntimeError("修改开机启动失败，保留回退记录")
+        raise RuntimeError(t("Could not update the tuning service at boot."))
 
 
 def running(name):
@@ -95,123 +192,213 @@ def running(name):
     return run("rc-service", name, "status").returncode == 0
 
 
-def restore(snapshot):
-    dev = snapshot["dev"]
-    if read(CC) == "bbr":
-        write_sys(CC, snapshot["cc"])
-    if read(QD) == "cake":
-        write_sys(QD, snapshot["default"])
-    if snapshot["q"] != "cake" and disc(dev) == "cake":
-        v = run("tc", "qdisc", "replace", "dev", dev, "root", snapshot["q"])
-        if v.returncode or disc(dev) != snapshot["q"]:
-            raise RuntimeError("还原队列失败，请检查 " + str(state))
+def load():
+    if not os.path.lexists(state):
+        return None
+    if state.is_symlink() or not state.is_file() or state.stat().st_uid != os.geteuid():
+        raise RuntimeError(t("Unsafe rollback file: {}", state))
+    saved = json.loads(state.read_text())
+    # The first release stored only dev, q, cc, default and kernel.
+    saved.setdefault("target", "cake")
+    if (
+        saved["target"] not in PROFILES
+        or saved.get("q") not in QUEUES
+        or not re.fullmatch(r"[a-zA-Z0-9_.-]+", saved.get("dev", ""))
+        or not all(re.fullmatch(r"[\w-]+", saved.get(k, "")) for k in ("cc", "default"))
+    ):
+        raise RuntimeError(t("Invalid rollback data: {}", state))
+    return saved
 
 
-def tune():
+def persist(saved):
+    with tempfile.NamedTemporaryFile("w", dir=state.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            json.dump(saved, f)
+            f.flush()
+            os.fsync(f.fileno())
+            os.link(tmp, state)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def snapshot(dev):
+    queue = root_queue(dev)
+    return {
+        "dev": dev,
+        "q": queue["kind"],
+        "handle": queue.get("handle"),
+        "cc": read(CC),
+        "default": read(QD),
+        "kernel": os.uname().release,
+    }
+
+
+def validate_current(saved, current):
+    if saved["dev"] != current["dev"]:
+        raise RuntimeError(t("The default interface changed. Check the rollback file."))
+    target = saved["target"]
+    if any(
+        current[k] not in (saved[k], v)
+        for k, v in (("q", target), ("cc", "bbr"), ("default", target))
+    ):
+        raise RuntimeError(t("Network settings changed outside R4. No changes made."))
+
+
+def set_queue(dev, target, implicit=False):
+    args = (
+        ("del", "dev", dev, "root")
+        if implicit
+        else ("replace", "dev", dev, "root", target)
+    )
+    if run("tc", "qdisc", *args).returncode or root_queue(dev)["kind"] != target:
+        raise RuntimeError(t("Could not restore or set {} on {}", target, dev))
+
+
+def restore(saved):
+    dev = saved["dev"]
+    current = snapshot(dev)
+    validate_current(saved, current)
+    write_sys(CC, saved["cc"])
+    write_sys(QD, saved["default"])
+    if current["q"] != saved["q"]:
+        # Delete only the queue installed by this profile. Linux regenerates
+        # the interface's implicit queue from the restored system default.
+        implicit = saved.get("handle") == "0:" and saved["q"] == saved["default"]
+        set_queue(dev, saved["q"], implicit)
+
+
+def tune(action):
+    saved = load()
+    if action == "boot":
+        if not saved:
+            raise RuntimeError(t("Missing tuning state. Skipping boot setup."))
+        target = saved["target"]
+    else:
+        target = "fq" if action == "apply-fq" else "cake"
+    if saved and saved["target"] != target:
+        raise RuntimeError(t("Run r4 untune before switching queue profiles."))
     if shutil.which("modprobe"):
         run("modprobe", "tcp_bbr")
-    ok, v, algs = probe_bbr()
+    ok, version, algs = probe_bbr()
     if not ok:
-        say(
-            "跳过 内核自带 BBR + CAKE：内核 "
-            + os.uname().release
-            + "，tcp_bbr 版本 "
-            + (v or "无法确认")
-            + "，可用算法 "
-            + ", ".join(algs)
-            + "。当前内核无法启用 BBR，未更换内核。"
+        table(
+            "BBR unavailable",
+            [
+                ("Kernel", os.uname().release),
+                ("Module version", version),
+                ("Available", ", ".join(algs)),
+                ("Action", "Kept current settings and kernel"),
+            ],
         )
         return False
     if not shutil.which("tc"):
-        raise RuntimeError("缺少 tc")
+        raise RuntimeError(t("Install the tc utility to manage egress queues."))
     if shutil.which("modprobe"):
-        run("modprobe", "sch_cake")
+        run("modprobe", "sch_" + target)
     dev = devname()
-    old = {"dev": dev, "q": disc(dev), "cc": read(CC), "default": read(QD)}
-    if old["q"] not in ["cake", "fq", "fq_codel", "pfifo_fast"] or old["q"] not in [
-        "cake",
-        old["default"],
-    ]:
-        raise RuntimeError("当前队列不适合直接替换，保留 " + old["q"])
+    old = snapshot(dev)
+    old["target"] = target
     if not old["cc"] or not old["default"]:
-        raise RuntimeError("缺少内核 sysctl 支持")
-    if state.exists():
-        saved = json.loads(state.read_text())
-        if (
-            saved.get("kernel") != os.uname().release
-            and sys.argv[1] == "boot"
-            and old["dev"] != saved["dev"]
-        ):
-            raise RuntimeError("内核和出口网卡已变化，请重新核对网络设置。")
-        if saved["dev"] != dev:
-            raise RuntimeError("默认出口已变化，未修改网卡")
-        if any(
-            old[k] not in (saved[k], new)
-            for k, new in [("q", "cake"), ("cc", "bbr"), ("default", "cake")]
-        ):
-            raise RuntimeError("检测到外部网络设置变更，保留原设置")
+        raise RuntimeError(t("Required kernel network controls are missing."))
+    if saved:
+        validate_current(saved, old)
     else:
-        old["kernel"] = os.uname().release
-        with state.open("x") as s:
-            json.dump(old, s)
-        state.chmod(0o600)
+        if old["q"] not in QUEUES or (
+            old["q"] != target
+            and (old["q"] != old["default"] or old["handle"] not in (None, "0:"))
+        ):
+            raise RuntimeError(t("Custom egress queue detected. Settings preserved."))
+        persist(old)
     try:
-        write_sys(QD, "cake")
-        if old["q"] != "cake":
-            if run("tc", "qdisc", "replace", "dev", dev, "root", "cake").returncode:
-                raise RuntimeError("应用 CAKE 失败")
+        write_sys(QD, target)
+        if old["q"] != target:
+            set_queue(dev, target)
         write_sys(CC, "bbr")
-        if disc(dev) != "cake" or read(CC) != "bbr" or read(QD) != "cake":
-            raise RuntimeError("实际网络状态未通过校验")
-        if sys.argv[1] != "boot":
+        if root_queue(dev)["kind"] != target or read(CC) != "bbr" or read(QD) != target:
+            raise RuntimeError(t("The requested network settings did not take effect."))
+        if action != "boot":
             change_boot(True)
-
-        say("已验证 内核自带 BBR + CAKE，网卡 " + dev + "。")
-        return True
-    except Exception:
+    except BaseException:
         restore(old)
+        if not saved:
+            # A failed enable may still have created a boot link.
+            change_boot(False)
+            state.unlink()
         raise
+    table(
+        "Network profile applied",
+        [
+            ("Profile", PROFILES[target]),
+            ("Interface", dev),
+            ("Congestion control", read(CC)),
+            ("Default queue", read(QD)),
+            ("Interface queue", target),
+        ],
+    )
+    return True
 
 
-def main():
-    if len(sys.argv) != 2:
-        raise RuntimeError("需要 status、apply、boot 或 undo")
-    a = sys.argv[1]
-    if a == "status":
-        ok, v, algs = probe_bbr()
-        say(
-            "内核 "
-            + os.uname().release
-            + "，当前 "
-            + read(CC)
-            + "，tcp_bbr 版本 "
-            + (v or "未确认")
-            + "，默认队列 "
-            + read(QD)
-        )
+def main(action):
+    if action == "status":
+        _, version, algs = probe_bbr()
+        saved = load()
+        interface, queue = "unknown", "tc unavailable"
         if shutil.which("tc"):
-            say(run("tc", "qdisc", "show", "dev", devname()).stdout.strip()[:240])
-    elif a == "undo":
-        if not state.is_file():
-            say("没有需要回退的网络修改。")
+            try:
+                interface = devname()
+                queue = root_queue(interface)["kind"]
+            except RuntimeError as exc:
+                queue = str(exc)
+        table(
+            "Kernel networking",
+            [
+                ("Kernel", os.uname().release),
+                ("BBR module version", version),
+                ("Available", ", ".join(algs)),
+                ("Congestion control", read(CC)),
+                ("Default queue", read(QD)),
+                ("Interface", interface),
+                ("Interface queue", queue),
+                ("Saved profile", PROFILES[saved["target"]] if saved else "none"),
+            ],
+        )
+    elif action == "undo":
+        saved = load()
+        if not saved:
+            say(t("No R4 network profile to undo."))
             return
-        restore(json.loads(state.read_text()))
+        restore(saved)
         change_boot(False)
         state.unlink()
-
-        say("已还原原拥塞控制和队列类型。")
-    elif a in ("apply", "boot"):
+        table(
+            "Network settings restored",
+            [
+                ("Interface", saved["dev"]),
+                ("Congestion control", saved["cc"]),
+                ("Default queue", saved["default"]),
+                ("Interface queue", saved["q"]),
+            ],
+        )
+    elif action in ("apply", "apply-fq", "boot"):
         if not all(running(n) for n in ("r443-web", "r443-xray")):
-            raise RuntimeError("服务未就绪，未执行加速")
-        if not tune():
+            raise RuntimeError(t("Start the website and proxy before tuning."))
+        if not tune(action):
             sys.exit(3)
     else:
-        raise RuntimeError("不支持的操作")
+        raise RuntimeError(t("Expected status, apply, apply-fq, boot or undo."))
 
 
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) != 2:
+            raise RuntimeError(t("Pass one network action."))
+        lock = os.open(str(state.parent), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            main(sys.argv[1])
+        finally:
+            os.close(lock)
     except Exception as e:
-        print("网络设置未完成：" + str(e), file=sys.stderr)
+        print(t("Network setup failed: {}", e), file=sys.stderr)
         sys.exit(1)

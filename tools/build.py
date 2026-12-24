@@ -1,6 +1,7 @@
 """Build standalone manager and pinned installer from the checked-in sources."""
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -13,6 +14,16 @@ body = (
     + (src / "linux.py").read_text()
     + "\n"
     + body[body.index("system = Linux.detect()") :]
+)
+locales = {}
+for source in sorted((src / "locales").glob("*.json")):
+    locales.update(json.loads(source.read_text()))
+body = (
+    body[: body.index("LOCALES = ")]
+    + "LOCALES = "
+    + ascii(locales)
+    + "\n\n"
+    + body[body.index("def preferred_language()") :]
 )
 version = re.search(r'^VERSION = "([\d.]+)"$', body, re.M)[1]
 for name in ("acme-sha256.json", "index.html", "tcp-tune.sh", "network.py"):

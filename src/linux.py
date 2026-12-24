@@ -20,6 +20,7 @@ class Linux:
 
     def __init__(self, distro):
         self.id = distro
+        self.translate = str
         self.systemd = distro in self.supported and distro != "alpine"
         self.deb = distro in ("debian", "ubuntu")
         self.rpm = self.systemd and not self.deb
@@ -34,14 +35,14 @@ class Linux:
 
     def validate(self):
         if self.id not in self.supported:
-            raise RuntimeError("无法识别发行版，请检查 /etc/os-release。")
+            raise RuntimeError(self.translate("Unsupported distribution. Check /etc/os-release."))
         if self.systemd:
             if not Path("/run/systemd/system").is_dir() or not shutil.which(
                 "systemctl"
             ):
-                raise RuntimeError("系统需要正在运行的 systemd。")
+                raise RuntimeError(self.translate("This distribution needs a running systemd instance."))
         elif not all(shutil.which(n) for n in ("rc-service", "rc-update")):
-            raise RuntimeError("Alpine 需要 OpenRC。")
+            raise RuntimeError(self.translate("Alpine requires OpenRC."))
 
     def path(self, name):
         return (
@@ -91,15 +92,19 @@ class Linux:
         if self.rpm and Path("/sys/fs/selinux/enforce").exists():
             if not shutil.which("restorecon"):
                 raise RuntimeError(
-                    "需要 policycoreutils 中的 restorecon 来恢复 SELinux 文件标签。"
+                    self.translate("Install policycoreutils to restore SELinux file labels.")
                 )
-            if subprocess.run(["restorecon", *files], timeout=30).returncode:
-                raise RuntimeError("SELinux 文件标签恢复失败。")
+            if subprocess.run(
+                ["restorecon", *files], capture_output=True, timeout=30
+            ).returncode:
+                raise RuntimeError(self.translate("Could not restore SELinux file labels."))
 
     def reload(self):
         if self.systemd:
-            if subprocess.run(["systemctl", "daemon-reload"], timeout=45).returncode:
-                raise RuntimeError("systemd 重新加载失败。")
+            if subprocess.run(
+                ["systemctl", "daemon-reload"], capture_output=True, timeout=45
+            ).returncode:
+                raise RuntimeError(self.translate("Could not reload systemd units."))
 
     def group(self, name):
         return (
@@ -154,6 +159,7 @@ class Linux:
             ]
         if self.rpm:
             pkgs = {
+                "epel": ["epel-release"],
                 "caps": ["libcap"],
                 "tc": ["iproute-tc"],
                 "guard": ["nftables"],
@@ -165,21 +171,53 @@ class Linux:
                 ],
             }[feature]
             return [["dnf", "install", "-y", *pkgs]]
-        raise RuntimeError("未知软件包管理器。")
+        raise RuntimeError(self.translate("Unsupported package manager."))
 
     def install(self, feature):
+        commands = self.package_commands(feature)
+        label = {
+            "epel": "EPEL repository support",
+            "caps": "port binding tools",
+            "tc": "traffic control tools",
+            "guard": "nftables",
+            "ban": "Fail2ban and nftables",
+        }[feature]
+        tr = self.translate
+        manager = commands[0][0]
+        message = tr("Installing {label} with {manager}...")
+        print("  " + message.format(label=tr(label), manager=manager), flush=True)
         env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-        for command in self.package_commands(feature):
-            code = subprocess.run(command, env=env, timeout=420).returncode
+        for command in commands:
+            # Repository and proxy URLs in package logs can contain credentials.
+            try:
+                code = subprocess.run(
+                    command,
+                    env=env,
+                    timeout=420,
+                    capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                ).returncode
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(
+                    tr("{manager} timed out. Check repository access.").format(manager=manager)
+                ) from None
+            except OSError:
+                raise RuntimeError(tr("Could not run {manager}.").format(manager=manager)) from None
             if code == -9:
                 raise RuntimeError(
-                    "软件包管理进程被系统终止，请检查可用内存及系统日志后重试。"
+                    tr("The system stopped {manager}. Check available memory and system logs.").format(manager=manager)
                 )
             if code:
-                msg = "系统依赖安装失败，请检查软件源。"
-                if feature == "ban" and self.rpm:
-                    msg += "请检查 EPEL 软件源。"
-                raise RuntimeError(msg)
+                hint = (
+                    "Check the EPEL repository."
+                    if feature == "ban" and self.rpm
+                    else "Check your package repositories."
+                )
+                raise RuntimeError(
+                    tr("{manager} exited with code {code}. {hint}").format(
+                        manager=manager, code=code, hint=tr(hint)
+                    )
+                )
 
     @staticmethod
     def process(name, exe, args, user):
