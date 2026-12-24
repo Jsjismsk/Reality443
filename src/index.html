@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f5f3ec">
+<title>Fold Atlas — Landscape print studio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f3ec;color:#1e3530;font:15px/1.5 system-ui,sans-serif}main,header,footer{max-width:1480px;margin:auto;padding:0 5vw}
+header,nav,.row,footer{display:flex;justify-content:space-between;align-items:center;gap:1rem}
+header{height:82px;border-bottom:1px solid #20322d33}strong{font:600 21px Georgia;letter-spacing:-.6px;display:flex;gap:12px;align-items:center}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}nav{font-size:14px;gap:28px}
+section{margin:40px 0 54px}.label,small{font:600 11px/1.4 ui-monospace,monospace;letter-spacing:.14em;text-transform:uppercase}
+.label{color:#886042}h1,h2,h3{font-family:Georgia,serif;font-weight:400;letter-spacing:-.04em;margin:0}h1{font-size:clamp(42px,5.3vw,82px);line-height:1.14;margin:12px 0 22px}h2{font-size:37px}p{line-height:1.75;color:#53625b}
+canvas{display:block;width:100%;height:auto;border-radius:4px}figure{margin:0;position:relative}figcaption{position:absolute;left:20px;bottom:18px;color:white;text-shadow:0 1px 6px #000}
+#studio{display:grid;grid-template-columns:2fr 1fr;gap:4vw;align-items:center}
+button{cursor:pointer;border:1px solid #aab4aa;background:transparent;color:inherit;font:inherit;padding:12px 17px;border-radius:4px}button:hover{background:#e9e7de}button:focus-visible,a:focus-visible{outline:3px solid #c1753b;outline-offset:3px}
+#save{background:#183b33;color:white;flex:1}#save:hover{background:#2f554c}
+input{width:100%;accent-color:#1c4a40;margin:12px 0 20px}hr{border:none;border-top:1px solid #20322d33;margin:24px 0}
+#grid{display:grid;grid-template-columns:repeat(3,1fr);gap:26px;margin-top:23px}
+.card{border:0;text-align:left;padding:0 0 10px}.card .row{margin:12px 2px 0}.card[aria-pressed=true] canvas{outline:2px solid #315e49;outline-offset:4px}
+h3{font-size:23px}#notes{display:grid;grid-template-columns:1fr 2fr;gap:2rem;border-top:1px solid #20322d33;padding-top:34px}#notes p{margin-top:0;max-width:660px}footer{padding-block:28px;border-top:1px solid #20322d33}
+@media(max-width:850px){#studio,#notes{display:block}article{padding-top:24px}#grid{grid-template-columns:repeat(2,1fr);gap:16px}section{margin-top:25px}h3{font-size:19px}nav{gap:12px}header{height:68px}#notes h2{margin-bottom:12px}.card small{display:none}figcaption{bottom:8px;left:10px}#studio p{margin:10px 0}h1{margin:6px 0}footer small{font-size:9px}}
+</style>
+<header><strong><svg width="36" height="30" viewBox="0 0 36 30" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 25 14 4 28 25H1ZM10 25 23 6 35 25H10ZM6 25 18 8"/></svg>Fold Atlas</strong><nav><a href="#prints">Prints</a><a href="#notes">Process</a></nav></header>
+<main>
+<section id="studio">
+<figure><canvas id="art" width="1600" height="1120" aria-label="A layered mountain landscape"></canvas><figcaption><small id="caption"></small></figcaption></figure>
+<article>
+<div class="label">Landscape print studio</div>
+<h1 id="title">Copper Pass</h1>
+<p id="description"></p>
+<hr>
+<label class="row" for="sun">Sun height <output id="height"></output></label>
+<input type="range" id="sun" min="4" max="82" value="25">
+<label class="row" for="layers">Ridges <output id="count"></output></label>
+<input type="range" id="layers" min="4" max="12" value="8">
+<div class="row"><button id="save">Download PNG ↓</button><button id="reset">Reset</button></div>
+<p><small>3200 × 2240 px · Free export</small></p>
+</article>
+</section>
+<section id="prints"><div class="row"><h2>Print collection</h2><small>01 — 06</small></div><div id="grid"></div></section>
+<section id="notes"><h2>Inside the studio</h2><div><p>Each landscape starts with a low, rolling curve. Smaller waves break up its silhouette. Overlapping layers turn that single line into a valley, with the lightest ink reserved for the most distant peaks.</p><p>Choose a print, move the sun and change the number of ridges. The studio draws each edition on your device, including the fine grain in the full-size PNG. These places are imaginary.</p></div></section>
+<noscript>This print studio needs JavaScript to draw its landscapes.</noscript>
+</main>
+<footer><strong>Fold Atlas</strong><small>Digital editions · Series 01</small><a href="#studio">Back to top ↑</a></footer>
+<script>
+const get=id=>document.getElementById(id);
+const plates=[
+ ['Copper Pass','A sunlit saddle in the high desert. Warm bands of clay and rust settle into a deep indigo valley.','#7f9c99','#ffe0ae','#fff3cc','#da8554','#232739',25,8],
+ ['Stillwater','A cool wash of morning mist softens the boundary between spruce forests and the sky.','#72989c','#d4e6d7','#fffadf','#7ca59b','#0e3239',36,9],
+ ['Night Bloom','A pale moon hangs over a range of violet peaks. The last strip of daylight is almost gone.','#162749','#d5949f','#ffedcf','#865b89','#101b36',50,7],
+ ['Dry Season','Sandstone catches the last light of the day, tracing the edges of a dry canyon.','#d88456','#fce1a1','#fff5dd','#dc8550','#582d32',13,6],
+ ['North Wind','Long winter shadows sweep over the northern foothills beneath a low silver sun.','#465779','#e8e6dd','#fffcea','#8293b1','#20354a',21,11],
+ ['Tea Hills','Soft afternoon light rolls across green terraces and disappears into the forest below.','#98aa97','#ffedbc','#f8be65','#94aa69','#193d35',46,9]
+];
+let active=0;
+const num=i=>String(i+1).padStart(2,'0');
+function mix(a,b,k){const rgb=x=>[1,3,5].map(i=>parseInt(x.slice(i,i+2),16));const c=rgb(b);return 'rgb('+rgb(a).map((v,i)=>Math.round(v*(1-k)+c[i]*k)).join(',')+')'}
+function paint(canvas,i,h,n){
+ const ctx=canvas.getContext('2d'),w=canvas.width,b=canvas.height,p=plates[i];
+ let seed=1825+397*i;
+ function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
+ const grad=ctx.createLinearGradient(0,0,0,b*.6);grad.addColorStop(0,p[2]);grad.addColorStop(1,p[3]);ctx.fillStyle=grad;ctx.fillRect(0,0,w,b);
+ const cx=w*(.29+.105*(i%5)),cy=b*(.46-h*.0042);
+ ctx.beginPath();ctx.arc(cx,cy,b*.089,0,Math.PI*2);ctx.fillStyle=p[4];ctx.fill();
+ ctx.fillStyle='#fff4';for(let k=0;k<70;k++){ctx.beginPath();ctx.ellipse(rand()*w,rand()*b*.52,w*rand()*.14,rand()*b*.0018,0,0,Math.PI*2);ctx.fill()}
+ for(let j=0;j<n;j++){
+  const t=j/(n-1), phase=rand()*8, tilt=(j%2?1:-1)*(.15+rand()*.2);
+  const waves=Array.from({length:10},(_,k)=>[Math.pow(1.92,k)*(4+rand()*4),rand()*7,.076*Math.pow(.57,k)]);
+  var y=x=>.38+.57*t+tilt*(x-.5)+.05*Math.sin(x*4+phase)+waves.reduce((a,[f,l,r])=>a+Math.sin(f*x+l)*r,0);
+  ctx.beginPath();ctx.moveTo(0,b);
+  for(let x=0;x<=w;x++)ctx.lineTo(x,b*y(x/w));
+  ctx.lineTo(w,b);ctx.closePath();
+  const wash=ctx.createLinearGradient(0,b*(.3+.54*t),0,b*(.6+.54*t));
+  wash.addColorStop(0,mix(p[5],p[6],t));wash.addColorStop(1,mix(p[5],p[3],.58));
+  ctx.fillStyle=j===n-1?p[6]:wash;ctx.fill();
+  if(j>=n-3){
+   ctx.fillStyle=mix(p[5],p[6],t);
+   for(let k=0;k<1250;k++){const x=rand(),base=b*y(x),size=b*(.001+Math.pow(rand(),3)*.024)*t;
+    ctx.beginPath();ctx.moveTo(x*w-size*.23,base+size*.15);ctx.lineTo(x*w,base-size);ctx.lineTo(x*w+size*.23,base+size*.15);ctx.fill()}
+  }
+ }
+ const frame=ctx.getImageData(0,0,w,b),data=frame.data;
+ for(let k=0;k<data.length;k+=4){let noise=14*(rand()-.5);for(let c=0;c<3;c++)data[k+c]+=noise}
+ ctx.putImageData(frame,0,0)
+}
+function refresh(){
+ const h=+get('sun').value,n=+get('layers').value;
+ get('height').value=h+'°';get('count').value=n;
+ paint(get('art'),active,h,n)
+}
+function select(i){
+ active=i;const p=plates[i];
+ get('title').textContent=p[0];get('description').textContent=p[1];get('caption').textContent='FA — '+num(i)+'  /  '+p[0];
+ get('sun').value=p[7];get('layers').value=p[8];
+ Array.from(get('grid').children).forEach((b,k)=>b.setAttribute('aria-pressed',i===k));
+ refresh()
+}
+plates.forEach((p,i)=>{
+ const button=document.createElement('button');button.className='card';
+ button.innerHTML='<canvas width="520" height="364"></canvas><span class="row"><h3>'+p[0]+'</h3><small>FA / '+num(i)+'</small></span>';
+ paint(button.firstChild,i,p[7],p[8]);button.onclick=()=>{select(i);get('studio').scrollIntoView()};get('grid').append(button)
+});
+let timer;get('sun').oninput=get('layers').oninput=()=>{clearTimeout(timer);timer=setTimeout(refresh,65)};
+get('reset').onclick=()=>select(active);
+get('save').onclick=()=>{
+ const c=document.createElement('canvas');c.width=3200;c.height=2240;
+ paint(c,active,+get('sun').value,+get('layers').value);
+ c.toBlob(blob=>{if(!blob)return;const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='fold-atlas-'+num(active)+'.png';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)})
+};
+select(0);
+</script>
+</html>

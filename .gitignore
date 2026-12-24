@@ -1,0 +1,9 @@
+__pycache__/
+.ruff_cache/
+*.pyc
+.DS_Store
+*.zip
+*.key
+client.*
+xray.json
+sub-*
