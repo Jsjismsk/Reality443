@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.0/Reality443-v1.2.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.0)
+[Download v1.2.1](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.1/Reality443-v1.2.1.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.1/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.1)
 
 ## Install
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://raw.githubusercontent.com/Jsjismsk/Reality443/v1.2.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://raw.githubusercontent.com/Jsjismsk/Reality443/v1.2.1/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -152,6 +152,10 @@ Open the network menu with **7** and review the proposed changes before applying
 | Restore the previous settings | `r4 untune` |
 
 R4 keeps its TCP changes in a separate sysctl drop-in. It leaves IP forwarding, loopback routing, file limits and ECN untouched. Both profiles enable receive autotuning, window scaling and TCP MTU probing. Higher existing ceilings are preserved. These values limit buffer growth and do not reserve that memory up front. TCP congestion control does not govern Hysteria 2's QUIC transport.
+
+### Queue detection after a rollback
+
+Run `r4 tcp-status` to compare the system default, interface queue and handle. Some earlier versions restored the standard `pfifo_fast` queue with a kernel-assigned handle such as `8008:`. R4 accepts this layout when the default matches and restores the implicit default on undo. Other custom queues and multi-queue devices remain protected. Never delete the live root queue just to pass the check.
 
 ## Maintenance
 

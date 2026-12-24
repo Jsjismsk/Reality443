@@ -238,6 +238,64 @@ class QueueTuning(TuningFixtures):
         self.assertEqual(self.queue["kind"], "htb")
         self.assertTrue(net.state.exists())
 
+    def test_old_pfifo_rollback_handle(self):
+        self.live[net.QD] = "pfifo_fast"
+        self.queue.update(
+            kind="pfifo_fast",
+            handle="8008:",
+            options={
+                "bands": 3,
+                "priomap": [1, 2, 2, 2, 1, 2, 0, 0] + [1] * 8,
+                "multiqueue": False,
+            },
+        )
+        for action, expected in (("apply", "cake"), ("apply-fq", "fq")):
+            self.queue["handle"] = "8008:"
+            self.aligned(lambda: net.main("status"))
+            net.main(action)
+            self.assertEqual(self.queue["kind"], expected)
+            self.assertEqual(net.load()["handle"], "8008:")
+            net.main("undo")
+            self.assertEqual(self.queue["kind"], "pfifo_fast")
+            self.assertEqual(self.queue["handle"], "0:")
+            self.assertEqual(self.live[net.CC], "cubic")
+            self.assertEqual(self.live[net.QD], "pfifo_fast")
+            self.assertFalse(net.state.exists())
+
+    def test_keep_custom_pfifo_and_other_queues(self):
+        for default, handle, options in (
+            ("fq_codel", "8008:", {}),
+            ("pfifo_fast", "1:", {}),
+            ("pfifo_fast", "ffff:", {}),
+            ("pfifo_fast", "8008:", {"bands": 2}),
+            ("pfifo_fast", "8008:", {"priomap": [0] * 16}),
+            ("pfifo_fast", "8008:", {"multiqueue": True}),
+            ("pfifo_fast", "8008:", {"other": 4}),
+        ):
+            with self.subTest(default=default, handle=handle, options=options):
+                self.live[net.QD] = default
+                self.queue.update(kind="pfifo_fast", handle=handle, options=options)
+                with self.assertRaisesRegex(RuntimeError, "Custom"):
+                    net.main("apply")
+                self.assertFalse(net.state.exists())
+                self.assertEqual(self.live[net.CC], "cubic")
+                self.assertEqual(self.live[net.QD], default)
+                self.assertEqual(self.queue["handle"], handle)
+        self.boot.assert_not_called()
+        net.write_sys.assert_not_called()
+
+    def test_pfifo_without_options_and_activation_failure(self):
+        self.queue.update(kind="pfifo_fast", handle="8008:")
+        self.live[net.QD] = "pfifo_fast"
+        self.boot.side_effect = [RuntimeError("boot failed"), None]
+        with self.assertRaisesRegex(RuntimeError, "boot failed"):
+            net.main("apply")
+        self.assertEqual(
+            (self.queue["kind"], self.queue["handle"]), ("pfifo_fast", "0:")
+        )
+        self.assertEqual(self.live[net.CC], "cubic")
+        self.assertFalse(net.state.exists())
+
     def test_refuse_custom_queue(self):
         self.queue.update(handle="800a:")
         with self.assertRaisesRegex(RuntimeError, "Custom"):

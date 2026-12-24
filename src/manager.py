@@ -33,7 +33,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()

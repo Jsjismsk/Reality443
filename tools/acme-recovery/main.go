@@ -431,7 +431,7 @@ func main() {
 	f.Close()
 	defer ln.Close()
 	h := &http.Client{Transport: &transport{next: http.DefaultTransport}, Timeout: 30 * time.Second}
-	j := job{base: "data/caddy", domain: os.Args[1], listener: ln, client: &acme.Client{Directory: directory, HTTPClient: h, UserAgent: "Reality443/1.2.0", PollInterval: 2 * time.Second}, delays: []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second, 45 * time.Second, 90 * time.Second}}
+	j := job{base: "data/caddy", domain: os.Args[1], listener: ln, client: &acme.Client{Directory: directory, HTTPClient: h, UserAgent: "Reality443/1.2.1", PollInterval: 2 * time.Second}, delays: []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second, 45 * time.Second, 90 * time.Second}}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	if err := j.obtain(ctx); err != nil {

@@ -24,6 +24,10 @@ PROFILES = {"cake": "BBR + CAKE", "fq": "BBR + fq"}
 
 # fmt: off
 TEXT = {
+    "Queue handle": ["\u961f\u5217\u7f16\u53f7", "\u0418\u0434\u0435\u043d\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u043e\u0440"],
+    "Queue check": ["\u961f\u5217\u68c0\u67e5", "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043e\u0447\u0435\u0440\u0435\u0434\u0438"],
+    "Default pfifo_fast recognized after rollback.": ["\u5df2\u8bc6\u522b\u56de\u9000\u540e\u7684\u9ed8\u8ba4 pfifo_fast \u961f\u5217\u3002", "\u0420\u0430\u0441\u043f\u043e\u0437\u043d\u0430\u043d\u0430 \u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u0430\u044f \u043e\u0447\u0435\u0440\u0435\u0434\u044c pfifo_fast \u043f\u043e\u0441\u043b\u0435 \u043e\u0442\u043a\u0430\u0442\u0430."],
+    "Review the queue in r4 tcp-status.": ["\u8bf7\u8fd0\u884c r4 tcp-status \u6838\u5bf9\u961f\u5217\u3002", "\u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u043e\u0447\u0435\u0440\u0435\u0434\u044c \u043a\u043e\u043c\u0430\u043d\u0434\u043e\u0439 r4 tcp-status."],
     "unknown": ["\u672a\u77e5", "\u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u043e"],
     "none": ["\u65e0", "\u043d\u0435\u0442"],
     "tc unavailable": ["\u672a\u627e\u5230 tc", "tc \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430"],
@@ -222,12 +226,39 @@ def persist(saved):
             tmp.unlink(missing_ok=True)
 
 
+def plain_pfifo(queue):
+    # Older R4 versions used "tc qdisc replace ... pfifo_fast" on undo.
+    # Linux may then assign an 8000:..fffe: handle. A handle alone is not
+    # proof of ownership. Only recognize the kernel's fixed pfifo_fast layout.
+    handle = queue.get("handle")
+    if (
+        queue.get("kind") != "pfifo_fast"
+        or queue.get("root") is not True
+        or not isinstance(handle, str)
+        or not re.fullmatch(r"[89a-fA-F][0-9a-fA-F]{3}:", handle)
+        or handle.lower() == "ffff:"
+    ):
+        return False
+    opts = queue.get("options", {})
+    return (
+        isinstance(opts, dict)
+        and not opts.keys() - {"bands", "priomap", "multiqueue"}
+        and opts.get("bands", 3) == 3
+        and opts.get("multiqueue", False) is False
+        and opts.get("priomap", DEFAULT_PRIOMAP) == DEFAULT_PRIOMAP
+    )
+
+
+DEFAULT_PRIOMAP = [1, 2, 2, 2, 1, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]
+
+
 def snapshot(dev):
     queue = root_queue(dev)
     return {
         "dev": dev,
         "q": queue["kind"],
         "handle": queue.get("handle"),
+        "plain_pfifo": plain_pfifo(queue),
         "cc": read(CC),
         "default": read(QD),
         "kernel": os.uname().release,
@@ -264,7 +295,10 @@ def restore(saved):
     if current["q"] != saved["q"]:
         # Delete only the queue installed by this profile. Linux regenerates
         # the interface's implicit queue from the restored system default.
-        implicit = saved.get("handle") == "0:" and saved["q"] == saved["default"]
+        implicit = saved["q"] == saved["default"] and (
+            saved.get("handle") == "0:"
+            or (saved["q"] == "pfifo_fast" and saved.get("plain_pfifo") is True)
+        )
         set_queue(dev, saved["q"], implicit)
 
 
@@ -304,11 +338,28 @@ def tune(action):
     if saved:
         validate_current(saved, old)
     else:
+        restored = old["plain_pfifo"] and old["default"] == "pfifo_fast"
         if old["q"] not in QUEUES or (
             old["q"] != target
+            and not restored
             and (old["q"] != old["default"] or old["handle"] not in (None, "0:"))
         ):
-            raise RuntimeError(t("Custom egress queue detected. Settings preserved."))
+            table(
+                "Queue check",
+                [
+                    ("Interface", dev),
+                    ("Default queue", old["default"]),
+                    ("Interface queue", old["q"]),
+                    ("Queue handle", old["handle"]),
+                ],
+            )
+            raise RuntimeError(
+                t("Custom egress queue detected. Settings preserved.")
+                + " "
+                + t("Review the queue in r4 tcp-status.")
+            )
+        if restored:
+            say(t("Default pfifo_fast recognized after rollback."))
         persist(old)
     try:
         write_sys(QD, target)
@@ -343,11 +394,12 @@ def main(action):
     if action == "status":
         _, version, algs = probe_bbr()
         saved = load()
-        interface, queue = "unknown", "tc unavailable"
+        interface, queue, handle = "unknown", "tc unavailable", "-"
         if shutil.which("tc"):
             try:
                 interface = devname()
-                queue = root_queue(interface)["kind"]
+                actual = root_queue(interface)
+                queue, handle = actual["kind"], actual.get("handle", "-")
             except RuntimeError as exc:
                 queue = str(exc)
         table(
@@ -360,6 +412,7 @@ def main(action):
                 ("Default queue", read(QD)),
                 ("Interface", interface),
                 ("Interface queue", queue),
+                ("Queue handle", handle),
                 ("Saved profile", PROFILES[saved["target"]] if saved else "none"),
             ],
         )
