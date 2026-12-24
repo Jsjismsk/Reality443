@@ -26,14 +26,20 @@ import uuid
 import zipfile
 from pathlib import Path
 
-VERSION = "1.0.0"
+if __package__:
+    from .linux import Linux
+else:
+    from linux import Linux
+
+system = Linux.detect()
+VERSION = "1.1.0"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
 cmd = "menu"
 root = Path("/opt/reality443")
 units = ["r443-web", "r443-xray"]
-XRAY_UNIT = Path("/etc/init.d/r443-xray")
+XRAY_UNIT = system.path("r443-xray")
 XRAY_LOG = Path("/var/log/r443-xray.log")
 
 
@@ -522,7 +528,10 @@ def generate(d, domain, xray, mode="x25519", port=None, source=""):
     render(d, domain, xray, [make_pair(domain, xray, mode, port, source)])
 
 
-def render(d, domain, xray, items):
+def render(d, domain, xray, items, isolated=True):
+    if isolated:
+        (d / "subscriptions").mkdir(mode=0o750)
+        (d / "subscriptions").chmod(0o750)
     www = d / "www"
     www.mkdir(mode=0o755)
     www.chmod(0o751)
@@ -598,6 +607,7 @@ SITEBLOCK
         }
     }
     PROXYBLOCK
+    SUBROOT
     header /sub-* Cache-Control "private, no-store"
     header /sub-* Content-Type "text/plain; charset=utf-8"
     root * /opt/reality443/www
@@ -605,6 +615,9 @@ SITEBLOCK
 }
 """.replace("SITEBLOCK", site)
         .replace("PROXYBLOCK", proxy)
+        .replace(
+            "SUBROOT", "root /sub-* /opt/reality443/subscriptions" if isolated else ""
+        )
         .replace("DOMAIN", domain),
         0o644,
     )
@@ -699,17 +712,33 @@ def prepare_caddy(d, bin):
     require(r.returncode == 0, "Caddy JSON 校验失败")
 
 
-def available(mode):
+def check_port(ip, port, kind=socket.SOCK_STREAM):
+    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    try:
+        with socket.socket(family, kind) as probe:
+            if kind == socket.SOCK_STREAM:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((ip, port))
+            if kind == socket.SOCK_STREAM:
+                probe.listen(1)
+    except OSError as exc:
+        raise RuntimeError(f"端口 {port} 不可用。未停止占用端口的程序。") from exc
+
+
+def available(mode, port=None):
+    address = bind_address()
+    check_port(address, 80)
+    check_port(address, 443)
     if mode == "hy2":
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.bind(("0.0.0.0", 443))
-    local = 18443 if mode == "xhttp" else 8443
-    for ip, port in [("0.0.0.0", 80), ("0.0.0.0", 443), ("127.0.0.1", local)]:
-        try:
-            with socket.socket() as s:
-                s.bind((ip, port))
-        except OSError:
-            raise RuntimeError("端口 " + str(port) + " 不可用。未停止占用端口的程序。")
+        check_port(address, 443, socket.SOCK_DGRAM)
+    if mode == "xhttp":
+        check_port("127.0.0.1", 18443)
+    if mode in ("mlkem", "x25519"):
+        check_port("127.0.0.1", 8443)
+    if mode in DEFAULT:
+        check_port(address, port or DEFAULT[mode])
+        if mode == "ss2022":
+            check_port(address, port or DEFAULT[mode], socket.SOCK_DGRAM)
 
 
 def setupuser(name):
@@ -721,6 +750,8 @@ def setupuser(name):
 
 
 def unit(name, program, args, user):
+    if system.systemd:
+        return system.process(name, str(root / program), args, user)
     return f'''#!/sbin/openrc-run
 description="Reality443 {program}"
 command="/opt/reality443/{program}"
@@ -742,7 +773,7 @@ depend() {{
 
 def rc(name, action, quiet=False):
     return sp.run(
-        ["rc-service", name, action],
+        system.service(name, action),
         timeout=45,
         stdout=sp.DEVNULL if quiet else None,
         stderr=sp.DEVNULL if quiet else None,
@@ -777,14 +808,21 @@ def page(domain, port, ctx=None):
             )
             res = http.client.HTTPResponse(sock)
             res.begin()
-            body = res.read(1048577)
             require(
                 res.status == 200, "TLS 证书已通过，但首页返回 HTTP " + str(res.status)
             )
-            require(
-                body and body == (root / "www/index.html").read_bytes(),
-                "TLS 证书已通过，但首页内容不匹配。",
-            )
+            with (root / "www/index.html").open("rb") as index:
+                size = 0
+                while True:
+                    block = index.read(65536)
+                    require(
+                        res.read(len(block) or 1) == block,
+                        "HTTPS 首页与本机 index.html 不匹配。",
+                    )
+                    if not block:
+                        break
+                    size += len(block)
+                require(size > 0, "首页为空。")
             return end
 
 
@@ -1016,11 +1054,11 @@ def verify_proxy(cfg):
             proc.wait()
 
 
-tcp_script = Path(__file__).with_name("tcp-tune-alpine.sh").read_text()
+tcp_script = Path(__file__).with_name("tcp-tune.sh").read_text()
 
 
 def tcp(action):
-    result = sp.run(["/bin/sh", "-c", tcp_script, "tcp-tune-alpine.sh", action])
+    result = sp.run(["/bin/sh", "-c", tcp_script, "tcp-tune.sh", action])
     require(result.returncode == 0, "TCP 调优未完成，请检查上方提示。")
 
 
@@ -1037,7 +1075,7 @@ def disable_net():
         )
 
 
-netunit = Path("/etc/init.d/r443-cake")
+netunit = system.path("r443-cake")
 netprogram = root / "cake.py"
 netcode = Path(__file__).with_name("network.py").read_text()
 unitcode = """#!/sbin/openrc-run
@@ -1056,6 +1094,10 @@ stop() {
 """
 
 
+if system.systemd:
+    unitcode = system.oneshot("r443-cake")
+
+
 def managed(path, data, mode):
     if os.path.lexists(path):
         require(
@@ -1065,7 +1107,7 @@ def managed(path, data, mode):
         if path.read_text() == data:
             return
         require(
-            "Managed by Reality443 Alpine v3" in path.read_text()[:140],
+            "Managed by Reality443" in path.read_text()[:140],
             "拒绝替换非本工具的文件 " + str(path),
         )
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
@@ -1077,7 +1119,8 @@ def managed(path, data, mode):
 
 def netfiles():
     managed(netprogram, netcode, 0o700)
-    managed(netunit, unitcode, 0o755)
+    managed(netunit, unitcode, 0o644 if system.systemd else 0o755)
+    system.reload()
 
 
 def optimize():
@@ -1087,6 +1130,8 @@ def optimize():
     say("网络调优预检：TCP 自动缓冲区与 MTU 探测")
     tcp("plan")
     had_state = (root / "cake-before.json").is_file()
+    if not shutil.which("tc"):
+        system.install("tc")
     netfiles()
     say("检查当前内核的 BBR 和 CAKE 支持。")
     result = sp.run(["python3", str(netprogram), "apply"])
@@ -1222,8 +1267,8 @@ def launch():
     time.sleep(0.6)
     gates(domain)
     for name in units:
-        if not os.path.lexists("/etc/runlevels/default/" + name):
-            sub(["rc-update", "add", name, "default"])
+        if not system.enabled(name):
+            sub(system.boot(name, True))
     ok("证书、网页和当前协议检查通过。")
     if cmd in ("install", "node"):
         if tuning and profile(client(root)) != "hy2":
@@ -1235,22 +1280,13 @@ def launch():
 
 
 def install(domain, mode, primary, port=None, source=""):
-    require(
-        shutil.which("rc-service") and shutil.which("rc-update"), "系统缺少 OpenRC。"
-    )
+    system.validate()
     require(platform.machine() in artifacts, "仅支持 x86_64 和 aarch64。")
     require(not root.exists() and not root.is_symlink(), "拒绝覆盖已有目录。")
-    available(mode)
-    if mode in DEFAULT:
-        for typ in (
-            [socket.SOCK_STREAM, socket.SOCK_DGRAM]
-            if mode == "ss2022"
-            else [socket.SOCK_STREAM]
-        ):
-            with socket.socket(socket.AF_INET, typ) as probe:
-                probe.bind(("0.0.0.0", port or DEFAULT[mode]))
+    available(mode, port)
     for u in units:
-        for loc in ["/etc/init.d/" + u, "/var/log/" + u + ".log"]:
+        require(not system.exists(u), "已有同名服务 " + u)
+        for loc in ["/var/log/" + u + ".log"]:
             require(not os.path.lexists(loc), "拒绝覆盖 " + loc)
     for user in ["r443web", "r443x"]:
         setupuser(user)
@@ -1266,8 +1302,8 @@ def install(domain, mode, primary, port=None, source=""):
                 s.bind((addr, 0))
             except OSError:
                 raise RuntimeError("域名 A / AAAA 记录必须直接指向本机地址。")
-    if not shutil.which("setcap"):
-        sub(["apk", "add", "--no-cache", "libcap-setcap"])
+    if not system.systemd and not shutil.which("setcap"):
+        system.install("caps")
     if not root.parent.exists():
         root.parent.mkdir()
         root.parent.chmod(0o755)
@@ -1280,28 +1316,31 @@ def install(domain, mode, primary, port=None, source=""):
         generate(d, domain, d / "xray", mode, port, source)
         (d / "state").mkdir(mode=0o700)
         prepare_caddy(d, d / "caddy")
-        available(mode)
+        available(mode, port)
         created = []
         placed = False
         owned = []
         try:
             for u in ["r443web", "r443x"]:
-                sub(["addgroup", "-S", u])
+                sub(system.group(u))
                 created.append(u)
-                sub(["adduser", "-S", "-D", "-H", "-s", "/sbin/nologin", "-G", u, u])
+                sub(system.user(u))
                 owned.append(u)
             shutil.chown(d / "xray.json", user="root", group=service_user(mode))
             (d / "xray.json").chmod(0o640)
             shutil.chown(d / "state", user="r443web", group="r443web")
             (d / "www").chmod(0o751)
             shutil.chown(d / "www", group="r443web")
+            shutil.chown(d / "subscriptions", group="r443web")
             if primary:
                 promote(d)
             for f in ["xray", "caddy"]:
-                sub(["setcap", "cap_net_bind_service=+ep", d / f])
+                if not system.systemd:
+                    sub(["setcap", "cap_net_bind_service=+ep", d / f])
             d.chmod(0o755)
             d.rename(root)
             placed = True
+            system.restore_labels(root / "xray", root / "caddy")
             for name, program, args, user in [
                 (
                     "r443-web",
@@ -1316,20 +1355,25 @@ def install(domain, mode, primary, port=None, source=""):
                     service_user(mode),
                 ),
             ]:
-                text(Path("/etc/init.d") / name, unit(name, program, args, user), 0o755)
+                text(
+                    system.path(name),
+                    unit(name, program, args, user),
+                    0o644 if system.systemd else 0o755,
+                )
                 text(Path("/var/log") / (name + ".log"), "", 0o640)
                 shutil.chown(Path("/var/log") / (name + ".log"), user=user, group=user)
         except BaseException:
             if placed:
                 for u in units:
-                    (Path("/etc/init.d") / u).unlink(missing_ok=True)
+                    system.path(u).unlink(missing_ok=True)
                     (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
                 root.rename(d)
             for u in owned:
-                sp.run(["deluser", u], capture_output=True)
+                sp.run(system.remove(u), capture_output=True)
             for u in created:
-                sp.run(["delgroup", u], capture_output=True)
+                sp.run(system.remove(u, True), capture_output=True)
             raise
+    system.reload()
     sync_before_launch()
     launch()
 
@@ -1346,7 +1390,7 @@ def webport():
 def atomic(path, data, mode=0o600, group=None):
     folder = path.parent
     # Never stage a feed inside the public document root.
-    if folder.name == "www":
+    if folder.name in ("www", "subscriptions"):
         folder = folder.parent
     with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
         tmp = Path(f.name)
@@ -1385,8 +1429,14 @@ def preflight(d):
     sub([root / "xray", "run", "-test", "-c", d / "xray.json"])
 
 
+def feed_dir(d):
+    folder = d / "subscriptions"
+    require(not folder.is_symlink(), "订阅目录不能是符号链接。")
+    return folder if folder.is_dir() else d / "www"
+
+
 def feed(d):
-    files = [p for p in (d / "www").iterdir() if p.name.startswith("sub-")]
+    files = [p for p in feed_dir(d).iterdir() if p.name.startswith("sub-")]
     require(
         len(files) <= 1
         and all(
@@ -1429,9 +1479,8 @@ def publish(d, peers):
 
 def promote(d):
     require(not feed(d), "当前已经是主节点。")
-    (d / "www").chmod(0o751)
     atomic(
-        d / "www" / ("sub-" + secrets.token_hex(32)),
+        feed_dir(d) / ("sub-" + secrets.token_hex(32)),
         encode(local_links(d)),
         0o640,
         "r443web",
@@ -1521,8 +1570,9 @@ def verify_feed(d):
 
 
 def reload_node():
+    system.reload()
     for name in reversed(units):
-        if rc(name, "status", True) == 0:
+        if system.systemd or rc(name, "status", True) == 0:
             require(rc(name, "stop") == 0, "服务停止失败。")
     launch()
 
@@ -1543,7 +1593,13 @@ def change_protocol(mode, index=0, port=None, source=""):
     )
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         d = Path(tmp)
-        render(d, domain, root / "xray", current)
+        render(
+            d,
+            domain,
+            root / "xray",
+            current,
+            isolated=(root / "subscriptions").is_dir(),
+        )
         prepare_caddy(d, root / "caddy")
         preflight(d)
         user = service_user("hy2" if "hy2" in modes(d) else "other")
@@ -1558,7 +1614,7 @@ def change_protocol(mode, index=0, port=None, source=""):
             unit(
                 "r443-xray", "xray", "run -c /opt/reality443/xray.json", user
             ).encode(),
-            0o755,
+            0o644 if system.systemd else 0o755,
             None,
         )
         log = XRAY_LOG
@@ -1616,6 +1672,7 @@ def facts(d):
         "purple",
     )
     field("域名", domain_of(d), "cyan")
+    field("网页", "https://" + domain_of(d) + "/  ·  r4 web")
     for n, c in enumerate(clients(d), 1):
         transport = {"hy2": "UDP", "ss2022": "TCP/UDP"}.get(profile(c), "TCP")
         field(str(n), LABELS[profile(c)] + " · " + transport + " " + str(c["port"]))
@@ -1629,7 +1686,7 @@ def facts(d):
             + "  ·  Fail2ban "
             + ("已配置" if (guard / "ban.json").exists() else "未配置"),
         )
-    if shutil.which("rc-service") and d == root:
+    if d == root and (shutil.which("rc-service") or system.systemd):
         field(
             "服务",
             "   ".join(
@@ -1806,10 +1863,8 @@ def manage_peers():
 
 @contextlib.contextmanager
 def locked():
-    require(
-        os.geteuid() == 0 and Path("/etc/alpine-release").is_file(),
-        "请在 Alpine Linux 中用 root 执行。",
-    )
+    require(os.geteuid() == 0, "请使用 root 运行。")
+    system.validate()
     with open("/run/r443.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1894,9 +1949,9 @@ def protocol_menu():
 
 
 relay = Path("/opt/r4-relay")
-relay_unit = Path("/etc/init.d/r4-relay")
+relay_unit = system.path("r4-relay")
 guard = Path("/etc/r4-security")
-guard_unit = Path("/etc/init.d/r4-guard")
+guard_unit = system.path("r4-guard")
 jail = Path("/etc/fail2ban/jail.d/zz-r4.local")
 pending = Path("/run/r4-guard-pending")
 
@@ -1910,10 +1965,10 @@ def node_ready():
 
 
 def forget(name):
-    if Path("/etc/init.d", name).exists() and rc(name, "status", True) == 0:
+    if system.exists(name) and (system.systemd or rc(name, "status", True) == 0):
         require(rc(name, "stop") == 0, "服务未能停止 " + name)
-    if os.path.lexists("/etc/runlevels/default/" + name):
-        sub(["rc-update", "del", name, "default"])
+    if system.enabled(name):
+        sub(system.boot(name, False))
 
 
 def ssh_ports():
@@ -2019,6 +2074,10 @@ stop() {
 """
 
 
+if system.systemd:
+    GUARD_INIT = system.oneshot("r4-guard")
+
+
 def security_dir():
     if not guard.exists():
         guard.mkdir(mode=0o700)
@@ -2035,14 +2094,15 @@ def start_guard():
         not pending.exists() and not (guard / "enabled").exists(),
         "防火墙已启用或正在试运行。",
     )
-    require(not guard_unit.exists(), "已存在同名服务。")
+    require(not system.exists("r4-guard"), "已存在同名服务。")
     data = desired_rules()
     logline(data)
     warn("仅允许列出的入站端口和必要网络控制流量。已有连接会保留。")
     warn("试运行 120 秒。请新开一个 SSH 连接执行 r4 confirm，超时自动撤销。")
     if ask("输入 FIREWALL 开始试运行") != "FIREWALL":
         return
-    sub(["apk", "add", "--no-cache", "nftables"])
+    if not shutil.which("nft"):
+        system.install("guard")
     require(
         "table inet r4_guard" not in sub(["nft", "list", "tables"]),
         "发现已有同名规则，已停止。",
@@ -2079,11 +2139,12 @@ def confirm_guard():
         "需要新开的独立 SSH 连接。",
     )
     require("table inet r4_guard" in sub(["nft", "list", "tables"]), "试运行已过期。")
-    text(guard_unit, GUARD_INIT, 0o755)
+    text(guard_unit, GUARD_INIT, 0o644 if system.systemd else 0o755)
     try:
         text(guard / "enabled", "1")
         sync_firewall()
-        sub(["rc-update", "add", "r4-guard", "default"])
+        system.reload()
+        sub(system.boot("r4-guard", True))
         pending.unlink()
         ok("已保存防火墙规则，协议和模式变化时自动同步。")
     except BaseException:
@@ -2097,6 +2158,7 @@ def clear_guard():
     if guard_unit.is_file() and guard_unit.read_text() == GUARD_INIT:
         forget("r4-guard")
         guard_unit.unlink()
+        system.reload()
     if "table inet r4_guard" in sub(["nft", "list", "tables"]):
         sub(["nft", "delete", "table", "inet", "r4_guard"])
     pending.unlink(missing_ok=True)
@@ -2111,45 +2173,68 @@ def protect():
         not jail.exists() and not (guard / "ban.json").exists(), "Fail2ban 已配置。"
     )
     ports = ssh_ports()
-    require(
-        shutil.which("sshd") and Path("/var/log/messages").exists(),
-        "请先确认 OpenSSH 和 syslog 正在向 /var/log/messages 记录日志。",
-    )
-    existing = Path("/etc/init.d/fail2ban").exists()
+    require(shutil.which("sshd"), "未发现 OpenSSH 服务端。")
+    if not system.systemd:
+        require(Path("/var/log/messages").exists(), "请先启用 syslog。")
+    existing = system.exists("fail2ban")
     state = {
-        "boot": os.path.lexists("/etc/runlevels/default/fail2ban"),
+        "boot": existing and system.enabled("fail2ban"),
         "running": existing and rc("fail2ban", "status", True) == 0,
         "installed": existing,
     }
-    sub(["apk", "add", "--no-cache", "fail2ban", "fail2ban-openrc", "nftables"])
-    section = "r4-sshd" if existing else "sshd"
+    if (
+        system.id in ("rocky", "almalinux", "centos")
+        and not existing
+        and sp.run(["rpm", "-q", "epel-release"], capture_output=True).returncode
+    ):
+        require(
+            ask("Fail2ban 需要 EPEL 软件源。安装 epel-release？[y/N]").lower() == "y",
+            "已取消。",
+        )
+        sub(["dnf", "install", "-y", "epel-release"])
+    system.install("ban")
+    system.reload()
+    section = "r4-sshd" if state["running"] else "sshd"
     state["section"] = section
+    backend = (
+        "backend = systemd"
+        if system.systemd
+        else "logpath = /var/log/messages\nbackend = polling"
+    )
     conf = f"""# R4 ssh protection
 [{section}]
 enabled = true
 filter = sshd
 port = {",".join(map(str, sorted(ports)))}
-logpath = /var/log/messages
-backend = polling
+{backend}
 banaction = nftables-multiport
 usedns = no
 findtime = 600
 maxretry = 6
 bantime = 3600
 """
-    if not existing:
+    if not state["running"] and not system.systemd:
         conf += "\n[sshd-ddos]\nenabled = false\n"
     text(guard / "ban.json", json.dumps(state))
     try:
         text(jail, conf)
         sub(["fail2ban-client", "-t"])
-        if state["running"]:
+        if rc("fail2ban", "status", True) == 0:
             sub(["fail2ban-client", "reload"])
         else:
             require(rc("fail2ban", "start") == 0, "Fail2ban 启动失败。")
+        for _ in range(20):
+            if (
+                sp.run(
+                    ["fail2ban-client", "status", section], capture_output=True
+                ).returncode
+                == 0
+            ):
+                break
+            time.sleep(0.4)
         sub(["fail2ban-client", "status", section])
         if not state["boot"]:
-            sub(["rc-update", "add", "fail2ban", "default"])
+            sub(system.boot("fail2ban", True))
     except BaseException:
         unprotect()
         raise
@@ -2167,8 +2252,8 @@ def unprotect():
             "发现手工改动，请检查 Fail2ban。",
         )
         jail.unlink()
-    if not state["boot"] and os.path.lexists("/etc/runlevels/default/fail2ban"):
-        sub(["rc-update", "del", "fail2ban", "default"])
+    if not state["boot"] and system.enabled("fail2ban"):
+        sub(system.boot("fail2ban", False))
     if rc("fail2ban", "status", True) == 0:
         if state["running"]:
             sub(["fail2ban-client", "reload"])
@@ -2241,6 +2326,12 @@ depend() {
 """
 
 
+if system.systemd:
+    RELAY_INIT = system.process(
+        "r4-relay", str(relay / "realm"), "-c /opt/r4-relay/realm.json", "r4relay"
+    )
+
+
 def relay_records():
     return (
         json.loads((relay / "routes.json").read_text())
@@ -2298,12 +2389,12 @@ def provision_relay():
         return
     arch = platform.machine()
     require(
-        arch in REALM_HASH and not os.path.lexists(relay_unit),
+        arch in REALM_HASH and not system.exists("r4-relay"),
         "架构不支持或已有同名服务。",
     )
     setupuser("r4relay")
-    if not shutil.which("setcap"):
-        sub(["apk", "add", "--no-cache", "libcap-setcap"])
+    if not system.systemd and not shutil.which("setcap"):
+        system.install("caps")
     if not relay.parent.exists():
         relay.parent.mkdir()
         relay.parent.chmod(0o755)
@@ -2321,28 +2412,21 @@ def provision_relay():
             with a.extractfile(member) as f, (d / "realm").open("xb") as out:
                 shutil.copyfileobj(f, out)
         (d / "realm").chmod(0o755)
-        sub(["setcap", "cap_net_bind_service=+ep", d / "realm"])
+        if not system.systemd:
+            sub(["setcap", "cap_net_bind_service=+ep", d / "realm"])
         sub([d / "realm", "-v"])
-        sub(["addgroup", "-S", "r4relay"])
+        sub(system.group("r4relay"))
         try:
-            sub(
-                [
-                    "adduser",
-                    "-S",
-                    "-D",
-                    "-H",
-                    "-s",
-                    "/sbin/nologin",
-                    "-G",
-                    "r4relay",
-                    "r4relay",
-                ]
-            )
+            sub(system.user("r4relay"))
             relay.mkdir()
             relay.chmod(0o755)
             (d / "realm").rename(relay / "realm")
-            text(relay_unit, RELAY_INIT, 0o755)
+            system.restore_labels(relay / "realm")
+            text(relay_unit, RELAY_INIT, 0o644 if system.systemd else 0o755)
+            system.reload()
         except BaseException:
+            if relay_unit.exists() and relay_unit.read_text() == RELAY_INIT:
+                relay_unit.unlink()
             if relay.is_dir():
                 shutil.rmtree(relay)
             remove_user("r4relay")
@@ -2362,7 +2446,11 @@ def relay_start(routes):
     require(rc("r4-relay", "start") == 0, "Realm 启动失败。")
     time.sleep(0.7)
     require(rc("r4-relay", "status", True) == 0, "Realm 未在运行。")
-    pid = int(Path("/run/r4-relay.pid").read_text())
+    pid = int(
+        sub(["systemctl", "show", "--property=MainPID", "--value", "r4-relay.service"])
+        if system.systemd
+        else Path("/run/r4-relay.pid").read_text()
+    )
     sockets = {
         os.readlink(p)
         for p in Path("/proc", str(pid), "fd").iterdir()
@@ -2384,7 +2472,7 @@ def relay_start(routes):
             all(not r[proto] or r["port"] in listening for r in routes),
             "Realm 未完整监听 " + proto.upper(),
         )
-    sub(["rc-update", "add", "r4-relay", "default"])
+    sub(system.boot("r4-relay", True))
     (relay / "active").touch(mode=0o600)
     sync_firewall()
 
@@ -2506,9 +2594,9 @@ def relay_menu():
 
 def remove_user(name):
     if any(u.pw_name == name for u in pwd.getpwall()):
-        sub(["deluser", name])
+        sub(system.remove(name))
     if any(g.gr_name == name for g in grp.getgrall()):
-        sub(["delgroup", name])
+        sub(system.remove(name, True))
 
 
 def uninstall():
@@ -2521,9 +2609,13 @@ def uninstall():
         require(
             not root.is_symlink()
             and all(
-                (Path("/etc/init.d") / u)
+                system.path(u)
                 .read_text()
-                .startswith('#!/sbin/openrc-run\ndescription="Reality443 ')
+                .startswith(
+                    "# Managed by Reality443\n"
+                    if system.systemd
+                    else '#!/sbin/openrc-run\ndescription="Reality443 '
+                )
                 for u in units
             ),
             "服务文件不属于 R4，未删除。",
@@ -2546,7 +2638,7 @@ def uninstall():
             forget("r443-cake")
             netunit.unlink()
         for u in units:
-            (Path("/etc/init.d") / u).unlink()
+            system.path(u).unlink()
             (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
             (Path("/run") / (u + ".pid")).unlink(missing_ok=True)
         shutil.rmtree(root)
@@ -2557,6 +2649,7 @@ def uninstall():
         shutil.rmtree(relay)
         Path("/run/r4-relay.pid").unlink(missing_ok=True)
         remove_user("r4relay")
+    system.reload()
     alias = Path("/usr/local/bin/r4")
     target = Path("/usr/local/bin/r443")
     if alias.is_symlink() and alias.resolve() == target.resolve():
@@ -2573,12 +2666,71 @@ def uninstall():
     if (
         boot.is_file()
         and not boot.is_symlink()
-        and boot.read_bytes().startswith(b"#!/bin/sh\n# Reality443 | Alpine Linux")
+        and boot.read_bytes().startswith(b"#!/bin/sh\n# Reality443 | ")
     ):
         boot.unlink()
     Path("/run/r443.lock").unlink(missing_ok=True)
     ok("已卸载 R4。")
     raise SystemExit(0)
+
+
+def site_info():
+    require(node_ready(), "本机没有节点网站，Realm 纯转发无需网站。")
+    banner("网站位置")
+    field("访问地址", "https://" + domain_of(root) + "/", "cyan")
+    field("网页目录", root / "www")
+    field("首页文件", root / "www/index.html")
+    field("Caddy 配置", root / "Caddyfile")
+    field("生效配置", root / "caddy.json")
+    if front_active() or (root / ".stopped").exists():
+        warn("当前节点网站已停用。")
+    if feed_dir(root) == root / "www":
+        warn("此目录可能含 sub-* 订阅文件，请仅替换首页。")
+    say("仅替换 index.html 或静态资源即可。文件应可读，目录应可进入，无需重启。")
+
+
+def site_menu():
+    site_info()
+    v = choose(
+        "网站管理",
+        {"1": "从本机 HTML 文件替换首页", "2": "恢复内置风景画廊", "0": "返回"},
+    )
+    if v == "0":
+        return
+    require(not (root / ".stopped").exists(), "请先启动节点网站。")
+    if v == "1":
+        src = Path(ask("服务器上的 HTML 文件绝对路径"))
+        require(
+            src.is_absolute()
+            and src.is_file()
+            and not src.is_symlink()
+            and src.suffix.lower() in (".html", ".htm"),
+            "需要可读的本地 HTML 文件。",
+        )
+        require(
+            0 < src.stat().st_size <= 32 * 1024 * 1024,
+            "首页应为非空文件且不超过 32 MiB。",
+        )
+        data = src.read_bytes()
+    else:
+        data = SITE.encode()
+    path = root / "www/index.html"
+    require(
+        path.is_file() and not path.is_symlink() and not path.parent.is_symlink(),
+        "首页路径异常。",
+    )
+    if ask("将公开此首页并覆盖当前内容，确认？[y/N]").lower() != "y":
+        return
+    before = path.read_bytes()
+    try:
+        atomic(path, data, 0o644)
+        page(domain_of(root), 443)
+        verify_feed(root)
+    except BaseException:
+        atomic(path, before, 0o644)
+        warn("校验失败，已恢复原首页。")
+        raise
+    ok("首页替换并校验成功。")
 
 
 def action(name):
@@ -2603,17 +2755,7 @@ def action(name):
         return wizard()
     require((root / "domain").is_file(), "请先完成安装。")
     if name == "site":
-        if ask("用内置风景画廊替换当前首页？[y/N]").lower() == "y":
-            path = root / "www/index.html"
-            before = path.read_bytes()
-            try:
-                atomic(path, SITE.encode(), 0o644)
-                page(domain_of(root), 443)
-            except BaseException:
-                atomic(path, before, 0o644)
-                raise
-            ok("首页已更新，节点链接保持不变。")
-        return
+        return site_menu()
     if name == "role":
         return switch()
     if name == "peers":
@@ -2678,7 +2820,7 @@ def menu():
                     "6": ("repair", "启动或继续签发证书"),
                     "7": ("network", "网络调优与撤销"),
                     "8": ("stop", "停止服务"),
-                    "W": ("site", "使用内置画廊首页"),
+                    "W": ("site", "查看网址、目录或替换首页"),
                 }
                 if feed(root):
                     entries["9"] = ("peers", "订阅与从节点管理")
@@ -2732,7 +2874,7 @@ def menu():
 
 def help_text():
     banner("使用帮助")
-    say("Alpine Linux · OpenRC · x86_64 / aarch64 · root")
+    say("Alpine / Debian / Ubuntu / Rocky Linux · x86_64 / aarch64 · root")
     say("独立域名和公网 IPv4 或 IPv6，放行 TCP 80、443，HY2 另需 UDP 443。")
     for key, desc in [
         ("r4", "彩色菜单"),
@@ -2746,6 +2888,9 @@ def help_text():
         ("r4 sub", "主节点订阅地址"),
         ("r4 peers", "从节点管理"),
         ("r4 protocol", "添加、切换或删除协议"),
+        ("r4 web", "查询网址、网页目录与首页文件"),
+        ("r4 webroot", "只打印目录路径"),
+        ("r4 site", "替换或恢复首页"),
         ("r4 status", "节点信息"),
         ("r4 check", "代理自检"),
         ("r4 diagnose", "诊断"),
@@ -2782,6 +2927,11 @@ def main(args):
             link_for(client(Path(args[1]).resolve() if len(args) == 2 else root))
         )
     require(len(args) <= 1, "请运行 r4 help 查看命令。")
+    if name == "web":
+        return site_info()
+    if name == "webroot":
+        require(node_ready(), "本机没有节点网站。")
+        return logline(str(root / "www"))
     if name == "menu":
         return menu()
     if name == "sub":

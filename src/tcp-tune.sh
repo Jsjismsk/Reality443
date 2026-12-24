@@ -1,23 +1,20 @@
 #!/bin/sh
-# Reality443 TCP · Alpine / OpenRC
+# Reality443 TCP · Linux / OpenRC / systemd
 set -eu
 umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 case "${1:-help}" in
   plan|apply|status|undo) ;;
-  *) echo '用法：sh tcp-tune-alpine.sh plan | apply | status | undo'
+  *) echo '用法：sh tcp-tune.sh plan | apply | status | undo'
      [ "${1:-help}" = help ] && exit 0
      exit 2 ;;
 esac
-[ "$#" = 1 ] && [ -f /etc/alpine-release ] && [ "$(id -u)" = 0 ] || {
-  echo '请在 Alpine Linux 上用 root 运行，且只传一个命令。' >&2
+[ "$#" = 1 ] && [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] || {
+  echo '请在 Linux 上用 root 运行，且只传一个命令。' >&2
   exit 1
 }
-if ! command -v python3 >/dev/null; then
-  if [ "$1" = apply ]; then apk add --no-cache python3
-  else echo '请先安装 Python 3：apk add --no-cache python3' >&2; exit 1; fi
-fi
+command -v python3 >/dev/null || { echo '需要 Python 3.9 或更高版本。' >&2; exit 1; }
 exec python3 -I - "$1" <<'PYTCP'
 import os, sys, tempfile, json, fcntl
 from pathlib import Path
@@ -25,7 +22,7 @@ from pathlib import Path
 PROC=Path('/proc/sys/net/ipv4')
 CONF=Path('/etc/sysctl.d/99-r443-tcp.conf')
 STATE=Path('/etc/r443-tcp-state.json')
-BOOT=Path('/etc/runlevels/boot/sysctl')
+BOOT=Path('/usr/lib/systemd/system/systemd-sysctl.service') if Path('/run/systemd/system').is_dir() else Path('/etc/runlevels/boot/sysctl')
 KEYS=('tcp_window_scaling','tcp_moderate_rcvbuf','tcp_mtu_probing','tcp_rmem','tcp_wmem')
 LIMIT=8*1024*1024
 def must(ok,message):
@@ -46,7 +43,7 @@ def targets(old):
         new[k]=f'{a} {b} {max(c,LIMIT)}'
     return new
 def config(before,after):
-    return '# Reality443 TCP · managed by tcp-tune-alpine.sh\n'+''.join(
+    return '# Reality443 TCP · managed by tcp-tune.sh\n'+''.join(
         f'net.ipv4.{k} = {after[k]}\n' for k in KEYS if before[k]!=after[k])
 def atomic(path,content):
     must(not path.is_symlink(),str(path)+' 是符号链接，拒绝写入')
@@ -88,14 +85,14 @@ def load():
         isinstance(x,str) and x==' '.join(x.split()) and all(q.isdecimal() for q in x.split()) for x in old.values()
     ) and snap['after']==targets(old),'回退记录无法校验')
     if os.path.lexists(CONF):
-        must(CONF.is_file() and not CONF.is_symlink() and CONF.read_text()==config(old,snap['after']),
+        must(CONF.is_file() and not CONF.is_symlink() and CONF.read_text().replace('tcp-tune-alpine.sh','tcp-tune.sh')==config(old,snap['after']),
              '发现手工修改的 TCP 文件，未覆盖：'+str(CONF))
     return snap
 def main(action):
     current=values()
     if action=='status':
         print('TCP 设置文件：'+('存在' if CONF.exists() else '未写入'))
-        print('开机 sysctl：'+('已配置' if BOOT.exists() else '请确认由 OpenRC 加载'))
+        print('开机 sysctl：'+('已配置' if BOOT.exists() else '请确认启动时会加载 sysctl'))
         for k in KEYS: print(k,current[k])
         return
     snap=load()
@@ -115,7 +112,7 @@ def main(action):
     must(action=='apply','未知操作')
     if not keys:
         print('系统已满足这些 TCP 参数，无需写入。');return
-    must(BOOT.exists(),'没有检测到 OpenRC 的 sysctl 开机服务，未改动。')
+    must(BOOT.exists(),'没有检测到 sysctl 开机服务，未改动。')
     if not CONF.parent.exists():CONF.parent.mkdir();CONF.parent.chmod(0o755)
     if not snap:
         atomic(STATE,json.dumps({'version':1,'before':before,'after':after},indent=2)+'\n')

@@ -28,14 +28,265 @@ import uuid
 import zipfile
 from pathlib import Path
 
-VERSION = "1.0.0"
+"""Distribution-dependent operations for the standalone R4 manager."""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+
+class Linux:
+    supported = (
+        "alpine",
+        "debian",
+        "ubuntu",
+        "rocky",
+        "almalinux",
+        "rhel",
+        "centos",
+        "fedora",
+    )
+
+    def __init__(self, distro):
+        self.id = distro
+        self.systemd = distro in self.supported and distro != "alpine"
+        self.deb = distro in ("debian", "ubuntu")
+        self.rpm = self.systemd and not self.deb
+
+    @classmethod
+    def detect(cls, path=Path("/etc/os-release")):
+        if path.is_file():
+            for line in path.read_text().splitlines():
+                if line.startswith("ID="):
+                    return cls(line[3:].strip().strip("'\"").lower())
+        return cls("unknown")
+
+    def validate(self):
+        if self.id not in self.supported:
+            raise RuntimeError("无法识别发行版，请检查 /etc/os-release。")
+        if self.systemd:
+            if not Path("/run/systemd/system").is_dir() or not shutil.which(
+                "systemctl"
+            ):
+                raise RuntimeError("系统需要正在运行的 systemd。")
+        elif not all(shutil.which(n) for n in ("rc-service", "rc-update")):
+            raise RuntimeError("Alpine 需要 OpenRC。")
+
+    def path(self, name):
+        return (
+            Path("/etc/systemd/system", name + ".service")
+            if self.systemd
+            else Path("/etc/init.d", name)
+        )
+
+    def service(self, name, action):
+        if not self.systemd:
+            return ["rc-service", name, action]
+        if action == "status":
+            return ["systemctl", "is-active", name + ".service"]
+        return ["systemctl", action, name + ".service"]
+
+    def boot(self, name, enabled):
+        if self.systemd:
+            return ["systemctl", "enable" if enabled else "disable", name + ".service"]
+        return ["rc-update", "add" if enabled else "del", name, "default"]
+
+    def enabled(self, name):
+        if not self.systemd:
+            return os.path.lexists("/etc/runlevels/default/" + name)
+        return (
+            subprocess.run(
+                ["systemctl", "is-enabled", "--quiet", name + ".service"],
+                capture_output=True,
+                timeout=20,
+            ).returncode
+            == 0
+        )
+
+    def exists(self, name):
+        if os.path.lexists(self.path(name)):
+            return True
+        return self.systemd and any(
+            os.path.lexists(Path(p, name + ".service"))
+            for p in (
+                "/lib/systemd/system",
+                "/usr/lib/systemd/system",
+                "/run/systemd/system",
+            )
+        )
+
+    def restore_labels(self, *files):
+        # A rename can preserve the original SELinux file label.
+        if self.rpm and Path("/sys/fs/selinux/enforce").exists():
+            if not shutil.which("restorecon"):
+                raise RuntimeError(
+                    "需要 policycoreutils 中的 restorecon 来恢复 SELinux 文件标签。"
+                )
+            if subprocess.run(["restorecon", *files], timeout=30).returncode:
+                raise RuntimeError("SELinux 文件标签恢复失败。")
+
+    def reload(self):
+        if self.systemd:
+            if subprocess.run(["systemctl", "daemon-reload"], timeout=45).returncode:
+                raise RuntimeError("systemd 重新加载失败。")
+
+    def group(self, name):
+        return (
+            ["groupadd", "--system", name] if self.systemd else ["addgroup", "-S", name]
+        )
+
+    def user(self, name):
+        if self.systemd:
+            return [
+                "useradd",
+                "--system",
+                "--no-create-home",
+                "--home-dir",
+                "/nonexistent",
+                "--gid",
+                name,
+                "--shell",
+                shutil.which("nologin") or "/sbin/nologin",
+                name,
+            ]
+        return ["adduser", "-S", "-D", "-H", "-s", "/sbin/nologin", "-G", name, name]
+
+    def remove(self, name, group=False):
+        return [
+            (
+                ("groupdel" if group else "userdel")
+                if self.systemd
+                else ("delgroup" if group else "deluser")
+            ),
+            name,
+        ]
+
+    def package_commands(self, feature):
+        if self.id == "alpine":
+            pkgs = {
+                "caps": ["libcap-setcap"],
+                "tc": ["iproute2-tc"],
+                "guard": ["nftables"],
+                "ban": ["fail2ban", "fail2ban-openrc", "nftables"],
+            }[feature]
+            return [["apk", "add", "--no-cache", *pkgs]]
+        if self.deb:
+            pkgs = {
+                "caps": ["libcap2-bin"],
+                "tc": ["iproute2"],
+                "guard": ["nftables"],
+                "ban": ["fail2ban", "python3-systemd", "nftables"],
+            }[feature]
+            return [
+                ["apt-get", "update"],
+                ["apt-get", "install", "-y", "--no-install-recommends", *pkgs],
+            ]
+        if self.rpm:
+            pkgs = {
+                "caps": ["libcap"],
+                "tc": ["iproute-tc"],
+                "guard": ["nftables"],
+                "ban": [
+                    "fail2ban-server",
+                    "fail2ban-systemd",
+                    "nftables",
+                    "python3-systemd",
+                ],
+            }[feature]
+            return [["dnf", "install", "-y", *pkgs]]
+        raise RuntimeError("未知软件包管理器。")
+
+    def install(self, feature):
+        env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+        for command in self.package_commands(feature):
+            code = subprocess.run(command, env=env, timeout=420).returncode
+            if code == -9:
+                raise RuntimeError(
+                    "软件包管理进程被系统终止，请检查可用内存及系统日志后重试。"
+                )
+            if code:
+                msg = "系统依赖安装失败，请检查软件源。"
+                if feature == "ban" and self.rpm:
+                    msg += "请检查 EPEL 软件源。"
+                raise RuntimeError(msg)
+
+    @staticmethod
+    def process(name, exe, args, user):
+        node = name != "r4-relay"
+        dependency = (
+            "Requires=r443-web.service\nAfter=r443-web.service\n"
+            if name == "r443-xray"
+            else ""
+        )
+        state = "/opt/reality443/state"
+        variables = (
+            f"Environment=HOME={state}\nEnvironment=XDG_CONFIG_HOME={state}/config\nEnvironment=XDG_DATA_HOME={state}/data\n"
+            if node
+            else ""
+        )
+        logs = (
+            f"StandardOutput=append:/var/log/{name}.log\nStandardError=inherit\n"
+            if node
+            else ""
+        )
+        return f"""# Managed by Reality443
+[Unit]
+Description=Reality443 {name}
+Wants=network-online.target
+After=network-online.target r4-guard.service
+{dependency}
+[Service]
+Type=simple
+User={user}
+Group={user}
+{variables}ExecStart={exe} {args}
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+Restart=on-failure
+RestartSec=4
+{logs}
+[Install]
+WantedBy=multi-user.target
+"""
+
+    @staticmethod
+    def oneshot(name):
+        if name == "r443-cake":
+            order = "After=network-online.target systemd-sysctl.service r443-web.service r443-xray.service\nRequires=r443-web.service r443-xray.service"
+            commands = "ExecStart=/usr/bin/python3 -I /opt/reality443/cake.py boot"
+        elif name == "r4-guard":
+            order = "After=nftables.service firewalld.service\nBefore=r443-web.service r443-xray.service r4-relay.service"
+            nft = shutil.which("nft") or "/usr/sbin/nft"
+            commands = f"ExecStart={nft} -f /etc/r4-security/input.nft\nExecStop=-{nft} delete table inet r4_guard"
+        else:
+            raise ValueError(name)
+        return f"""# Managed by Reality443
+[Unit]
+Description=Reality443 {name}
+{order}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+{commands}
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+system = Linux.detect()
+VERSION = "1.1.0"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = '<!doctype html>\n<html lang="en">\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="theme-color" content="#f5f3ec">\n<title>Fold Atlas — Landscape print studio</title>\n<style>\n*{box-sizing:border-box}body{margin:0;background:#f5f3ec;color:#1e3530;font:15px/1.5 system-ui,sans-serif}main,header,footer{max-width:1480px;margin:auto;padding:0 5vw}\nheader,nav,.row,footer{display:flex;justify-content:space-between;align-items:center;gap:1rem}\nheader{height:82px;border-bottom:1px solid #20322d33}strong{font:600 21px Georgia;letter-spacing:-.6px;display:flex;gap:12px;align-items:center}\na{color:inherit;text-decoration:none}a:hover{text-decoration:underline}nav{font-size:14px;gap:28px}\nsection{margin:40px 0 54px}.label,small{font:600 11px/1.4 ui-monospace,monospace;letter-spacing:.14em;text-transform:uppercase}\n.label{color:#886042}h1,h2,h3{font-family:Georgia,serif;font-weight:400;letter-spacing:-.04em;margin:0}h1{font-size:clamp(42px,5.3vw,82px);line-height:1.14;margin:12px 0 22px}h2{font-size:37px}p{line-height:1.75;color:#53625b}\ncanvas{display:block;width:100%;height:auto;border-radius:4px}figure{margin:0;position:relative}figcaption{position:absolute;left:20px;bottom:18px;color:white;text-shadow:0 1px 6px #000}\n#studio{display:grid;grid-template-columns:2fr 1fr;gap:4vw;align-items:center}\nbutton{cursor:pointer;border:1px solid #aab4aa;background:transparent;color:inherit;font:inherit;padding:12px 17px;border-radius:4px}button:hover{background:#e9e7de}button:focus-visible,a:focus-visible{outline:3px solid #c1753b;outline-offset:3px}\n#save{background:#183b33;color:white;flex:1}#save:hover{background:#2f554c}\ninput{width:100%;accent-color:#1c4a40;margin:12px 0 20px}hr{border:none;border-top:1px solid #20322d33;margin:24px 0}\n#grid{display:grid;grid-template-columns:repeat(3,1fr);gap:26px;margin-top:23px}\n.card{border:0;text-align:left;padding:0 0 10px}.card .row{margin:12px 2px 0}.card[aria-pressed=true] canvas{outline:2px solid #315e49;outline-offset:4px}\nh3{font-size:23px}#notes{display:grid;grid-template-columns:1fr 2fr;gap:2rem;border-top:1px solid #20322d33;padding-top:34px}#notes p{margin-top:0;max-width:660px}footer{padding-block:28px;border-top:1px solid #20322d33}\n@media(max-width:850px){#studio,#notes{display:block}article{padding-top:24px}#grid{grid-template-columns:repeat(2,1fr);gap:16px}section{margin-top:25px}h3{font-size:19px}nav{gap:12px}header{height:68px}#notes h2{margin-bottom:12px}.card small{display:none}figcaption{bottom:8px;left:10px}#studio p{margin:10px 0}h1{margin:6px 0}footer small{font-size:9px}}\n</style>\n<header><strong><svg width="36" height="30" viewBox="0 0 36 30" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 25 14 4 28 25H1ZM10 25 23 6 35 25H10ZM6 25 18 8"/></svg>Fold Atlas</strong><nav><a href="#prints">Prints</a><a href="#notes">Process</a></nav></header>\n<main>\n<section id="studio">\n<figure><canvas id="art" width="1600" height="1120" aria-label="A layered mountain landscape"></canvas><figcaption><small id="caption"></small></figcaption></figure>\n<article>\n<div class="label">Landscape print studio</div>\n<h1 id="title">Copper Pass</h1>\n<p id="description"></p>\n<hr>\n<label class="row" for="sun">Sun height <output id="height"></output></label>\n<input type="range" id="sun" min="4" max="82" value="25">\n<label class="row" for="layers">Ridges <output id="count"></output></label>\n<input type="range" id="layers" min="4" max="12" value="8">\n<div class="row"><button id="save">Download PNG ↓</button><button id="reset">Reset</button></div>\n<p><small>3200 × 2240 px · Free export</small></p>\n</article>\n</section>\n<section id="prints"><div class="row"><h2>Print collection</h2><small>01 — 06</small></div><div id="grid"></div></section>\n<section id="notes"><h2>Inside the studio</h2><div><p>Each landscape starts with a low, rolling curve. Smaller waves break up its silhouette. Overlapping layers turn that single line into a valley, with the lightest ink reserved for the most distant peaks.</p><p>Choose a print, move the sun and change the number of ridges. The studio draws each edition on your device, including the fine grain in the full-size PNG. These places are imaginary.</p></div></section>\n<noscript>This print studio needs JavaScript to draw its landscapes.</noscript>\n</main>\n<footer><strong>Fold Atlas</strong><small>Digital editions · Series 01</small><a href="#studio">Back to top ↑</a></footer>\n<script>\nconst get=id=>document.getElementById(id);\nconst plates=[\n [\'Copper Pass\',\'A sunlit saddle in the high desert. Warm bands of clay and rust settle into a deep indigo valley.\',\'#7f9c99\',\'#ffe0ae\',\'#fff3cc\',\'#da8554\',\'#232739\',25,8],\n [\'Stillwater\',\'A cool wash of morning mist softens the boundary between spruce forests and the sky.\',\'#72989c\',\'#d4e6d7\',\'#fffadf\',\'#7ca59b\',\'#0e3239\',36,9],\n [\'Night Bloom\',\'A pale moon hangs over a range of violet peaks. The last strip of daylight is almost gone.\',\'#162749\',\'#d5949f\',\'#ffedcf\',\'#865b89\',\'#101b36\',50,7],\n [\'Dry Season\',\'Sandstone catches the last light of the day, tracing the edges of a dry canyon.\',\'#d88456\',\'#fce1a1\',\'#fff5dd\',\'#dc8550\',\'#582d32\',13,6],\n [\'North Wind\',\'Long winter shadows sweep over the northern foothills beneath a low silver sun.\',\'#465779\',\'#e8e6dd\',\'#fffcea\',\'#8293b1\',\'#20354a\',21,11],\n [\'Tea Hills\',\'Soft afternoon light rolls across green terraces and disappears into the forest below.\',\'#98aa97\',\'#ffedbc\',\'#f8be65\',\'#94aa69\',\'#193d35\',46,9]\n];\nlet active=0;\nconst num=i=>String(i+1).padStart(2,\'0\');\nfunction mix(a,b,k){const rgb=x=>[1,3,5].map(i=>parseInt(x.slice(i,i+2),16));const c=rgb(b);return \'rgb(\'+rgb(a).map((v,i)=>Math.round(v*(1-k)+c[i]*k)).join(\',\')+\')\'}\nfunction paint(canvas,i,h,n){\n const ctx=canvas.getContext(\'2d\'),w=canvas.width,b=canvas.height,p=plates[i];\n let seed=1825+397*i;\n function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}\n const grad=ctx.createLinearGradient(0,0,0,b*.6);grad.addColorStop(0,p[2]);grad.addColorStop(1,p[3]);ctx.fillStyle=grad;ctx.fillRect(0,0,w,b);\n const cx=w*(.29+.105*(i%5)),cy=b*(.46-h*.0042);\n ctx.beginPath();ctx.arc(cx,cy,b*.089,0,Math.PI*2);ctx.fillStyle=p[4];ctx.fill();\n ctx.fillStyle=\'#fff4\';for(let k=0;k<70;k++){ctx.beginPath();ctx.ellipse(rand()*w,rand()*b*.52,w*rand()*.14,rand()*b*.0018,0,0,Math.PI*2);ctx.fill()}\n for(let j=0;j<n;j++){\n  const t=j/(n-1), phase=rand()*8, tilt=(j%2?1:-1)*(.15+rand()*.2);\n  const waves=Array.from({length:10},(_,k)=>[Math.pow(1.92,k)*(4+rand()*4),rand()*7,.076*Math.pow(.57,k)]);\n  var y=x=>.38+.57*t+tilt*(x-.5)+.05*Math.sin(x*4+phase)+waves.reduce((a,[f,l,r])=>a+Math.sin(f*x+l)*r,0);\n  ctx.beginPath();ctx.moveTo(0,b);\n  for(let x=0;x<=w;x++)ctx.lineTo(x,b*y(x/w));\n  ctx.lineTo(w,b);ctx.closePath();\n  const wash=ctx.createLinearGradient(0,b*(.3+.54*t),0,b*(.6+.54*t));\n  wash.addColorStop(0,mix(p[5],p[6],t));wash.addColorStop(1,mix(p[5],p[3],.58));\n  ctx.fillStyle=j===n-1?p[6]:wash;ctx.fill();\n  if(j>=n-3){\n   ctx.fillStyle=mix(p[5],p[6],t);\n   for(let k=0;k<1250;k++){const x=rand(),base=b*y(x),size=b*(.001+Math.pow(rand(),3)*.024)*t;\n    ctx.beginPath();ctx.moveTo(x*w-size*.23,base+size*.15);ctx.lineTo(x*w,base-size);ctx.lineTo(x*w+size*.23,base+size*.15);ctx.fill()}\n  }\n }\n const frame=ctx.getImageData(0,0,w,b),data=frame.data;\n for(let k=0;k<data.length;k+=4){let noise=14*(rand()-.5);for(let c=0;c<3;c++)data[k+c]+=noise}\n ctx.putImageData(frame,0,0)\n}\nfunction refresh(){\n const h=+get(\'sun\').value,n=+get(\'layers\').value;\n get(\'height\').value=h+\'°\';get(\'count\').value=n;\n paint(get(\'art\'),active,h,n)\n}\nfunction select(i){\n active=i;const p=plates[i];\n get(\'title\').textContent=p[0];get(\'description\').textContent=p[1];get(\'caption\').textContent=\'FA — \'+num(i)+\'  /  \'+p[0];\n get(\'sun\').value=p[7];get(\'layers\').value=p[8];\n Array.from(get(\'grid\').children).forEach((b,k)=>b.setAttribute(\'aria-pressed\',i===k));\n refresh()\n}\nplates.forEach((p,i)=>{\n const button=document.createElement(\'button\');button.className=\'card\';\n button.innerHTML=\'<canvas width="520" height="364"></canvas><span class="row"><h3>\'+p[0]+\'</h3><small>FA / \'+num(i)+\'</small></span>\';\n paint(button.firstChild,i,p[7],p[8]);button.onclick=()=>{select(i);get(\'studio\').scrollIntoView()};get(\'grid\').append(button)\n});\nlet timer;get(\'sun\').oninput=get(\'layers\').oninput=()=>{clearTimeout(timer);timer=setTimeout(refresh,65)};\nget(\'reset\').onclick=()=>select(active);\nget(\'save\').onclick=()=>{\n const c=document.createElement(\'canvas\');c.width=3200;c.height=2240;\n paint(c,active,+get(\'sun\').value,+get(\'layers\').value);\n c.toBlob(blob=>{if(!blob)return;const a=document.createElement(\'a\');a.href=URL.createObjectURL(blob);a.download=\'fold-atlas-\'+num(active)+\'.png\';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)})\n};\nselect(0);\n</script>\n</html>\n'
 cmd = "menu"
 root = Path("/opt/reality443")
 units = ["r443-web", "r443-xray"]
-XRAY_UNIT = Path("/etc/init.d/r443-xray")
+XRAY_UNIT = system.path("r443-xray")
 XRAY_LOG = Path("/var/log/r443-xray.log")
 
 
@@ -524,7 +775,10 @@ def generate(d, domain, xray, mode="x25519", port=None, source=""):
     render(d, domain, xray, [make_pair(domain, xray, mode, port, source)])
 
 
-def render(d, domain, xray, items):
+def render(d, domain, xray, items, isolated=True):
+    if isolated:
+        (d / "subscriptions").mkdir(mode=0o750)
+        (d / "subscriptions").chmod(0o750)
     www = d / "www"
     www.mkdir(mode=0o755)
     www.chmod(0o751)
@@ -600,6 +854,7 @@ SITEBLOCK
         }
     }
     PROXYBLOCK
+    SUBROOT
     header /sub-* Cache-Control "private, no-store"
     header /sub-* Content-Type "text/plain; charset=utf-8"
     root * /opt/reality443/www
@@ -607,6 +862,9 @@ SITEBLOCK
 }
 """.replace("SITEBLOCK", site)
         .replace("PROXYBLOCK", proxy)
+        .replace(
+            "SUBROOT", "root /sub-* /opt/reality443/subscriptions" if isolated else ""
+        )
         .replace("DOMAIN", domain),
         0o644,
     )
@@ -701,17 +959,33 @@ def prepare_caddy(d, bin):
     require(r.returncode == 0, "Caddy JSON 校验失败")
 
 
-def available(mode):
+def check_port(ip, port, kind=socket.SOCK_STREAM):
+    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    try:
+        with socket.socket(family, kind) as probe:
+            if kind == socket.SOCK_STREAM:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((ip, port))
+            if kind == socket.SOCK_STREAM:
+                probe.listen(1)
+    except OSError as exc:
+        raise RuntimeError(f"端口 {port} 不可用。未停止占用端口的程序。") from exc
+
+
+def available(mode, port=None):
+    address = bind_address()
+    check_port(address, 80)
+    check_port(address, 443)
     if mode == "hy2":
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.bind(("0.0.0.0", 443))
-    local = 18443 if mode == "xhttp" else 8443
-    for ip, port in [("0.0.0.0", 80), ("0.0.0.0", 443), ("127.0.0.1", local)]:
-        try:
-            with socket.socket() as s:
-                s.bind((ip, port))
-        except OSError:
-            raise RuntimeError("端口 " + str(port) + " 不可用。未停止占用端口的程序。")
+        check_port(address, 443, socket.SOCK_DGRAM)
+    if mode == "xhttp":
+        check_port("127.0.0.1", 18443)
+    if mode in ("mlkem", "x25519"):
+        check_port("127.0.0.1", 8443)
+    if mode in DEFAULT:
+        check_port(address, port or DEFAULT[mode])
+        if mode == "ss2022":
+            check_port(address, port or DEFAULT[mode], socket.SOCK_DGRAM)
 
 
 def setupuser(name):
@@ -723,6 +997,8 @@ def setupuser(name):
 
 
 def unit(name, program, args, user):
+    if system.systemd:
+        return system.process(name, str(root / program), args, user)
     return f'''#!/sbin/openrc-run
 description="Reality443 {program}"
 command="/opt/reality443/{program}"
@@ -744,7 +1020,7 @@ depend() {{
 
 def rc(name, action, quiet=False):
     return sp.run(
-        ["rc-service", name, action],
+        system.service(name, action),
         timeout=45,
         stdout=sp.DEVNULL if quiet else None,
         stderr=sp.DEVNULL if quiet else None,
@@ -779,14 +1055,21 @@ def page(domain, port, ctx=None):
             )
             res = http.client.HTTPResponse(sock)
             res.begin()
-            body = res.read(1048577)
             require(
                 res.status == 200, "TLS 证书已通过，但首页返回 HTTP " + str(res.status)
             )
-            require(
-                body and body == (root / "www/index.html").read_bytes(),
-                "TLS 证书已通过，但首页内容不匹配。",
-            )
+            with (root / "www/index.html").open("rb") as index:
+                size = 0
+                while True:
+                    block = index.read(65536)
+                    require(
+                        res.read(len(block) or 1) == block,
+                        "HTTPS 首页与本机 index.html 不匹配。",
+                    )
+                    if not block:
+                        break
+                    size += len(block)
+                require(size > 0, "首页为空。")
             return end
 
 
@@ -1018,11 +1301,11 @@ def verify_proxy(cfg):
             proc.wait()
 
 
-tcp_script = '#!/bin/sh\n# Reality443 TCP · Alpine / OpenRC\nset -eu\numask 077\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\ncase "${1:-help}" in\n  plan|apply|status|undo) ;;\n  *) echo \'用法：sh tcp-tune-alpine.sh plan | apply | status | undo\'\n     [ "${1:-help}" = help ] && exit 0\n     exit 2 ;;\nesac\n[ "$#" = 1 ] && [ -f /etc/alpine-release ] && [ "$(id -u)" = 0 ] || {\n  echo \'请在 Alpine Linux 上用 root 运行，且只传一个命令。\' >&2\n  exit 1\n}\nif ! command -v python3 >/dev/null; then\n  if [ "$1" = apply ]; then apk add --no-cache python3\n  else echo \'请先安装 Python 3：apk add --no-cache python3\' >&2; exit 1; fi\nfi\nexec python3 -I - "$1" <<\'PYTCP\'\nimport os, sys, tempfile, json, fcntl\nfrom pathlib import Path\n\nPROC=Path(\'/proc/sys/net/ipv4\')\nCONF=Path(\'/etc/sysctl.d/99-r443-tcp.conf\')\nSTATE=Path(\'/etc/r443-tcp-state.json\')\nBOOT=Path(\'/etc/runlevels/boot/sysctl\')\nKEYS=(\'tcp_window_scaling\',\'tcp_moderate_rcvbuf\',\'tcp_mtu_probing\',\'tcp_rmem\',\'tcp_wmem\')\nLIMIT=8*1024*1024\ndef must(ok,message):\n    if not ok: raise RuntimeError(message)\ndef read(key):\n    must(key in KEYS,\'未知 TCP 参数\')\n    return \' \'.join((PROC/key).read_text().split())\ndef values():\n    return {k:read(k) for k in KEYS}\ndef targets(old):\n    new=old.copy()\n    for k in KEYS[:3]:\n        must(old[k] in ((\'0\',\'1\',\'2\') if k==\'tcp_mtu_probing\' else (\'0\',\'1\')),k+\' 的值异常\')\n        if old[k]==\'0\':new[k]=\'1\'\n    for k in KEYS[3:]:\n        a,b,c=map(int,old[k].split())\n        must(0<a<=b<=c,\'请先检查 \'+k+\' 的三个数值\')\n        new[k]=f\'{a} {b} {max(c,LIMIT)}\'\n    return new\ndef config(before,after):\n    return \'# Reality443 TCP · managed by tcp-tune-alpine.sh\\n\'+\'\'.join(\n        f\'net.ipv4.{k} = {after[k]}\\n\' for k in KEYS if before[k]!=after[k])\ndef atomic(path,content):\n    must(not path.is_symlink(),str(path)+\' 是符号链接，拒绝写入\')\n    with tempfile.NamedTemporaryFile(mode=\'w\',dir=path.parent,delete=False) as f:\n        temp=Path(f.name)\n        f.write(content);f.flush();os.fsync(f.fileno());os.fchmod(f.fileno(),0o600)\n    try:\n        # Hard link creation is atomic and never replaces another file.\n        os.link(temp,path)\n    finally: temp.unlink(missing_ok=True)\ndef put(k,val):\n    if read(k)!=val:\n        (PROC/k).write_text(val+\'\\n\')\n        must(read(k)==val,\'内核未接受 \'+k)\ndef change(old,new,keys):\n    touched=[]\n    try:\n        for k in keys:\n            must(read(k)==old[k],k+\' 被其他程序修改，已停止\')\n            if old[k]!=new[k]:\n                touched.append(k);put(k,new[k])\n    except BaseException as e:\n        errors=[]\n        for k in reversed(touched):\n            try:\n                if read(k)==new[k]:put(k,old[k])\n                elif read(k)!=old[k]:errors.append(k)\n            except Exception:errors.append(k)\n        if errors: raise RuntimeError(\'请核查回退记录，无法自动恢复：\'+\',\'.join(errors)) from e\n        raise\ndef load():\n    if not os.path.lexists(STATE):\n        must(not os.path.lexists(CONF),\'发现同名 sysctl 文件，没有本工具的回退记录，保留原文件。\')\n        return None\n    must(STATE.is_file() and not STATE.is_symlink() and STATE.stat().st_uid==os.geteuid(),\'回退记录不安全\')\n    snap=json.loads(STATE.read_text())\n    old=snap[\'before\']\n    must(snap.get(\'version\')==1 and set(old)==set(KEYS) and all(\n        isinstance(x,str) and x==\' \'.join(x.split()) and all(q.isdecimal() for q in x.split()) for x in old.values()\n    ) and snap[\'after\']==targets(old),\'回退记录无法校验\')\n    if os.path.lexists(CONF):\n        must(CONF.is_file() and not CONF.is_symlink() and CONF.read_text()==config(old,snap[\'after\']),\n             \'发现手工修改的 TCP 文件，未覆盖：\'+str(CONF))\n    return snap\ndef main(action):\n    current=values()\n    if action==\'status\':\n        print(\'TCP 设置文件：\'+(\'存在\' if CONF.exists() else \'未写入\'))\n        print(\'开机 sysctl：\'+(\'已配置\' if BOOT.exists() else \'请确认由 OpenRC 加载\'))\n        for k in KEYS: print(k,current[k])\n        return\n    snap=load()\n    if action==\'undo\' and not snap:\n        print(\'没有本工具的 TCP 调优记录。\');return\n    before=snap[\'before\'] if snap else current\n    after=targets(before)\n    keys=[k for k in KEYS if before[k]!=after[k]]\n    for k in keys:\n        must(current[k] in (before[k],after[k]),k+\' 已被其他程序修改，拒绝覆盖\')\n    if action==\'undo\':\n        change(current,before,list(reversed(keys)))\n        CONF.unlink(missing_ok=True);STATE.unlink()\n        print(\'已还原 TCP 调优项并移除独立持久化文件。\');return\n    for k in KEYS:print(k,current[k],(\'→ \'+after[k]) if k in keys and current[k]!=after[k] else \'保持\')\n    if action==\'plan\':return\n    must(action==\'apply\',\'未知操作\')\n    if not keys:\n        print(\'系统已满足这些 TCP 参数，无需写入。\');return\n    must(BOOT.exists(),\'没有检测到 OpenRC 的 sysctl 开机服务，未改动。\')\n    if not CONF.parent.exists():CONF.parent.mkdir();CONF.parent.chmod(0o755)\n    if not snap:\n        atomic(STATE,json.dumps({\'version\':1,\'before\':before,\'after\':after},indent=2)+\'\\n\')\n    installed=False\n    try:\n        if not CONF.exists():\n            atomic(CONF,config(before,after));installed=True\n        change(current,after,keys)\n    except BaseException:\n        if installed:CONF.unlink(missing_ok=True)\n        if not snap and all(read(k)==current[k] for k in keys):STATE.unlink(missing_ok=True)\n        raise\n    print(\'已逐项核对内核运行值。TCP 持久化文件 \'+str(CONF))\nif __name__==\'__main__\':\n    try:\n        # A directory lock serializes plan/apply/undo without creating a lock file.\n        lock=os.open(str(STATE.parent),os.O_RDONLY|os.O_DIRECTORY)\n        try:\n            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            main(sys.argv[1])\n        finally:os.close(lock)\n    except Exception as e:\n        print(\'TCP 操作未完成。\'+str(e),file=sys.stderr);sys.exit(1)\nPYTCP\n'
+tcp_script = '#!/bin/sh\n# Reality443 TCP · Linux / OpenRC / systemd\nset -eu\numask 077\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\ncase "${1:-help}" in\n  plan|apply|status|undo) ;;\n  *) echo \'用法：sh tcp-tune.sh plan | apply | status | undo\'\n     [ "${1:-help}" = help ] && exit 0\n     exit 2 ;;\nesac\n[ "$#" = 1 ] && [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] || {\n  echo \'请在 Linux 上用 root 运行，且只传一个命令。\' >&2\n  exit 1\n}\ncommand -v python3 >/dev/null || { echo \'需要 Python 3.9 或更高版本。\' >&2; exit 1; }\nexec python3 -I - "$1" <<\'PYTCP\'\nimport os, sys, tempfile, json, fcntl\nfrom pathlib import Path\n\nPROC=Path(\'/proc/sys/net/ipv4\')\nCONF=Path(\'/etc/sysctl.d/99-r443-tcp.conf\')\nSTATE=Path(\'/etc/r443-tcp-state.json\')\nBOOT=Path(\'/usr/lib/systemd/system/systemd-sysctl.service\') if Path(\'/run/systemd/system\').is_dir() else Path(\'/etc/runlevels/boot/sysctl\')\nKEYS=(\'tcp_window_scaling\',\'tcp_moderate_rcvbuf\',\'tcp_mtu_probing\',\'tcp_rmem\',\'tcp_wmem\')\nLIMIT=8*1024*1024\ndef must(ok,message):\n    if not ok: raise RuntimeError(message)\ndef read(key):\n    must(key in KEYS,\'未知 TCP 参数\')\n    return \' \'.join((PROC/key).read_text().split())\ndef values():\n    return {k:read(k) for k in KEYS}\ndef targets(old):\n    new=old.copy()\n    for k in KEYS[:3]:\n        must(old[k] in ((\'0\',\'1\',\'2\') if k==\'tcp_mtu_probing\' else (\'0\',\'1\')),k+\' 的值异常\')\n        if old[k]==\'0\':new[k]=\'1\'\n    for k in KEYS[3:]:\n        a,b,c=map(int,old[k].split())\n        must(0<a<=b<=c,\'请先检查 \'+k+\' 的三个数值\')\n        new[k]=f\'{a} {b} {max(c,LIMIT)}\'\n    return new\ndef config(before,after):\n    return \'# Reality443 TCP · managed by tcp-tune.sh\\n\'+\'\'.join(\n        f\'net.ipv4.{k} = {after[k]}\\n\' for k in KEYS if before[k]!=after[k])\ndef atomic(path,content):\n    must(not path.is_symlink(),str(path)+\' 是符号链接，拒绝写入\')\n    with tempfile.NamedTemporaryFile(mode=\'w\',dir=path.parent,delete=False) as f:\n        temp=Path(f.name)\n        f.write(content);f.flush();os.fsync(f.fileno());os.fchmod(f.fileno(),0o600)\n    try:\n        # Hard link creation is atomic and never replaces another file.\n        os.link(temp,path)\n    finally: temp.unlink(missing_ok=True)\ndef put(k,val):\n    if read(k)!=val:\n        (PROC/k).write_text(val+\'\\n\')\n        must(read(k)==val,\'内核未接受 \'+k)\ndef change(old,new,keys):\n    touched=[]\n    try:\n        for k in keys:\n            must(read(k)==old[k],k+\' 被其他程序修改，已停止\')\n            if old[k]!=new[k]:\n                touched.append(k);put(k,new[k])\n    except BaseException as e:\n        errors=[]\n        for k in reversed(touched):\n            try:\n                if read(k)==new[k]:put(k,old[k])\n                elif read(k)!=old[k]:errors.append(k)\n            except Exception:errors.append(k)\n        if errors: raise RuntimeError(\'请核查回退记录，无法自动恢复：\'+\',\'.join(errors)) from e\n        raise\ndef load():\n    if not os.path.lexists(STATE):\n        must(not os.path.lexists(CONF),\'发现同名 sysctl 文件，没有本工具的回退记录，保留原文件。\')\n        return None\n    must(STATE.is_file() and not STATE.is_symlink() and STATE.stat().st_uid==os.geteuid(),\'回退记录不安全\')\n    snap=json.loads(STATE.read_text())\n    old=snap[\'before\']\n    must(snap.get(\'version\')==1 and set(old)==set(KEYS) and all(\n        isinstance(x,str) and x==\' \'.join(x.split()) and all(q.isdecimal() for q in x.split()) for x in old.values()\n    ) and snap[\'after\']==targets(old),\'回退记录无法校验\')\n    if os.path.lexists(CONF):\n        must(CONF.is_file() and not CONF.is_symlink() and CONF.read_text().replace(\'tcp-tune-alpine.sh\',\'tcp-tune.sh\')==config(old,snap[\'after\']),\n             \'发现手工修改的 TCP 文件，未覆盖：\'+str(CONF))\n    return snap\ndef main(action):\n    current=values()\n    if action==\'status\':\n        print(\'TCP 设置文件：\'+(\'存在\' if CONF.exists() else \'未写入\'))\n        print(\'开机 sysctl：\'+(\'已配置\' if BOOT.exists() else \'请确认启动时会加载 sysctl\'))\n        for k in KEYS: print(k,current[k])\n        return\n    snap=load()\n    if action==\'undo\' and not snap:\n        print(\'没有本工具的 TCP 调优记录。\');return\n    before=snap[\'before\'] if snap else current\n    after=targets(before)\n    keys=[k for k in KEYS if before[k]!=after[k]]\n    for k in keys:\n        must(current[k] in (before[k],after[k]),k+\' 已被其他程序修改，拒绝覆盖\')\n    if action==\'undo\':\n        change(current,before,list(reversed(keys)))\n        CONF.unlink(missing_ok=True);STATE.unlink()\n        print(\'已还原 TCP 调优项并移除独立持久化文件。\');return\n    for k in KEYS:print(k,current[k],(\'→ \'+after[k]) if k in keys and current[k]!=after[k] else \'保持\')\n    if action==\'plan\':return\n    must(action==\'apply\',\'未知操作\')\n    if not keys:\n        print(\'系统已满足这些 TCP 参数，无需写入。\');return\n    must(BOOT.exists(),\'没有检测到 sysctl 开机服务，未改动。\')\n    if not CONF.parent.exists():CONF.parent.mkdir();CONF.parent.chmod(0o755)\n    if not snap:\n        atomic(STATE,json.dumps({\'version\':1,\'before\':before,\'after\':after},indent=2)+\'\\n\')\n    installed=False\n    try:\n        if not CONF.exists():\n            atomic(CONF,config(before,after));installed=True\n        change(current,after,keys)\n    except BaseException:\n        if installed:CONF.unlink(missing_ok=True)\n        if not snap and all(read(k)==current[k] for k in keys):STATE.unlink(missing_ok=True)\n        raise\n    print(\'已逐项核对内核运行值。TCP 持久化文件 \'+str(CONF))\nif __name__==\'__main__\':\n    try:\n        # A directory lock serializes plan/apply/undo without creating a lock file.\n        lock=os.open(str(STATE.parent),os.O_RDONLY|os.O_DIRECTORY)\n        try:\n            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            main(sys.argv[1])\n        finally:os.close(lock)\n    except Exception as e:\n        print(\'TCP 操作未完成。\'+str(e),file=sys.stderr);sys.exit(1)\nPYTCP\n'
 
 
 def tcp(action):
-    result = sp.run(["/bin/sh", "-c", tcp_script, "tcp-tune-alpine.sh", action])
+    result = sp.run(["/bin/sh", "-c", tcp_script, "tcp-tune.sh", action])
     require(result.returncode == 0, "TCP 调优未完成，请检查上方提示。")
 
 
@@ -1039,9 +1322,9 @@ def disable_net():
         )
 
 
-netunit = Path("/etc/init.d/r443-cake")
+netunit = system.path("r443-cake")
 netprogram = root / "cake.py"
-netcode = '# Managed by Reality443 Alpine v3\nimport json\nimport os\nimport re\nimport shutil\nimport subprocess as sp\nimport sys\nfrom pathlib import Path\n\n\ndef say(s):\n    print(s, flush=True)\n\n\ndef run(*args):\n    return sp.run(list(args), text=True, capture_output=True, timeout=25)\n\n\ndef read(p):\n    try:\n        return Path(p).read_text().strip()\n    except OSError:\n        return ""\n\n\ndef write_sys(k, v):\n    if read(k) != v:\n        Path(k).write_text(v + "\\n")\n        if read(k) != v:\n            raise RuntimeError("写入内核参数失败 " + k)\n\n\ndef probe_bbr():\n    algs = read("/proc/sys/net/ipv4/tcp_available_congestion_control").split()\n    modver = read("/sys/module/tcp_bbr/version")\n    return "bbr" in algs, modver, algs\n\n\ndef devname():\n    names = {\n        l.split()[0]\n        for l in read("/proc/net/route").splitlines()[1:]\n        if len(l.split()) > 3\n        and l.split()[1] == "00000000"\n        and int(l.split()[3], 16) & 1\n    }\n    if len(names) != 1 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", next(iter(names))):\n        raise RuntimeError("无法确定唯一的默认 IPv4 网卡")\n    return next(iter(names))\n\n\ndef disc(dev):\n    r = run("tc", "-j", "qdisc", "show", "dev", dev)\n    if r.returncode:\n        raise RuntimeError("无法读取当前网卡队列")\n    q = json.loads(r.stdout)\n    roots = [v["kind"] for v in q if v.get("root") is True]\n    if (\n        len(roots) != 1\n        or len([i for i in q if i.get("kind") not in ["ingress", "clsact"]]) != 1\n    ):\n        raise RuntimeError("存在多队列或自定义整形，保留原设置")\n    return roots[0]\n\n\nCC = "/proc/sys/net/ipv4/tcp_congestion_control"\nQD = "/proc/sys/net/core/default_qdisc"\nstate = Path("/opt/reality443/cake-before.json")\nservice = Path("/etc/init.d/r443-cake")\n\n\ndef restore(snapshot):\n    dev = snapshot["dev"]\n    if read(CC) == "bbr":\n        write_sys(CC, snapshot["cc"])\n    if read(QD) == "cake":\n        write_sys(QD, snapshot["default"])\n    if snapshot["q"] != "cake" and disc(dev) == "cake":\n        v = run("tc", "qdisc", "replace", "dev", dev, "root", snapshot["q"])\n        if v.returncode or disc(dev) != snapshot["q"]:\n            raise RuntimeError("还原队列失败，请检查 " + str(state))\n\n\ndef tune():\n    if shutil.which("modprobe"):\n        run("modprobe", "tcp_bbr")\n    ok, v, algs = probe_bbr()\n    if not ok:\n        say(\n            "跳过 内核自带 BBR + CAKE：内核 "\n            + os.uname().release\n            + "，tcp_bbr 版本 "\n            + (v or "无法确认")\n            + "，可用算法 "\n            + ", ".join(algs)\n            + "。当前内核无法启用 BBR，未更换内核。"\n        )\n        return False\n    if not shutil.which("tc") and sys.argv[1] != "boot":\n        r = sp.run(["apk", "add", "--no-cache", "iproute2-tc"], timeout=90)\n        if r.returncode:\n            raise RuntimeError("缺少 iproute2-tc")\n    if not shutil.which("tc"):\n        raise RuntimeError("缺少 tc")\n    if shutil.which("modprobe"):\n        run("modprobe", "sch_cake")\n    dev = devname()\n    old = {"dev": dev, "q": disc(dev), "cc": read(CC), "default": read(QD)}\n    if old["q"] not in ["cake", "fq", "fq_codel", "pfifo_fast"] or old["q"] not in [\n        "cake",\n        old["default"],\n    ]:\n        raise RuntimeError("当前队列不适合直接替换，保留 " + old["q"])\n    if not old["cc"] or not old["default"]:\n        raise RuntimeError("缺少内核 sysctl 支持")\n    if state.exists():\n        saved = json.loads(state.read_text())\n        if (\n            saved.get("kernel") != os.uname().release\n            and sys.argv[1] == "boot"\n            and old["dev"] != saved["dev"]\n        ):\n            raise RuntimeError("内核和出口网卡已变化，请重新核对网络设置。")\n        if saved["dev"] != dev:\n            raise RuntimeError("默认出口已变化，未修改网卡")\n        if any(\n            old[k] not in (saved[k], new)\n            for k, new in [("q", "cake"), ("cc", "bbr"), ("default", "cake")]\n        ):\n            raise RuntimeError("检测到外部网络设置变更，保留原设置")\n    else:\n        old["kernel"] = os.uname().release\n        with state.open("x") as s:\n            json.dump(old, s)\n        state.chmod(0o600)\n    try:\n        write_sys(QD, "cake")\n        if old["q"] != "cake":\n            if run("tc", "qdisc", "replace", "dev", dev, "root", "cake").returncode:\n                raise RuntimeError("应用 CAKE 失败")\n        write_sys(CC, "bbr")\n        if disc(dev) != "cake" or read(CC) != "bbr" or read(QD) != "cake":\n            raise RuntimeError("实际网络状态未通过校验")\n        if sys.argv[1] != "boot":\n            if run("rc-update", "add", "r443-cake", "default").returncode:\n                raise RuntimeError("保存开机设置失败")\n\n        say("已验证 内核自带 BBR + CAKE，网卡 " + dev + "。")\n        return True\n    except Exception:\n        restore(old)\n        raise\n\n\ndef main():\n    if len(sys.argv) != 2:\n        raise RuntimeError("需要 status、apply、boot 或 undo")\n    a = sys.argv[1]\n    if a == "status":\n        ok, v, algs = probe_bbr()\n        say(\n            "内核 "\n            + os.uname().release\n            + "，当前 "\n            + read(CC)\n            + "，tcp_bbr 版本 "\n            + (v or "未确认")\n            + "，默认队列 "\n            + read(QD)\n        )\n        if shutil.which("tc"):\n            say(run("tc", "qdisc", "show", "dev", devname()).stdout.strip()[:240])\n    elif a == "undo":\n        if not state.is_file():\n            say("没有需要回退的网络修改。")\n            return\n        restore(json.loads(state.read_text()))\n        if (\n            os.path.lexists("/etc/runlevels/default/r443-cake")\n            and run("rc-update", "del", "r443-cake", "default").returncode\n        ):\n            raise RuntimeError("无法取消开机启动，保留回退记录")\n        state.unlink()\n\n        say("已还原原拥塞控制和队列类型。")\n    elif a in ("apply", "boot"):\n        if not all(\n            run("rc-service", n, "status").returncode == 0\n            for n in ("r443-web", "r443-xray")\n        ):\n            raise RuntimeError("服务未就绪，未执行加速")\n        if not tune():\n            sys.exit(3)\n    else:\n        raise RuntimeError("不支持的操作")\n\n\nif __name__ == "__main__":\n    try:\n        main()\n    except Exception as e:\n        print("网络设置未完成：" + str(e), file=sys.stderr)\n        sys.exit(1)\n'
+netcode = '# Managed by Reality443\nimport json\nimport os\nimport re\nimport shutil\nimport subprocess as sp\nimport sys\nfrom pathlib import Path\n\n\ndef say(s):\n    print(s, flush=True)\n\n\ndef run(*args):\n    return sp.run(list(args), text=True, capture_output=True, timeout=25)\n\n\ndef read(p):\n    try:\n        return Path(p).read_text().strip()\n    except OSError:\n        return ""\n\n\ndef write_sys(k, v):\n    if read(k) != v:\n        Path(k).write_text(v + "\\n")\n        if read(k) != v:\n            raise RuntimeError("写入内核参数失败 " + k)\n\n\ndef probe_bbr():\n    algs = read("/proc/sys/net/ipv4/tcp_available_congestion_control").split()\n    modver = read("/sys/module/tcp_bbr/version")\n    return "bbr" in algs, modver, algs\n\n\ndef devname():\n    names = {\n        l.split()[0]\n        for l in read("/proc/net/route").splitlines()[1:]\n        if len(l.split()) > 3\n        and l.split()[1] == "00000000"\n        and int(l.split()[3], 16) & 1\n    }\n    if len(names) != 1 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", next(iter(names))):\n        raise RuntimeError("无法确定唯一的默认 IPv4 网卡")\n    return next(iter(names))\n\n\ndef disc(dev):\n    r = run("tc", "-j", "qdisc", "show", "dev", dev)\n    if r.returncode:\n        raise RuntimeError("无法读取当前网卡队列")\n    q = json.loads(r.stdout)\n    roots = [v["kind"] for v in q if v.get("root") is True]\n    if (\n        len(roots) != 1\n        or len([i for i in q if i.get("kind") not in ["ingress", "clsact"]]) != 1\n    ):\n        raise RuntimeError("存在多队列或自定义整形，保留原设置")\n    return roots[0]\n\n\nCC = "/proc/sys/net/ipv4/tcp_congestion_control"\nQD = "/proc/sys/net/core/default_qdisc"\nstate = Path("/opt/reality443/cake-before.json")\nSYSTEMD = Path("/run/systemd/system").is_dir()\n\n\ndef change_boot(enable):\n    if SYSTEMD:\n        if (\n            not enable\n            and run(\n                "systemctl", "is-enabled", "--quiet", "r443-cake.service"\n            ).returncode\n        ):\n            return\n        args = ["systemctl", "enable" if enable else "disable", "r443-cake.service"]\n    else:\n        if not enable and not os.path.lexists("/etc/runlevels/default/r443-cake"):\n            return\n        args = ["rc-update", "add" if enable else "del", "r443-cake", "default"]\n    if run(*args).returncode:\n        raise RuntimeError("修改开机启动失败，保留回退记录")\n\n\ndef running(name):\n    if SYSTEMD:\n        return (\n            run("systemctl", "is-active", "--quiet", name + ".service").returncode == 0\n        )\n    return run("rc-service", name, "status").returncode == 0\n\n\ndef restore(snapshot):\n    dev = snapshot["dev"]\n    if read(CC) == "bbr":\n        write_sys(CC, snapshot["cc"])\n    if read(QD) == "cake":\n        write_sys(QD, snapshot["default"])\n    if snapshot["q"] != "cake" and disc(dev) == "cake":\n        v = run("tc", "qdisc", "replace", "dev", dev, "root", snapshot["q"])\n        if v.returncode or disc(dev) != snapshot["q"]:\n            raise RuntimeError("还原队列失败，请检查 " + str(state))\n\n\ndef tune():\n    if shutil.which("modprobe"):\n        run("modprobe", "tcp_bbr")\n    ok, v, algs = probe_bbr()\n    if not ok:\n        say(\n            "跳过 内核自带 BBR + CAKE：内核 "\n            + os.uname().release\n            + "，tcp_bbr 版本 "\n            + (v or "无法确认")\n            + "，可用算法 "\n            + ", ".join(algs)\n            + "。当前内核无法启用 BBR，未更换内核。"\n        )\n        return False\n    if not shutil.which("tc"):\n        raise RuntimeError("缺少 tc")\n    if shutil.which("modprobe"):\n        run("modprobe", "sch_cake")\n    dev = devname()\n    old = {"dev": dev, "q": disc(dev), "cc": read(CC), "default": read(QD)}\n    if old["q"] not in ["cake", "fq", "fq_codel", "pfifo_fast"] or old["q"] not in [\n        "cake",\n        old["default"],\n    ]:\n        raise RuntimeError("当前队列不适合直接替换，保留 " + old["q"])\n    if not old["cc"] or not old["default"]:\n        raise RuntimeError("缺少内核 sysctl 支持")\n    if state.exists():\n        saved = json.loads(state.read_text())\n        if (\n            saved.get("kernel") != os.uname().release\n            and sys.argv[1] == "boot"\n            and old["dev"] != saved["dev"]\n        ):\n            raise RuntimeError("内核和出口网卡已变化，请重新核对网络设置。")\n        if saved["dev"] != dev:\n            raise RuntimeError("默认出口已变化，未修改网卡")\n        if any(\n            old[k] not in (saved[k], new)\n            for k, new in [("q", "cake"), ("cc", "bbr"), ("default", "cake")]\n        ):\n            raise RuntimeError("检测到外部网络设置变更，保留原设置")\n    else:\n        old["kernel"] = os.uname().release\n        with state.open("x") as s:\n            json.dump(old, s)\n        state.chmod(0o600)\n    try:\n        write_sys(QD, "cake")\n        if old["q"] != "cake":\n            if run("tc", "qdisc", "replace", "dev", dev, "root", "cake").returncode:\n                raise RuntimeError("应用 CAKE 失败")\n        write_sys(CC, "bbr")\n        if disc(dev) != "cake" or read(CC) != "bbr" or read(QD) != "cake":\n            raise RuntimeError("实际网络状态未通过校验")\n        if sys.argv[1] != "boot":\n            change_boot(True)\n\n        say("已验证 内核自带 BBR + CAKE，网卡 " + dev + "。")\n        return True\n    except Exception:\n        restore(old)\n        raise\n\n\ndef main():\n    if len(sys.argv) != 2:\n        raise RuntimeError("需要 status、apply、boot 或 undo")\n    a = sys.argv[1]\n    if a == "status":\n        ok, v, algs = probe_bbr()\n        say(\n            "内核 "\n            + os.uname().release\n            + "，当前 "\n            + read(CC)\n            + "，tcp_bbr 版本 "\n            + (v or "未确认")\n            + "，默认队列 "\n            + read(QD)\n        )\n        if shutil.which("tc"):\n            say(run("tc", "qdisc", "show", "dev", devname()).stdout.strip()[:240])\n    elif a == "undo":\n        if not state.is_file():\n            say("没有需要回退的网络修改。")\n            return\n        restore(json.loads(state.read_text()))\n        change_boot(False)\n        state.unlink()\n\n        say("已还原原拥塞控制和队列类型。")\n    elif a in ("apply", "boot"):\n        if not all(running(n) for n in ("r443-web", "r443-xray")):\n            raise RuntimeError("服务未就绪，未执行加速")\n        if not tune():\n            sys.exit(3)\n    else:\n        raise RuntimeError("不支持的操作")\n\n\nif __name__ == "__main__":\n    try:\n        main()\n    except Exception as e:\n        print("网络设置未完成：" + str(e), file=sys.stderr)\n        sys.exit(1)\n'
 unitcode = """#!/sbin/openrc-run
 # Managed by Reality443 Alpine v3
 description="Apply stock TCP BBR and CAKE after Reality443 services"
@@ -1058,6 +1341,10 @@ stop() {
 """
 
 
+if system.systemd:
+    unitcode = system.oneshot("r443-cake")
+
+
 def managed(path, data, mode):
     if os.path.lexists(path):
         require(
@@ -1067,7 +1354,7 @@ def managed(path, data, mode):
         if path.read_text() == data:
             return
         require(
-            "Managed by Reality443 Alpine v3" in path.read_text()[:140],
+            "Managed by Reality443" in path.read_text()[:140],
             "拒绝替换非本工具的文件 " + str(path),
         )
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
@@ -1079,7 +1366,8 @@ def managed(path, data, mode):
 
 def netfiles():
     managed(netprogram, netcode, 0o700)
-    managed(netunit, unitcode, 0o755)
+    managed(netunit, unitcode, 0o644 if system.systemd else 0o755)
+    system.reload()
 
 
 def optimize():
@@ -1089,6 +1377,8 @@ def optimize():
     say("网络调优预检：TCP 自动缓冲区与 MTU 探测")
     tcp("plan")
     had_state = (root / "cake-before.json").is_file()
+    if not shutil.which("tc"):
+        system.install("tc")
     netfiles()
     say("检查当前内核的 BBR 和 CAKE 支持。")
     result = sp.run(["python3", str(netprogram), "apply"])
@@ -1224,8 +1514,8 @@ def launch():
     time.sleep(0.6)
     gates(domain)
     for name in units:
-        if not os.path.lexists("/etc/runlevels/default/" + name):
-            sub(["rc-update", "add", name, "default"])
+        if not system.enabled(name):
+            sub(system.boot(name, True))
     ok("证书、网页和当前协议检查通过。")
     if cmd in ("install", "node"):
         if tuning and profile(client(root)) != "hy2":
@@ -1237,22 +1527,13 @@ def launch():
 
 
 def install(domain, mode, primary, port=None, source=""):
-    require(
-        shutil.which("rc-service") and shutil.which("rc-update"), "系统缺少 OpenRC。"
-    )
+    system.validate()
     require(platform.machine() in artifacts, "仅支持 x86_64 和 aarch64。")
     require(not root.exists() and not root.is_symlink(), "拒绝覆盖已有目录。")
-    available(mode)
-    if mode in DEFAULT:
-        for typ in (
-            [socket.SOCK_STREAM, socket.SOCK_DGRAM]
-            if mode == "ss2022"
-            else [socket.SOCK_STREAM]
-        ):
-            with socket.socket(socket.AF_INET, typ) as probe:
-                probe.bind(("0.0.0.0", port or DEFAULT[mode]))
+    available(mode, port)
     for u in units:
-        for loc in ["/etc/init.d/" + u, "/var/log/" + u + ".log"]:
+        require(not system.exists(u), "已有同名服务 " + u)
+        for loc in ["/var/log/" + u + ".log"]:
             require(not os.path.lexists(loc), "拒绝覆盖 " + loc)
     for user in ["r443web", "r443x"]:
         setupuser(user)
@@ -1268,8 +1549,8 @@ def install(domain, mode, primary, port=None, source=""):
                 s.bind((addr, 0))
             except OSError:
                 raise RuntimeError("域名 A / AAAA 记录必须直接指向本机地址。")
-    if not shutil.which("setcap"):
-        sub(["apk", "add", "--no-cache", "libcap-setcap"])
+    if not system.systemd and not shutil.which("setcap"):
+        system.install("caps")
     if not root.parent.exists():
         root.parent.mkdir()
         root.parent.chmod(0o755)
@@ -1282,28 +1563,31 @@ def install(domain, mode, primary, port=None, source=""):
         generate(d, domain, d / "xray", mode, port, source)
         (d / "state").mkdir(mode=0o700)
         prepare_caddy(d, d / "caddy")
-        available(mode)
+        available(mode, port)
         created = []
         placed = False
         owned = []
         try:
             for u in ["r443web", "r443x"]:
-                sub(["addgroup", "-S", u])
+                sub(system.group(u))
                 created.append(u)
-                sub(["adduser", "-S", "-D", "-H", "-s", "/sbin/nologin", "-G", u, u])
+                sub(system.user(u))
                 owned.append(u)
             shutil.chown(d / "xray.json", user="root", group=service_user(mode))
             (d / "xray.json").chmod(0o640)
             shutil.chown(d / "state", user="r443web", group="r443web")
             (d / "www").chmod(0o751)
             shutil.chown(d / "www", group="r443web")
+            shutil.chown(d / "subscriptions", group="r443web")
             if primary:
                 promote(d)
             for f in ["xray", "caddy"]:
-                sub(["setcap", "cap_net_bind_service=+ep", d / f])
+                if not system.systemd:
+                    sub(["setcap", "cap_net_bind_service=+ep", d / f])
             d.chmod(0o755)
             d.rename(root)
             placed = True
+            system.restore_labels(root / "xray", root / "caddy")
             for name, program, args, user in [
                 (
                     "r443-web",
@@ -1318,20 +1602,25 @@ def install(domain, mode, primary, port=None, source=""):
                     service_user(mode),
                 ),
             ]:
-                text(Path("/etc/init.d") / name, unit(name, program, args, user), 0o755)
+                text(
+                    system.path(name),
+                    unit(name, program, args, user),
+                    0o644 if system.systemd else 0o755,
+                )
                 text(Path("/var/log") / (name + ".log"), "", 0o640)
                 shutil.chown(Path("/var/log") / (name + ".log"), user=user, group=user)
         except BaseException:
             if placed:
                 for u in units:
-                    (Path("/etc/init.d") / u).unlink(missing_ok=True)
+                    system.path(u).unlink(missing_ok=True)
                     (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
                 root.rename(d)
             for u in owned:
-                sp.run(["deluser", u], capture_output=True)
+                sp.run(system.remove(u), capture_output=True)
             for u in created:
-                sp.run(["delgroup", u], capture_output=True)
+                sp.run(system.remove(u, True), capture_output=True)
             raise
+    system.reload()
     sync_before_launch()
     launch()
 
@@ -1348,7 +1637,7 @@ def webport():
 def atomic(path, data, mode=0o600, group=None):
     folder = path.parent
     # Never stage a feed inside the public document root.
-    if folder.name == "www":
+    if folder.name in ("www", "subscriptions"):
         folder = folder.parent
     with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
         tmp = Path(f.name)
@@ -1387,8 +1676,14 @@ def preflight(d):
     sub([root / "xray", "run", "-test", "-c", d / "xray.json"])
 
 
+def feed_dir(d):
+    folder = d / "subscriptions"
+    require(not folder.is_symlink(), "订阅目录不能是符号链接。")
+    return folder if folder.is_dir() else d / "www"
+
+
 def feed(d):
-    files = [p for p in (d / "www").iterdir() if p.name.startswith("sub-")]
+    files = [p for p in feed_dir(d).iterdir() if p.name.startswith("sub-")]
     require(
         len(files) <= 1
         and all(
@@ -1431,9 +1726,8 @@ def publish(d, peers):
 
 def promote(d):
     require(not feed(d), "当前已经是主节点。")
-    (d / "www").chmod(0o751)
     atomic(
-        d / "www" / ("sub-" + secrets.token_hex(32)),
+        feed_dir(d) / ("sub-" + secrets.token_hex(32)),
         encode(local_links(d)),
         0o640,
         "r443web",
@@ -1523,8 +1817,9 @@ def verify_feed(d):
 
 
 def reload_node():
+    system.reload()
     for name in reversed(units):
-        if rc(name, "status", True) == 0:
+        if system.systemd or rc(name, "status", True) == 0:
             require(rc(name, "stop") == 0, "服务停止失败。")
     launch()
 
@@ -1545,7 +1840,13 @@ def change_protocol(mode, index=0, port=None, source=""):
     )
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         d = Path(tmp)
-        render(d, domain, root / "xray", current)
+        render(
+            d,
+            domain,
+            root / "xray",
+            current,
+            isolated=(root / "subscriptions").is_dir(),
+        )
         prepare_caddy(d, root / "caddy")
         preflight(d)
         user = service_user("hy2" if "hy2" in modes(d) else "other")
@@ -1560,7 +1861,7 @@ def change_protocol(mode, index=0, port=None, source=""):
             unit(
                 "r443-xray", "xray", "run -c /opt/reality443/xray.json", user
             ).encode(),
-            0o755,
+            0o644 if system.systemd else 0o755,
             None,
         )
         log = XRAY_LOG
@@ -1618,6 +1919,7 @@ def facts(d):
         "purple",
     )
     field("域名", domain_of(d), "cyan")
+    field("网页", "https://" + domain_of(d) + "/  ·  r4 web")
     for n, c in enumerate(clients(d), 1):
         transport = {"hy2": "UDP", "ss2022": "TCP/UDP"}.get(profile(c), "TCP")
         field(str(n), LABELS[profile(c)] + " · " + transport + " " + str(c["port"]))
@@ -1631,7 +1933,7 @@ def facts(d):
             + "  ·  Fail2ban "
             + ("已配置" if (guard / "ban.json").exists() else "未配置"),
         )
-    if shutil.which("rc-service") and d == root:
+    if d == root and (shutil.which("rc-service") or system.systemd):
         field(
             "服务",
             "   ".join(
@@ -1808,10 +2110,8 @@ def manage_peers():
 
 @contextlib.contextmanager
 def locked():
-    require(
-        os.geteuid() == 0 and Path("/etc/alpine-release").is_file(),
-        "请在 Alpine Linux 中用 root 执行。",
-    )
+    require(os.geteuid() == 0, "请使用 root 运行。")
+    system.validate()
     with open("/run/r443.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1896,9 +2196,9 @@ def protocol_menu():
 
 
 relay = Path("/opt/r4-relay")
-relay_unit = Path("/etc/init.d/r4-relay")
+relay_unit = system.path("r4-relay")
 guard = Path("/etc/r4-security")
-guard_unit = Path("/etc/init.d/r4-guard")
+guard_unit = system.path("r4-guard")
 jail = Path("/etc/fail2ban/jail.d/zz-r4.local")
 pending = Path("/run/r4-guard-pending")
 
@@ -1912,10 +2212,10 @@ def node_ready():
 
 
 def forget(name):
-    if Path("/etc/init.d", name).exists() and rc(name, "status", True) == 0:
+    if system.exists(name) and (system.systemd or rc(name, "status", True) == 0):
         require(rc(name, "stop") == 0, "服务未能停止 " + name)
-    if os.path.lexists("/etc/runlevels/default/" + name):
-        sub(["rc-update", "del", name, "default"])
+    if system.enabled(name):
+        sub(system.boot(name, False))
 
 
 def ssh_ports():
@@ -2021,6 +2321,10 @@ stop() {
 """
 
 
+if system.systemd:
+    GUARD_INIT = system.oneshot("r4-guard")
+
+
 def security_dir():
     if not guard.exists():
         guard.mkdir(mode=0o700)
@@ -2037,14 +2341,15 @@ def start_guard():
         not pending.exists() and not (guard / "enabled").exists(),
         "防火墙已启用或正在试运行。",
     )
-    require(not guard_unit.exists(), "已存在同名服务。")
+    require(not system.exists("r4-guard"), "已存在同名服务。")
     data = desired_rules()
     logline(data)
     warn("仅允许列出的入站端口和必要网络控制流量。已有连接会保留。")
     warn("试运行 120 秒。请新开一个 SSH 连接执行 r4 confirm，超时自动撤销。")
     if ask("输入 FIREWALL 开始试运行") != "FIREWALL":
         return
-    sub(["apk", "add", "--no-cache", "nftables"])
+    if not shutil.which("nft"):
+        system.install("guard")
     require(
         "table inet r4_guard" not in sub(["nft", "list", "tables"]),
         "发现已有同名规则，已停止。",
@@ -2081,11 +2386,12 @@ def confirm_guard():
         "需要新开的独立 SSH 连接。",
     )
     require("table inet r4_guard" in sub(["nft", "list", "tables"]), "试运行已过期。")
-    text(guard_unit, GUARD_INIT, 0o755)
+    text(guard_unit, GUARD_INIT, 0o644 if system.systemd else 0o755)
     try:
         text(guard / "enabled", "1")
         sync_firewall()
-        sub(["rc-update", "add", "r4-guard", "default"])
+        system.reload()
+        sub(system.boot("r4-guard", True))
         pending.unlink()
         ok("已保存防火墙规则，协议和模式变化时自动同步。")
     except BaseException:
@@ -2099,6 +2405,7 @@ def clear_guard():
     if guard_unit.is_file() and guard_unit.read_text() == GUARD_INIT:
         forget("r4-guard")
         guard_unit.unlink()
+        system.reload()
     if "table inet r4_guard" in sub(["nft", "list", "tables"]):
         sub(["nft", "delete", "table", "inet", "r4_guard"])
     pending.unlink(missing_ok=True)
@@ -2113,45 +2420,68 @@ def protect():
         not jail.exists() and not (guard / "ban.json").exists(), "Fail2ban 已配置。"
     )
     ports = ssh_ports()
-    require(
-        shutil.which("sshd") and Path("/var/log/messages").exists(),
-        "请先确认 OpenSSH 和 syslog 正在向 /var/log/messages 记录日志。",
-    )
-    existing = Path("/etc/init.d/fail2ban").exists()
+    require(shutil.which("sshd"), "未发现 OpenSSH 服务端。")
+    if not system.systemd:
+        require(Path("/var/log/messages").exists(), "请先启用 syslog。")
+    existing = system.exists("fail2ban")
     state = {
-        "boot": os.path.lexists("/etc/runlevels/default/fail2ban"),
+        "boot": existing and system.enabled("fail2ban"),
         "running": existing and rc("fail2ban", "status", True) == 0,
         "installed": existing,
     }
-    sub(["apk", "add", "--no-cache", "fail2ban", "fail2ban-openrc", "nftables"])
-    section = "r4-sshd" if existing else "sshd"
+    if (
+        system.id in ("rocky", "almalinux", "centos")
+        and not existing
+        and sp.run(["rpm", "-q", "epel-release"], capture_output=True).returncode
+    ):
+        require(
+            ask("Fail2ban 需要 EPEL 软件源。安装 epel-release？[y/N]").lower() == "y",
+            "已取消。",
+        )
+        sub(["dnf", "install", "-y", "epel-release"])
+    system.install("ban")
+    system.reload()
+    section = "r4-sshd" if state["running"] else "sshd"
     state["section"] = section
+    backend = (
+        "backend = systemd"
+        if system.systemd
+        else "logpath = /var/log/messages\nbackend = polling"
+    )
     conf = f"""# R4 ssh protection
 [{section}]
 enabled = true
 filter = sshd
 port = {",".join(map(str, sorted(ports)))}
-logpath = /var/log/messages
-backend = polling
+{backend}
 banaction = nftables-multiport
 usedns = no
 findtime = 600
 maxretry = 6
 bantime = 3600
 """
-    if not existing:
+    if not state["running"] and not system.systemd:
         conf += "\n[sshd-ddos]\nenabled = false\n"
     text(guard / "ban.json", json.dumps(state))
     try:
         text(jail, conf)
         sub(["fail2ban-client", "-t"])
-        if state["running"]:
+        if rc("fail2ban", "status", True) == 0:
             sub(["fail2ban-client", "reload"])
         else:
             require(rc("fail2ban", "start") == 0, "Fail2ban 启动失败。")
+        for _ in range(20):
+            if (
+                sp.run(
+                    ["fail2ban-client", "status", section], capture_output=True
+                ).returncode
+                == 0
+            ):
+                break
+            time.sleep(0.4)
         sub(["fail2ban-client", "status", section])
         if not state["boot"]:
-            sub(["rc-update", "add", "fail2ban", "default"])
+            sub(system.boot("fail2ban", True))
     except BaseException:
         unprotect()
         raise
@@ -2169,8 +2499,8 @@ def unprotect():
             "发现手工改动，请检查 Fail2ban。",
         )
         jail.unlink()
-    if not state["boot"] and os.path.lexists("/etc/runlevels/default/fail2ban"):
-        sub(["rc-update", "del", "fail2ban", "default"])
+    if not state["boot"] and system.enabled("fail2ban"):
+        sub(system.boot("fail2ban", False))
     if rc("fail2ban", "status", True) == 0:
         if state["running"]:
             sub(["fail2ban-client", "reload"])
@@ -2243,6 +2573,12 @@ depend() {
 """
 
 
+if system.systemd:
+    RELAY_INIT = system.process(
+        "r4-relay", str(relay / "realm"), "-c /opt/r4-relay/realm.json", "r4relay"
+    )
+
+
 def relay_records():
     return (
         json.loads((relay / "routes.json").read_text())
@@ -2300,12 +2636,12 @@ def provision_relay():
         return
     arch = platform.machine()
     require(
-        arch in REALM_HASH and not os.path.lexists(relay_unit),
+        arch in REALM_HASH and not system.exists("r4-relay"),
         "架构不支持或已有同名服务。",
     )
     setupuser("r4relay")
-    if not shutil.which("setcap"):
-        sub(["apk", "add", "--no-cache", "libcap-setcap"])
+    if not system.systemd and not shutil.which("setcap"):
+        system.install("caps")
     if not relay.parent.exists():
         relay.parent.mkdir()
         relay.parent.chmod(0o755)
@@ -2323,28 +2659,21 @@ def provision_relay():
             with a.extractfile(member) as f, (d / "realm").open("xb") as out:
                 shutil.copyfileobj(f, out)
         (d / "realm").chmod(0o755)
-        sub(["setcap", "cap_net_bind_service=+ep", d / "realm"])
+        if not system.systemd:
+            sub(["setcap", "cap_net_bind_service=+ep", d / "realm"])
         sub([d / "realm", "-v"])
-        sub(["addgroup", "-S", "r4relay"])
+        sub(system.group("r4relay"))
         try:
-            sub(
-                [
-                    "adduser",
-                    "-S",
-                    "-D",
-                    "-H",
-                    "-s",
-                    "/sbin/nologin",
-                    "-G",
-                    "r4relay",
-                    "r4relay",
-                ]
-            )
+            sub(system.user("r4relay"))
             relay.mkdir()
             relay.chmod(0o755)
             (d / "realm").rename(relay / "realm")
-            text(relay_unit, RELAY_INIT, 0o755)
+            system.restore_labels(relay / "realm")
+            text(relay_unit, RELAY_INIT, 0o644 if system.systemd else 0o755)
+            system.reload()
         except BaseException:
+            if relay_unit.exists() and relay_unit.read_text() == RELAY_INIT:
+                relay_unit.unlink()
             if relay.is_dir():
                 shutil.rmtree(relay)
             remove_user("r4relay")
@@ -2364,7 +2693,11 @@ def relay_start(routes):
     require(rc("r4-relay", "start") == 0, "Realm 启动失败。")
     time.sleep(0.7)
     require(rc("r4-relay", "status", True) == 0, "Realm 未在运行。")
-    pid = int(Path("/run/r4-relay.pid").read_text())
+    pid = int(
+        sub(["systemctl", "show", "--property=MainPID", "--value", "r4-relay.service"])
+        if system.systemd
+        else Path("/run/r4-relay.pid").read_text()
+    )
     sockets = {
         os.readlink(p)
         for p in Path("/proc", str(pid), "fd").iterdir()
@@ -2386,7 +2719,7 @@ def relay_start(routes):
             all(not r[proto] or r["port"] in listening for r in routes),
             "Realm 未完整监听 " + proto.upper(),
         )
-    sub(["rc-update", "add", "r4-relay", "default"])
+    sub(system.boot("r4-relay", True))
     (relay / "active").touch(mode=0o600)
     sync_firewall()
 
@@ -2508,9 +2841,9 @@ def relay_menu():
 
 def remove_user(name):
     if any(u.pw_name == name for u in pwd.getpwall()):
-        sub(["deluser", name])
+        sub(system.remove(name))
     if any(g.gr_name == name for g in grp.getgrall()):
-        sub(["delgroup", name])
+        sub(system.remove(name, True))
 
 
 def uninstall():
@@ -2523,9 +2856,13 @@ def uninstall():
         require(
             not root.is_symlink()
             and all(
-                (Path("/etc/init.d") / u)
+                system.path(u)
                 .read_text()
-                .startswith('#!/sbin/openrc-run\ndescription="Reality443 ')
+                .startswith(
+                    "# Managed by Reality443\n"
+                    if system.systemd
+                    else '#!/sbin/openrc-run\ndescription="Reality443 '
+                )
                 for u in units
             ),
             "服务文件不属于 R4，未删除。",
@@ -2548,7 +2885,7 @@ def uninstall():
             forget("r443-cake")
             netunit.unlink()
         for u in units:
-            (Path("/etc/init.d") / u).unlink()
+            system.path(u).unlink()
             (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
             (Path("/run") / (u + ".pid")).unlink(missing_ok=True)
         shutil.rmtree(root)
@@ -2559,6 +2896,7 @@ def uninstall():
         shutil.rmtree(relay)
         Path("/run/r4-relay.pid").unlink(missing_ok=True)
         remove_user("r4relay")
+    system.reload()
     alias = Path("/usr/local/bin/r4")
     target = Path("/usr/local/bin/r443")
     if alias.is_symlink() and alias.resolve() == target.resolve():
@@ -2575,12 +2913,71 @@ def uninstall():
     if (
         boot.is_file()
         and not boot.is_symlink()
-        and boot.read_bytes().startswith(b"#!/bin/sh\n# Reality443 | Alpine Linux")
+        and boot.read_bytes().startswith(b"#!/bin/sh\n# Reality443 | ")
     ):
         boot.unlink()
     Path("/run/r443.lock").unlink(missing_ok=True)
     ok("已卸载 R4。")
     raise SystemExit(0)
+
+
+def site_info():
+    require(node_ready(), "本机没有节点网站，Realm 纯转发无需网站。")
+    banner("网站位置")
+    field("访问地址", "https://" + domain_of(root) + "/", "cyan")
+    field("网页目录", root / "www")
+    field("首页文件", root / "www/index.html")
+    field("Caddy 配置", root / "Caddyfile")
+    field("生效配置", root / "caddy.json")
+    if front_active() or (root / ".stopped").exists():
+        warn("当前节点网站已停用。")
+    if feed_dir(root) == root / "www":
+        warn("此目录可能含 sub-* 订阅文件，请仅替换首页。")
+    say("仅替换 index.html 或静态资源即可。文件应可读，目录应可进入，无需重启。")
+
+
+def site_menu():
+    site_info()
+    v = choose(
+        "网站管理",
+        {"1": "从本机 HTML 文件替换首页", "2": "恢复内置风景画廊", "0": "返回"},
+    )
+    if v == "0":
+        return
+    require(not (root / ".stopped").exists(), "请先启动节点网站。")
+    if v == "1":
+        src = Path(ask("服务器上的 HTML 文件绝对路径"))
+        require(
+            src.is_absolute()
+            and src.is_file()
+            and not src.is_symlink()
+            and src.suffix.lower() in (".html", ".htm"),
+            "需要可读的本地 HTML 文件。",
+        )
+        require(
+            0 < src.stat().st_size <= 32 * 1024 * 1024,
+            "首页应为非空文件且不超过 32 MiB。",
+        )
+        data = src.read_bytes()
+    else:
+        data = SITE.encode()
+    path = root / "www/index.html"
+    require(
+        path.is_file() and not path.is_symlink() and not path.parent.is_symlink(),
+        "首页路径异常。",
+    )
+    if ask("将公开此首页并覆盖当前内容，确认？[y/N]").lower() != "y":
+        return
+    before = path.read_bytes()
+    try:
+        atomic(path, data, 0o644)
+        page(domain_of(root), 443)
+        verify_feed(root)
+    except BaseException:
+        atomic(path, before, 0o644)
+        warn("校验失败，已恢复原首页。")
+        raise
+    ok("首页替换并校验成功。")
 
 
 def action(name):
@@ -2605,17 +3002,7 @@ def action(name):
         return wizard()
     require((root / "domain").is_file(), "请先完成安装。")
     if name == "site":
-        if ask("用内置风景画廊替换当前首页？[y/N]").lower() == "y":
-            path = root / "www/index.html"
-            before = path.read_bytes()
-            try:
-                atomic(path, SITE.encode(), 0o644)
-                page(domain_of(root), 443)
-            except BaseException:
-                atomic(path, before, 0o644)
-                raise
-            ok("首页已更新，节点链接保持不变。")
-        return
+        return site_menu()
     if name == "role":
         return switch()
     if name == "peers":
@@ -2680,7 +3067,7 @@ def menu():
                     "6": ("repair", "启动或继续签发证书"),
                     "7": ("network", "网络调优与撤销"),
                     "8": ("stop", "停止服务"),
-                    "W": ("site", "使用内置画廊首页"),
+                    "W": ("site", "查看网址、目录或替换首页"),
                 }
                 if feed(root):
                     entries["9"] = ("peers", "订阅与从节点管理")
@@ -2734,7 +3121,7 @@ def menu():
 
 def help_text():
     banner("使用帮助")
-    say("Alpine Linux · OpenRC · x86_64 / aarch64 · root")
+    say("Alpine / Debian / Ubuntu / Rocky Linux · x86_64 / aarch64 · root")
     say("独立域名和公网 IPv4 或 IPv6，放行 TCP 80、443，HY2 另需 UDP 443。")
     for key, desc in [
         ("r4", "彩色菜单"),
@@ -2748,6 +3135,9 @@ def help_text():
         ("r4 sub", "主节点订阅地址"),
         ("r4 peers", "从节点管理"),
         ("r4 protocol", "添加、切换或删除协议"),
+        ("r4 web", "查询网址、网页目录与首页文件"),
+        ("r4 webroot", "只打印目录路径"),
+        ("r4 site", "替换或恢复首页"),
         ("r4 status", "节点信息"),
         ("r4 check", "代理自检"),
         ("r4 diagnose", "诊断"),
@@ -2784,6 +3174,11 @@ def main(args):
             link_for(client(Path(args[1]).resolve() if len(args) == 2 else root))
         )
     require(len(args) <= 1, "请运行 r4 help 查看命令。")
+    if name == "web":
+        return site_info()
+    if name == "webroot":
+        require(node_ready(), "本机没有节点网站。")
+        return logline(str(root / "www"))
     if name == "menu":
         return menu()
     if name == "sub":

@@ -24,6 +24,11 @@ class Profiles(unittest.TestCase):
         self.d = Path(clean.enter_context(tempfile.TemporaryDirectory()))
         self.mock = lambda *a, **kw: clean.enter_context(patch.object(*a, **kw))
         self.mock(m, "root", self.d)
+        self.mock(m, "guard", self.d / "guard")
+        self.mock(m, "relay", self.d / "relay")
+        self.mock(m, "pending", self.d / "pending")
+        self.mock(m, "rc", return_value=0)
+        self.mock(m, "sync_firewall")
         self.mock(m.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid()))
         self.mock(m, "sub", side_effect=self.binary)
         self.make(self.d, "xhttp")
@@ -238,7 +243,7 @@ class Profiles(unittest.TestCase):
     def test_pack(self):
         sha = hashlib.sha256((BASE / "r443").read_bytes()).hexdigest()
         self.assertIn(sha, (BASE / "install.sh").read_text())
-        for f in ["install.sh", "src/tcp-tune-alpine.sh"]:
+        for f in ["install.sh", "src/tcp-tune.sh"]:
             subprocess.check_call(["sh", "-n", str(BASE / f)])
         self.assertEqual(
             subprocess.check_output(
@@ -359,6 +364,10 @@ class Profiles(unittest.TestCase):
         self.mock(m, "guard", location("/etc/r4-security"))
         self.mock(m, "netunit", location("/etc/init.d/r443-cake"))
         self.mock(m, "Path", side_effect=location)
+        self.mock(
+            m.system, "path", side_effect=lambda name: location("/etc/init.d", name)
+        )
+        self.mock(m.system, "reload")
         self.mock(m, "ask", return_value="UNINSTALL")
         self.mock(m, "forget")
         self.mock(m, "remove_user")

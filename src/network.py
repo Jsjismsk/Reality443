@@ -1,4 +1,4 @@
-# Managed by Reality443 Alpine v3
+# Managed by Reality443
 import json
 import os
 import re
@@ -66,7 +66,33 @@ def disc(dev):
 CC = "/proc/sys/net/ipv4/tcp_congestion_control"
 QD = "/proc/sys/net/core/default_qdisc"
 state = Path("/opt/reality443/cake-before.json")
-service = Path("/etc/init.d/r443-cake")
+SYSTEMD = Path("/run/systemd/system").is_dir()
+
+
+def change_boot(enable):
+    if SYSTEMD:
+        if (
+            not enable
+            and run(
+                "systemctl", "is-enabled", "--quiet", "r443-cake.service"
+            ).returncode
+        ):
+            return
+        args = ["systemctl", "enable" if enable else "disable", "r443-cake.service"]
+    else:
+        if not enable and not os.path.lexists("/etc/runlevels/default/r443-cake"):
+            return
+        args = ["rc-update", "add" if enable else "del", "r443-cake", "default"]
+    if run(*args).returncode:
+        raise RuntimeError("修改开机启动失败，保留回退记录")
+
+
+def running(name):
+    if SYSTEMD:
+        return (
+            run("systemctl", "is-active", "--quiet", name + ".service").returncode == 0
+        )
+    return run("rc-service", name, "status").returncode == 0
 
 
 def restore(snapshot):
@@ -96,10 +122,6 @@ def tune():
             + "。当前内核无法启用 BBR，未更换内核。"
         )
         return False
-    if not shutil.which("tc") and sys.argv[1] != "boot":
-        r = sp.run(["apk", "add", "--no-cache", "iproute2-tc"], timeout=90)
-        if r.returncode:
-            raise RuntimeError("缺少 iproute2-tc")
     if not shutil.which("tc"):
         raise RuntimeError("缺少 tc")
     if shutil.which("modprobe"):
@@ -142,8 +164,7 @@ def tune():
         if disc(dev) != "cake" or read(CC) != "bbr" or read(QD) != "cake":
             raise RuntimeError("实际网络状态未通过校验")
         if sys.argv[1] != "boot":
-            if run("rc-update", "add", "r443-cake", "default").returncode:
-                raise RuntimeError("保存开机设置失败")
+            change_boot(True)
 
         say("已验证 内核自带 BBR + CAKE，网卡 " + dev + "。")
         return True
@@ -175,19 +196,12 @@ def main():
             say("没有需要回退的网络修改。")
             return
         restore(json.loads(state.read_text()))
-        if (
-            os.path.lexists("/etc/runlevels/default/r443-cake")
-            and run("rc-update", "del", "r443-cake", "default").returncode
-        ):
-            raise RuntimeError("无法取消开机启动，保留回退记录")
+        change_boot(False)
         state.unlink()
 
         say("已还原原拥塞控制和队列类型。")
     elif a in ("apply", "boot"):
-        if not all(
-            run("rc-service", n, "status").returncode == 0
-            for n in ("r443-web", "r443-xray")
-        ):
+        if not all(running(n) for n in ("r443-web", "r443-xray")):
             raise RuntimeError("服务未就绪，未执行加速")
         if not tune():
             sys.exit(3)

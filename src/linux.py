@@ -1,0 +1,249 @@
+"""Distribution-dependent operations for the standalone R4 manager."""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+
+class Linux:
+    supported = (
+        "alpine",
+        "debian",
+        "ubuntu",
+        "rocky",
+        "almalinux",
+        "rhel",
+        "centos",
+        "fedora",
+    )
+
+    def __init__(self, distro):
+        self.id = distro
+        self.systemd = distro in self.supported and distro != "alpine"
+        self.deb = distro in ("debian", "ubuntu")
+        self.rpm = self.systemd and not self.deb
+
+    @classmethod
+    def detect(cls, path=Path("/etc/os-release")):
+        if path.is_file():
+            for line in path.read_text().splitlines():
+                if line.startswith("ID="):
+                    return cls(line[3:].strip().strip("'\"").lower())
+        return cls("unknown")
+
+    def validate(self):
+        if self.id not in self.supported:
+            raise RuntimeError("无法识别发行版，请检查 /etc/os-release。")
+        if self.systemd:
+            if not Path("/run/systemd/system").is_dir() or not shutil.which(
+                "systemctl"
+            ):
+                raise RuntimeError("系统需要正在运行的 systemd。")
+        elif not all(shutil.which(n) for n in ("rc-service", "rc-update")):
+            raise RuntimeError("Alpine 需要 OpenRC。")
+
+    def path(self, name):
+        return (
+            Path("/etc/systemd/system", name + ".service")
+            if self.systemd
+            else Path("/etc/init.d", name)
+        )
+
+    def service(self, name, action):
+        if not self.systemd:
+            return ["rc-service", name, action]
+        if action == "status":
+            return ["systemctl", "is-active", name + ".service"]
+        return ["systemctl", action, name + ".service"]
+
+    def boot(self, name, enabled):
+        if self.systemd:
+            return ["systemctl", "enable" if enabled else "disable", name + ".service"]
+        return ["rc-update", "add" if enabled else "del", name, "default"]
+
+    def enabled(self, name):
+        if not self.systemd:
+            return os.path.lexists("/etc/runlevels/default/" + name)
+        return (
+            subprocess.run(
+                ["systemctl", "is-enabled", "--quiet", name + ".service"],
+                capture_output=True,
+                timeout=20,
+            ).returncode
+            == 0
+        )
+
+    def exists(self, name):
+        if os.path.lexists(self.path(name)):
+            return True
+        return self.systemd and any(
+            os.path.lexists(Path(p, name + ".service"))
+            for p in (
+                "/lib/systemd/system",
+                "/usr/lib/systemd/system",
+                "/run/systemd/system",
+            )
+        )
+
+    def restore_labels(self, *files):
+        # A rename can preserve the original SELinux file label.
+        if self.rpm and Path("/sys/fs/selinux/enforce").exists():
+            if not shutil.which("restorecon"):
+                raise RuntimeError(
+                    "需要 policycoreutils 中的 restorecon 来恢复 SELinux 文件标签。"
+                )
+            if subprocess.run(["restorecon", *files], timeout=30).returncode:
+                raise RuntimeError("SELinux 文件标签恢复失败。")
+
+    def reload(self):
+        if self.systemd:
+            if subprocess.run(["systemctl", "daemon-reload"], timeout=45).returncode:
+                raise RuntimeError("systemd 重新加载失败。")
+
+    def group(self, name):
+        return (
+            ["groupadd", "--system", name] if self.systemd else ["addgroup", "-S", name]
+        )
+
+    def user(self, name):
+        if self.systemd:
+            return [
+                "useradd",
+                "--system",
+                "--no-create-home",
+                "--home-dir",
+                "/nonexistent",
+                "--gid",
+                name,
+                "--shell",
+                shutil.which("nologin") or "/sbin/nologin",
+                name,
+            ]
+        return ["adduser", "-S", "-D", "-H", "-s", "/sbin/nologin", "-G", name, name]
+
+    def remove(self, name, group=False):
+        return [
+            (
+                ("groupdel" if group else "userdel")
+                if self.systemd
+                else ("delgroup" if group else "deluser")
+            ),
+            name,
+        ]
+
+    def package_commands(self, feature):
+        if self.id == "alpine":
+            pkgs = {
+                "caps": ["libcap-setcap"],
+                "tc": ["iproute2-tc"],
+                "guard": ["nftables"],
+                "ban": ["fail2ban", "fail2ban-openrc", "nftables"],
+            }[feature]
+            return [["apk", "add", "--no-cache", *pkgs]]
+        if self.deb:
+            pkgs = {
+                "caps": ["libcap2-bin"],
+                "tc": ["iproute2"],
+                "guard": ["nftables"],
+                "ban": ["fail2ban", "python3-systemd", "nftables"],
+            }[feature]
+            return [
+                ["apt-get", "update"],
+                ["apt-get", "install", "-y", "--no-install-recommends", *pkgs],
+            ]
+        if self.rpm:
+            pkgs = {
+                "caps": ["libcap"],
+                "tc": ["iproute-tc"],
+                "guard": ["nftables"],
+                "ban": [
+                    "fail2ban-server",
+                    "fail2ban-systemd",
+                    "nftables",
+                    "python3-systemd",
+                ],
+            }[feature]
+            return [["dnf", "install", "-y", *pkgs]]
+        raise RuntimeError("未知软件包管理器。")
+
+    def install(self, feature):
+        env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+        for command in self.package_commands(feature):
+            code = subprocess.run(command, env=env, timeout=420).returncode
+            if code == -9:
+                raise RuntimeError(
+                    "软件包管理进程被系统终止，请检查可用内存及系统日志后重试。"
+                )
+            if code:
+                msg = "系统依赖安装失败，请检查软件源。"
+                if feature == "ban" and self.rpm:
+                    msg += "请检查 EPEL 软件源。"
+                raise RuntimeError(msg)
+
+    @staticmethod
+    def process(name, exe, args, user):
+        node = name != "r4-relay"
+        dependency = (
+            "Requires=r443-web.service\nAfter=r443-web.service\n"
+            if name == "r443-xray"
+            else ""
+        )
+        state = "/opt/reality443/state"
+        variables = (
+            f"Environment=HOME={state}\nEnvironment=XDG_CONFIG_HOME={state}/config\nEnvironment=XDG_DATA_HOME={state}/data\n"
+            if node
+            else ""
+        )
+        logs = (
+            f"StandardOutput=append:/var/log/{name}.log\nStandardError=inherit\n"
+            if node
+            else ""
+        )
+        return f"""# Managed by Reality443
+[Unit]
+Description=Reality443 {name}
+Wants=network-online.target
+After=network-online.target r4-guard.service
+{dependency}
+[Service]
+Type=simple
+User={user}
+Group={user}
+{variables}ExecStart={exe} {args}
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+Restart=on-failure
+RestartSec=4
+{logs}
+[Install]
+WantedBy=multi-user.target
+"""
+
+    @staticmethod
+    def oneshot(name):
+        if name == "r443-cake":
+            order = "After=network-online.target systemd-sysctl.service r443-web.service r443-xray.service\nRequires=r443-web.service r443-xray.service"
+            commands = "ExecStart=/usr/bin/python3 -I /opt/reality443/cake.py boot"
+        elif name == "r4-guard":
+            order = "After=nftables.service firewalld.service\nBefore=r443-web.service r443-xray.service r4-relay.service"
+            nft = shutil.which("nft") or "/usr/sbin/nft"
+            commands = f"ExecStart={nft} -f /etc/r4-security/input.nft\nExecStop=-{nft} delete table inet r4_guard"
+        else:
+            raise ValueError(name)
+        return f"""# Managed by Reality443
+[Unit]
+Description=Reality443 {name}
+{order}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+{commands}
+
+[Install]
+WantedBy=multi-user.target
+"""

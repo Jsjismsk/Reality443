@@ -7,8 +7,15 @@ from pathlib import Path
 base = Path(__file__).resolve().parents[1]
 src = base / "src"
 body = (src / "manager.py").read_text()
+# Bundle the distro adapter so the remote installation stays one file.
+body = (
+    body[: body.index("if __package__:")]
+    + (src / "linux.py").read_text()
+    + "\n"
+    + body[body.index("system = Linux.detect()") :]
+)
 version = re.search(r'^VERSION = "([\d.]+)"$', body, re.M)[1]
-for name in ("index.html", "tcp-tune-alpine.sh", "network.py"):
+for name in ("index.html", "tcp-tune.sh", "network.py"):
     expression = f'Path(__file__).with_name("{name}").read_text()'
     assert body.count(expression) == 1
     body = body.replace(expression, repr((src / name).read_text()))
