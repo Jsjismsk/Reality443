@@ -471,3 +471,104 @@ class Profiles(unittest.TestCase):
             m.os.environ.pop("NO_COLOR", None)
             self.assertIn("\033[1;37m", m.paint("ok", "nonexistent"))
 
+    def test_mihomo_yaml_subscription_and_legacy_migration(self):
+        d = self.d / "mihomo"
+        d.mkdir()
+        pairs = [
+            m.make_pair("primary.example.org", "xray", "x25519"),
+            m.make_pair("primary.example.org", "xray", "xhttp"),
+            m.make_pair("primary.example.org", "xray", "hy2"),
+            m.make_pair("primary.example.org", "xray", "enc"),
+            m.make_pair("primary.example.org", "xray", "ss2022"),
+            m.make_pair(
+                "primary.example.org", "xray", "socks5", source="203.0.113.0/24"
+            ),
+        ]
+        m.render(d, "primary.example.org", "xray", pairs)
+        (d / "caddy.json").write_text("{}")
+        m.promote(d)
+
+        # Verify SIP002 ss:// encoding for single share link.
+        ss_client = next(c for c in m.clients(d) if m.profile(c) == "ss2022")
+        ss_uri = m.link_for(ss_client)
+        self.assertIsNone(urlsplit(ss_uri).password)
+
+        # Add mixed secondary peer URIs including both SIP002 and plain ss://.
+        sip002_user = (
+            __import__("base64")
+            .urlsafe_b64encode(b"2022-blake3-aes-128-gcm:YWJjZGVmZ2hpamtsbW5vcA==")
+            .decode()
+            .rstrip("=")
+        )
+        peer_uris = [
+            "vless://11111111-1111-1111-1111-111111111111@jp.example.org:443?encryption=none&security=reality&sni=jp.example.org&fp=chrome&pbk="
+            + "C" * 43
+            + "&sid=0123456789abcdef&type=tcp&flow=xtls-rprx-vision&support-x25519mlkem768=1#JP%20REALITY",
+            "vless://22222222-2222-2222-2222-222222222222@sg.example.org:443?encryption=none&security=tls&sni=sg.example.org&fp=chrome&alpn=h2&type=xhttp&path=%2Ftransfer%2Fabc&host=sg.example.org&mode=auto&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A%2216-32%22%2C%22maxConnections%22%3A0%2C%22hKeepAlivePeriod%22%3A30%7D%7D#SG%20XHTTP",
+            "hysteria2://hy-secret@us.example.org:443/?sni=us.example.org&insecure=0#US%20HY2",
+            f"ss://{sip002_user}@hk.example.org:8388#HK%20SIP002",
+            "ss://2022-blake3-aes-128-gcm:YWJjZGVmZ2hpamtsbW5vcA%3D%3D@tw.example.org:8388#TW%20Plain",
+            "socks5://user1:pass1@la.example.org:1080#LA%20SOCKS5",
+        ]
+        for u in peer_uris:
+            m.add_peer(d, u)
+
+        sub_yaml = m.primary_file(d).read_text()
+        self.assertIn("mixed-port: 7890", sub_yaml)
+        self.assertIn("proxies:", sub_yaml)
+        self.assertIn("proxy-groups:", sub_yaml)
+        self.assertIn("rules:", sub_yaml)
+        self.assertNotIn("r4-source", sub_yaml)
+        self.assertNotIn("max-connections", sub_yaml)
+        for expected in (
+            "primary.example.org · REALITY",
+            "primary.example.org · XHTTP",
+            "primary.example.org · HY2",
+            "primary.example.org · VLESS + ENC",
+            "primary.example.org · SS2022",
+            "primary.example.org · SOCKS5",
+            "JP REALITY",
+            "SG XHTTP",
+            "US HY2",
+            "HK SIP002",
+            "TW Plain",
+            "LA SOCKS5",
+            "name: AUTO",
+        ):
+            self.assertIn(expected, sub_yaml)
+
+        # Caddyfile serves YAML Content-Type.
+        caddy = (d / "Caddyfile").read_text()
+        self.assertIn('Content-Type "text/yaml; charset=utf-8"', caddy)
+
+        # Verify duplicate names are deduplicated.
+        dup_yaml = m.render_mihomo_yaml(
+            [
+                {"name": "Node", "type": "socks5", "server": "1.1.1.1", "port": 1080},
+                {"name": "Node", "type": "socks5", "server": "1.1.1.2", "port": 1080},
+            ]
+        )
+        self.assertIn("Node (2)", dup_yaml)
+
+        # Empty proxy list must omit AUTO url-test group.
+        empty_yaml = m.render_mihomo_yaml([])
+        self.assertIn("proxies: []", empty_yaml)
+        self.assertNotIn("name: AUTO", empty_yaml)
+
+        # Legacy Base64 feed auto-migration preserves peers without duplicating locals.
+        leg = self.d / "legacy"
+        leg.mkdir()
+        self.make(leg, "x25519")
+        leg_own = m.link_for(m.client(leg))
+        token_file = m.feed_dir(leg) / ("sub-" + "b" * 64)
+        token_file.write_bytes(m.encode([leg_own, self.peer]))
+        self.assertFalse(m.peers_file(leg).exists())
+        self.assertEqual(m.peers_of(leg), [self.peer])
+        m.sync_feed(leg)
+        self.assertTrue(m.peers_file(leg).is_file())
+        migrated = token_file.read_text()
+        self.assertIn("mixed-port: 7890", migrated)
+        self.assertEqual(m.records(leg), [leg_own, self.peer])
+        self.assertEqual(migrated.count("local.example.org · REALITY"), 3)  # proxies + PROXY + AUTO
+
+

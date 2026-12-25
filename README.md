@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.2](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.2/Reality443-v1.2.2.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.2/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.2)
+[Download v1.2.3](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.3/Reality443-v1.2.3.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.3/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.3)
 
 ## Install
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.2/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.3/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -66,7 +66,7 @@ Changing a protocol briefly restarts the services. R4 preserves credentials for 
 | `r4 sub` | On a primary, print the HTTPS subscription URL. |
 | `r4 role` | Promote or demote this node. |
 
-Copy each desired peer URI into the primary. The primary stores these entries as supplied and publishes a Base64-encoded list of URIs. If a peer changes, remove the old entry and add the new one.
+Copy each desired peer URI into the primary. The primary stores peer entries privately in `peers.txt` and publishes a **Mihomo / Clash Verge YAML** subscription (`proxies`, `proxy-groups`, `rules`) that always includes all of the primary node's own local protocols plus every added peer. Run `r4 sub` on an existing v1.2.1/v1.2.2 primary to automatically migrate its legacy Base64 feed to Mihomo YAML without changing the URL. If a peer changes, remove the old entry and add the new one.
 
 Demoting a primary revokes its subscription URL and deletes the peer list. Local credentials remain intact. Promoting it again generates a new URL with only the local protocols. Clients can retain previously downloaded credentials. Replace any exposed credentials separately.
 

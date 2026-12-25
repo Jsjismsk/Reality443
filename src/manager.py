@@ -1,4 +1,5 @@
 import base64
+import copy
 import datetime as dt
 import contextlib
 import fcntl
@@ -33,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -265,15 +266,14 @@ def link_for(client):
             + name
         )
     if kind == "ss2022":
-        return (
-            "ss://"
-            + client["cipher"]
-            + ":"
-            + urllib.parse.quote(client["password"], safe="")
-            + "@"
-            + endpoint
-            + name
+        userinfo = (
+            base64.urlsafe_b64encode(
+                (client["cipher"] + ":" + client["password"]).encode()
+            )
+            .decode()
+            .rstrip("=")
         )
+        return "ss://" + userinfo + "@" + endpoint + name
     if kind == "socks5":
         return (
             "socks5://"
@@ -540,7 +540,6 @@ def make_pair(domain, xray, mode, port=None, source=""):
             "mode": "auto",
             "reuse-settings": {
                 "max-concurrency": "16-32",
-                "max-connections": 0,
                 "c-max-reuse-times": "64-128",
                 "h-max-request-times": "600-900",
                 "h-max-reusable-secs": "1800-3000",
@@ -753,7 +752,8 @@ SITEBLOCK
     PROXYBLOCK
     SUBROOT
     header /sub-* Cache-Control "private, no-store"
-    header /sub-* Content-Type "text/plain; charset=utf-8"
+    header /sub-* Content-Type "text/yaml; charset=utf-8"
+    header /sub-* Content-Disposition "inline; filename=\"r4-mihomo.yaml\""
     root * /opt/reality443/www
     file_server
 }
@@ -1808,35 +1808,391 @@ def subscription(d):
     return "https://" + domain_of(d) + "/" + primary_file(d).name
 
 
+_YAML_RESERVED = {
+    "true",
+    "false",
+    "yes",
+    "no",
+    "on",
+    "off",
+    "null",
+    "y",
+    "n",
+    "nan",
+    "inf",
+}
+
+
+def _yaml_scalar(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if v is None:
+        return "null"
+    s = str(v)
+    if (
+        re.fullmatch(r"[A-Za-z][A-Za-z0-9._/-]*", s)
+        and s.lower() not in _YAML_RESERVED
+    ):
+        return s
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _yaml_dump(obj, indent=0):
+    pad = " " * indent
+    if isinstance(obj, dict):
+        if not obj:
+            return pad + "{}"
+        lines = []
+        for k, v in obj.items():
+            key = _yaml_scalar(str(k))
+            if isinstance(v, dict):
+                lines.append(f"{pad}{key}: {{}}" if not v else f"{pad}{key}:\n{_yaml_dump(v, indent + 2)}")
+            elif isinstance(v, list):
+                lines.append(f"{pad}{key}: []" if not v else f"{pad}{key}:\n{_yaml_dump(v, indent + 2)}")
+            else:
+                lines.append(f"{pad}{key}: {_yaml_scalar(v)}")
+        return "\n".join(lines)
+    if isinstance(obj, list):
+        if not obj:
+            return pad + "[]"
+        lines = []
+        for item in obj:
+            if isinstance(item, dict):
+                if not item:
+                    lines.append(f"{pad}- {{}}")
+                    continue
+                items = list(item.items())
+                fk, fv = items[0]
+                fkey = _yaml_scalar(str(fk))
+                if isinstance(fv, dict):
+                    lines.append(
+                        f"{pad}- {fkey}: {{}}"
+                        if not fv
+                        else f"{pad}- {fkey}:\n{_yaml_dump(fv, indent + 4)}"
+                    )
+                elif isinstance(fv, list):
+                    lines.append(
+                        f"{pad}- {fkey}: []"
+                        if not fv
+                        else f"{pad}- {fkey}:\n{_yaml_dump(fv, indent + 4)}"
+                    )
+                else:
+                    lines.append(f"{pad}- {fkey}: {_yaml_scalar(fv)}")
+                for rk, rv in items[1:]:
+                    rkey = _yaml_scalar(str(rk))
+                    if isinstance(rv, dict):
+                        lines.append(
+                            f"{pad}  {rkey}: {{}}"
+                            if not rv
+                            else f"{pad}  {rkey}:\n{_yaml_dump(rv, indent + 4)}"
+                        )
+                    elif isinstance(rv, list):
+                        lines.append(
+                            f"{pad}  {rkey}: []"
+                            if not rv
+                            else f"{pad}  {rkey}:\n{_yaml_dump(rv, indent + 4)}"
+                        )
+                    else:
+                        lines.append(f"{pad}  {rkey}: {_yaml_scalar(rv)}")
+            elif isinstance(item, list):
+                lines.append(f"{pad}- []" if not item else f"{pad}-\n{_yaml_dump(item, indent + 2)}")
+            else:
+                lines.append(f"{pad}- {_yaml_scalar(item)}")
+        return "\n".join(lines)
+    return pad + _yaml_scalar(obj)
+
+
+def _strip_conflicting_xmux(reuse):
+    if not isinstance(reuse, dict):
+        return reuse
+    out = dict(reuse)
+    if "max-concurrency" in out and "max-connections" in out:
+        out.pop("max-connections", None)
+    return out
+
+
+def mihomo_proxy_from_client(c):
+    p = copy.deepcopy(c)
+    p.pop("r4-source", None)
+    if p.get("encryption") in ("", "none"):
+        p.pop("encryption", None)
+    if isinstance(p.get("xhttp-opts"), dict) and "reuse-settings" in p["xhttp-opts"]:
+        p["xhttp-opts"]["reuse-settings"] = _strip_conflicting_xmux(
+            p["xhttp-opts"]["reuse-settings"]
+        )
+    return p
+
+
+def _qget(qs, key, default=""):
+    vals = qs.get(key)
+    return vals[0] if vals else default
+
+
+def uri_to_mihomo(uri):
+    addr, port, _ = endpoint(uri)
+    u = urllib.parse.urlsplit(uri)
+    qs = urllib.parse.parse_qs(u.query, keep_blank_values=False)
+    name = urllib.parse.unquote(u.fragment).strip() or f"{addr}:{port}"
+    scheme = u.scheme.lower()
+    if scheme == "vless":
+        net = (_qget(qs, "type", "tcp") or "tcp").lower()
+        sec = (_qget(qs, "security", "none") or "none").lower()
+        p = {
+            "name": name,
+            "type": "vless",
+            "server": addr,
+            "port": int(port),
+            "uuid": str(uuid.UUID(u.username)),
+            "udp": True,
+            "network": net,
+            "tls": sec in ("tls", "reality"),
+        }
+        sni = _qget(qs, "sni") or _qget(qs, "peer")
+        if sni:
+            p["servername"] = sni
+        fp = _qget(qs, "fp")
+        if fp:
+            p["client-fingerprint"] = fp
+        flow = _qget(qs, "flow")
+        if flow:
+            p["flow"] = flow
+        enc = _qget(qs, "encryption")
+        if enc and enc != "none":
+            p["encryption"] = enc
+        alpn = _qget(qs, "alpn")
+        if alpn:
+            p["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
+        if _qget(qs, "allowInsecure").lower() in ("1", "true") or _qget(
+            qs, "insecure"
+        ).lower() in ("1", "true"):
+            p["skip-cert-verify"] = True
+        if sec == "reality":
+            ro = {
+                "public-key": _qget(qs, "pbk"),
+                "short-id": _qget(qs, "sid"),
+            }
+            if _qget(qs, "support-x25519mlkem768").lower() in ("1", "true"):
+                ro["support-x25519mlkem768"] = True
+            p["reality-opts"] = ro
+        if net == "xhttp":
+            xo = {
+                "path": _qget(qs, "path", "/"),
+                "mode": _qget(qs, "mode", "auto"),
+            }
+            xh = _qget(qs, "host")
+            if xh:
+                xo["host"] = xh
+            extra = _qget(qs, "extra")
+            if extra:
+                try:
+                    ex = json.loads(extra)
+                    xmux = ex.get("xmux") if isinstance(ex, dict) else None
+                    if isinstance(xmux, dict) and xmux:
+                        key_map = {
+                            "maxConcurrency": "max-concurrency",
+                            "maxConnections": "max-connections",
+                            "cMaxReuseTimes": "c-max-reuse-times",
+                            "hMaxRequestTimes": "h-max-request-times",
+                            "hMaxReusableSecs": "h-max-reusable-secs",
+                            "hKeepAlivePeriod": "h-keep-alive-period",
+                        }
+                        reuse = {
+                            key_map[k]: v for k, v in xmux.items() if k in key_map
+                        }
+                        if reuse:
+                            xo["reuse-settings"] = _strip_conflicting_xmux(reuse)
+                except ValueError:
+                    pass
+            p["xhttp-opts"] = xo
+        elif net == "ws":
+            ws = {"path": _qget(qs, "path", "/")}
+            wh = _qget(qs, "host")
+            if wh:
+                ws["headers"] = {"Host": wh}
+            p["ws-opts"] = ws
+        elif net == "grpc":
+            sn = _qget(qs, "serviceName")
+            if sn:
+                p["grpc-opts"] = {"grpc-service-name": sn}
+        return p
+    if scheme in ("hysteria2", "hy2"):
+        p = {
+            "name": name,
+            "type": "hysteria2",
+            "server": addr,
+            "port": int(port),
+            "password": urllib.parse.unquote(u.username),
+            "udp": True,
+        }
+        sni = _qget(qs, "sni")
+        if sni:
+            p["sni"] = sni
+        if _qget(qs, "insecure").lower() in ("1", "true"):
+            p["skip-cert-verify"] = True
+        obfs = _qget(qs, "obfs")
+        if obfs:
+            p["obfs"] = obfs
+            obfs_pw = _qget(qs, "obfs-password")
+            if obfs_pw:
+                p["obfs-password"] = obfs_pw
+        pin = _qget(qs, "pinSHA256")
+        if pin:
+            p["fingerprint"] = pin
+        mport = _qget(qs, "mport")
+        if mport:
+            p["ports"] = mport
+        alpn = _qget(qs, "alpn")
+        if alpn:
+            p["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
+        return p
+    if scheme == "ss":
+        if u.password is not None:
+            cipher = urllib.parse.unquote(u.username)
+            password = urllib.parse.unquote(u.password)
+        else:
+            raw = u.username + "=" * ((4 - len(u.username) % 4) % 4)
+            decoded = base64.urlsafe_b64decode(raw.encode()).decode("utf-8")
+            require(":" in decoded, tr("Enter a single VLESS, HY2, SS or SOCKS5 URI with credentials and a port."))
+            cipher, password = decoded.split(":", 1)
+        return {
+            "name": name,
+            "type": "ss",
+            "server": addr,
+            "port": int(port),
+            "cipher": cipher,
+            "password": password,
+            "udp": True,
+        }
+    if scheme == "socks5":
+        return {
+            "name": name,
+            "type": "socks5",
+            "server": addr,
+            "port": int(port),
+            "username": urllib.parse.unquote(u.username),
+            "password": urllib.parse.unquote(u.password or ""),
+            "udp": False,
+        }
+    raise RuntimeError(tr("Enter a single VLESS, HY2, SS or SOCKS5 URI with credentials and a port."))
+
+
+def render_mihomo_yaml(proxies):
+    seen = {}
+    unique = []
+    names = []
+    for raw in proxies:
+        p = copy.deepcopy(raw)
+        base = str(p.get("name") or f"{p.get('server')}:{p.get('port')}")
+        n = seen.get(base, 0) + 1
+        seen[base] = n
+        final_name = base if n == 1 else f"{base} ({n})"
+        p["name"] = final_name
+        unique.append(p)
+        names.append(final_name)
+    if names:
+        groups = [
+            {"name": "PROXY", "type": "select", "proxies": ["AUTO", *names, "DIRECT"]},
+            {
+                "name": "AUTO",
+                "type": "url-test",
+                "url": "https://www.gstatic.com/generate_204",
+                "interval": 300,
+                "tolerance": 50,
+                "proxies": names,
+            },
+        ]
+    else:
+        groups = [{"name": "PROXY", "type": "select", "proxies": ["DIRECT"]}]
+    doc = {
+        "mixed-port": 7890,
+        "allow-lan": False,
+        "mode": "rule",
+        "log-level": "info",
+        "ipv6": True,
+        "unified-delay": True,
+        "tcp-concurrent": True,
+        "proxies": unique,
+        "proxy-groups": groups,
+        "rules": [
+            "GEOIP,LAN,DIRECT,no-resolve",
+            "GEOIP,CN,DIRECT",
+            "MATCH,PROXY",
+        ],
+    }
+    return _yaml_dump(doc) + "\n"
+
+
+def peers_file(d):
+    return d / "peers.txt"
+
+
+def _legacy_peers(d):
+    raw = primary_file(d).read_bytes()
+    text_body = raw.decode("utf-8", errors="ignore")
+    if "mixed-port:" in text_body or "\nproxies:" in text_body or text_body.startswith("proxies:"):
+        return []
+    try:
+        lines = [
+            line.strip()
+            for line in base64.b64decode(raw, validate=True).decode().splitlines()
+            if line.strip()
+        ]
+    except Exception:
+        return []
+    local_eps = {endpoint(u) for u in local_links(d)}
+    out = []
+    for u in lines:
+        try:
+            if endpoint(u) not in local_eps:
+                out.append(u)
+        except (RuntimeError, ValueError):
+            continue
+    return out
+
+
 def encode(links):
     return base64.b64encode(("\n".join(links) + ("\n" if links else "")).encode())
 
 
 def records(d):
-    return (
-        base64.b64decode(primary_file(d).read_bytes(), validate=True)
-        .decode()
-        .splitlines()
-    )
+    primary_file(d)
+    return local_links(d) + peers_of(d)
 
 
 def publish(d, peers):
     primary = primary_file(d)
-    atomic(primary, encode(local_links(d) + peers), 0o640, "r443web")
+    atomic(
+        peers_file(d),
+        ("\n".join(peers) + ("\n" if peers else "")).encode("utf-8"),
+        0o600,
+    )
+    proxies = [mihomo_proxy_from_client(c) for c in clients(d)] + [
+        uri_to_mihomo(u) for u in peers
+    ]
+    atomic(primary, render_mihomo_yaml(proxies).encode("utf-8"), 0o640, "r443web")
+
+
+def sync_feed(d):
+    if feed(d):
+        publish(d, peers_of(d))
 
 
 def promote(d):
     require(not feed(d), tr("This node is already primary."))
     atomic(
         feed_dir(d) / ("sub-" + secrets.token_hex(32)),
-        encode(local_links(d)),
+        b"proxies: []\n",
         0o640,
         "r443web",
     )
+    publish(d, [])
 
 
 def demote(d):
     primary_file(d).unlink()
+    peers_file(d).unlink(missing_ok=True)
 
 
 def endpoint(uri):
@@ -1877,7 +2233,11 @@ def endpoint(uri):
 
 
 def peers_of(d):
-    return records(d)[len(clients(d)) :]
+    primary_file(d)
+    pf = peers_file(d)
+    if pf.is_file():
+        return [line.strip() for line in pf.read_text().splitlines() if line.strip()]
+    return _legacy_peers(d)
 
 
 def add_peer(d, uri):
@@ -2344,6 +2704,7 @@ def manage_peers():
         if a == "0":
             return
         if a == "1":
+            sync_feed(root)
             warn(tr("This URL grants access to every node. Keep it private."))
             logline(subscription(root))
         elif a == "2":
@@ -2373,6 +2734,7 @@ def manage_peers():
                     remove_peer(root, int(index))
                     ok(tr("Removed."))
         elif a == "5":
+            sync_feed(root)
             verify_feed(root)
         elif (
             a == "6"
@@ -3652,8 +4014,10 @@ def action(name):
     elif name in ("repair", "start"):
         sync_before_launch()
         launch()
+        sync_feed(root)
         summary(root, True)
     elif name in ("check", "tune", "tune-fq"):
+        sync_feed(root)
         gates(host((root / "domain").read_text()))
         if name in ("tune", "tune-fq"):
             if "hy2" in modes(root):
@@ -3891,6 +4255,9 @@ def main(args):
     if name == "menu":
         return menu()
     if name == "sub":
+        if os.geteuid() == 0 and feed(root):
+            with locked():
+                sync_feed(root)
         return logline(subscription(root))
     if name == "status":
         if front_active():
