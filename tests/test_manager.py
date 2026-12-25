@@ -571,4 +571,31 @@ class Profiles(unittest.TestCase):
         self.assertEqual(m.records(leg), [leg_own, self.peer])
         self.assertEqual(migrated.count("local.example.org · REALITY"), 3)  # proxies + PROXY + AUTO
 
+    def test_locked_reentrant_and_not_held_during_security_prompt(self):
+        import fcntl
+
+        lock_path = self.d / "r443.lock"
+        self.mock(m, "LOCK_FILE", lock_path)
+        self.mock(m.system, "validate")
+        self.mock(m, "_lock_depth", 0)
+
+        with patch.object(m.os, "geteuid", return_value=0):
+            with m.locked():
+                with m.locked():
+                    self.assertEqual(m._lock_depth, 2)
+        self.assertEqual(m._lock_depth, 0)
+
+        def check_unlocked(_prompt):
+            with open(lock_path, "a") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return ""
+
+        self.mock(m, "choose", return_value="2")
+        self.mock(m, "security_dir")
+        self.mock(m.system, "exists", return_value=False)
+        self.mock(m, "ssh_ports", return_value={22})
+        self.mock(m, "ask", side_effect=check_unlocked)
+        m.security_menu()
+
+
 

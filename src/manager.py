@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -2704,7 +2704,8 @@ def manage_peers():
         if a == "0":
             return
         if a == "1":
-            sync_feed(root)
+            with locked():
+                sync_feed(root)
             warn(tr("This URL grants access to every node. Keep it private."))
             logline(subscription(root))
         elif a == "2":
@@ -2714,7 +2715,8 @@ def manage_peers():
                     "cyan",
                 )
             ).strip()
-            add_peer(root, value)
+            with locked():
+                add_peer(root, value)
             ok(tr("Added. Refresh the subscription on your client."))
         elif a in ("3", "4"):
             peers = peers_of(root)
@@ -2731,31 +2733,50 @@ def manage_peers():
             if a == "4":
                 index = ask(tr("Enter the number to remove, or leave blank to cancel"))
                 if index and ask(tr("Remove this link? [y/N]")).lower() == "y":
-                    remove_peer(root, int(index))
+                    with locked():
+                        remove_peer(root, int(index))
                     ok(tr("Removed."))
         elif a == "5":
-            sync_feed(root)
+            with locked():
+                sync_feed(root)
             verify_feed(root)
         elif (
             a == "6"
             and ask(tr("The old URL will expire immediately. Continue? [y/N]")).lower()
             == "y"
         ):
-            current = primary_file(root)
-            os.replace(current, current.with_name("sub-" + secrets.token_hex(32)))
+            with locked():
+                current = primary_file(root)
+                os.replace(current, current.with_name("sub-" + secrets.token_hex(32)))
             ok(tr("URL rotated. Export the subscription again."))
+
+
+LOCK_FILE = Path("/run/r443.lock")
+_lock_depth = 0
 
 
 @contextlib.contextmanager
 def locked():
+    global _lock_depth
     require(os.geteuid() == 0, tr("Run this command as root."))
     system.validate()
-    with open("/run/r443.lock", "a") as lock:
+    if _lock_depth > 0:
+        _lock_depth += 1
+        try:
+            yield
+        finally:
+            _lock_depth -= 1
+        return
+    with open(LOCK_FILE, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError(tr("Another R4 command is running. Try again later."))
-        yield
+        _lock_depth += 1
+        try:
+            yield
+        finally:
+            _lock_depth -= 1
 
 
 def protocol_options(mode):
@@ -3271,33 +3292,35 @@ def start_guard():
     )
     if ask("Type FIREWALL to start the trial") != "FIREWALL":
         return
-    if not shutil.which("nft"):
-        system.install("guard")
-    require(
-        "table inet r4_guard" not in sub(["nft", "list", "tables"]),
-        "An existing R4 table was found. No changes made.",
-    )
-    token = secrets.token_hex(16)
-    text(pending, token + "\n" + os.environ.get("SSH_CONNECTION", ""))
-    try:
-        sp.Popen(
-            [
-                "/bin/sh",
-                "-c",
-                'sleep 120; if [ "$(head -n 1 /run/r4-guard-pending 2>/dev/null)" = "$1" ]; then nft delete table inet r4_guard; rm -f /run/r4-guard-pending; fi',
-                "watch",
-                token,
-            ],
-            stdin=sp.DEVNULL,
-            stdout=sp.DEVNULL,
-            stderr=sp.DEVNULL,
-            start_new_session=True,
+    with locked():
+        if not shutil.which("nft"):
+            system.install("guard")
+        require(
+            "table inet r4_guard" not in sub(["nft", "list", "tables"]),
+            "An existing R4 table was found. No changes made.",
         )
-        nft_apply(data)
-    except BaseException:
-        sp.run(["nft", "delete", "table", "inet", "r4_guard"], capture_output=True)
-        pending.unlink(missing_ok=True)
-        raise
+        token = secrets.token_hex(16)
+        text(pending, token + "\n" + os.environ.get("SSH_CONNECTION", ""))
+        try:
+            sp.Popen(
+                [
+                    "/bin/sh",
+                    "-c",
+                    'sleep 120; if [ "$(head -n 1 /run/r4-guard-pending 2>/dev/null)" = "$1" ]; then nft delete table inet r4_guard; rm -f /run/r4-guard-pending; fi',
+                    "watch",
+                    token,
+                ],
+                stdin=sp.DEVNULL,
+                stdout=sp.DEVNULL,
+                stderr=sp.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+            nft_apply(data)
+        except BaseException:
+            sp.run(["nft", "delete", "table", "inet", "r4_guard"], capture_output=True)
+            pending.unlink(missing_ok=True)
+            raise
     table(("Firewall", "Rollback", "Action"), [("Trial", "120 seconds", "r4 confirm")])
     ok("Run r4 confirm in a new SSH session within 120 seconds.")
 
@@ -3476,12 +3499,15 @@ def security_menu():
             [("SSH", "6 failures in 10 min", "1 hour")],
         )
         if ask("Enable SSH login protection? [y/N]").lower() == "y":
-            protect()
-            ban_status()
+            with locked():
+                protect()
+                ban_status()
     elif v == "4" and ask("Remove R4 inbound restrictions? [y/N]").lower() == "y":
-        clear_guard()
+        with locked():
+            clear_guard()
     elif v == "5" and ask("Restore previous Fail2ban settings? [y/N]").lower() == "y":
-        unprotect()
+        with locked():
+            unprotect()
 
 
 REALM_HASH = {
@@ -3784,7 +3810,8 @@ def relay_menu():
                     )
                 )
             if ask(tr("Type REALM to confirm")) == "REALM":
-                enter_relay(routes)
+                with locked():
+                    enter_relay(routes)
             return
 
 
@@ -4133,8 +4160,11 @@ def menu():
                     "5": "tcp-status",
                     "6": "untune",
                 }[v]
-            with locked():
+            if name in ("security", "peers", "relay"):
                 action(name)
+            else:
+                with locked():
+                    action(name)
             ask(tr("Press Enter for the main menu"))
         except (EOFError, KeyboardInterrupt):
             logline("")
@@ -4263,6 +4293,8 @@ def main(args):
         if front_active():
             return field(tr("Realm routes"), len(relay_records()))
         return summary(root)
+    if name in ("security", "peers", "relay"):
+        return action(name)
     with locked():
         action(name)
 

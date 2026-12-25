@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.3](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.3/Reality443-v1.2.3.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.3/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.3)
+[Download v1.2.4](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.4/Reality443-v1.2.4.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.4/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.4)
 
 ## Install
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.3/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.4/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
