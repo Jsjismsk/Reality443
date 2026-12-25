@@ -87,6 +87,9 @@ class PlatformTests(unittest.TestCase):
                     )
                     self.assertIn("cake.py boot", m.system.oneshot("r443-cake"))
                     self.assertIn("input.nft", m.system.oneshot("r4-guard"))
+                    hop_unit = m.system.oneshot("r4-hy2-hop")
+                    self.assertIn("hy2-hop.nft", hop_unit)
+                    self.assertIn("r4_hy2_hop", hop_unit)
                     self.assertEqual(
                         m.system.service("demo", "status"),
                         ["systemctl", "is-active", "demo.service"],
@@ -169,7 +172,7 @@ class WebTests(unittest.TestCase):
         new = self.d / "custom.html"
         new.write_text("<h1>custom</h1>")
         self.mock(m, "choose", return_value="1")
-        self.mock(m, "ask", side_effect=[str(new), "y"] * 2)
+        self.mock(m, "ask", side_effect=[str(new), str(new)])
         self.mock(m, "page", side_effect=[RuntimeError("test"), None])
         with self.assertRaises(RuntimeError):
             m.site_menu()
@@ -187,7 +190,6 @@ class WebTests(unittest.TestCase):
 
     def test_restore(self):
         self.mock(m, "choose", return_value="2")
-        self.mock(m, "ask", return_value="y")
         self.mock(m, "page")
         m.site_menu()
         self.assertEqual(self.home.read_text(), m.SITE)

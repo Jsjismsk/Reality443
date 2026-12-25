@@ -34,7 +34,7 @@ class SecurityUI(unittest.TestCase):
         self.out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.mock = lambda *a, **kw: stack.enter_context(patch.object(*a, **kw))
         self.mock(m, "guard", self.guard)
-        self.mock(m, "pending", self.guard / "pending")
+        self.mock(m, "guard_unit", self.guard / "r4-guard")
         self.mock(m, "node_ready", return_value=False)
         self.mock(m, "front_active", return_value=False)
         self.mock(m, "ssh_ports", return_value={2222})
@@ -48,29 +48,41 @@ class SecurityUI(unittest.TestCase):
             m.sp, "Popen", side_effect=AssertionError("Unexpected background command")
         )
 
-    def test_preview_cancel_is_read_only(self):
+    def test_enable_guard_applies_immediately(self):
         self.mock(m, "security_dir")
+        self.mock(m, "LOCK_FILE", self.guard / "r443.lock")
+        self.mock(m, "_lock_depth", 0)
         self.mock(m.system, "exists", return_value=False)
-        self.mock(m, "ask", return_value="")
-        m.start_guard()
+        self.mock(m.system, "reload")
+        self.mock(m.system, "boot", return_value=["systemctl", "enable", "r4-guard.service"])
+        self.mock(m.shutil, "which", return_value="/usr/sbin/nft")
+        nft_apply = self.mock(m, "nft_apply")
+        self.mock(m, "sub", return_value="")
+        self.mock(m, "ask", side_effect=AssertionError("Unexpected confirmation prompt"))
+        with patch.object(m.os, "geteuid", return_value=0), patch.object(m.system, "validate"):
+            m.start_guard()
         result = self.out.getvalue()
         self.assertIn("Firewall preview", result)
         self.assertIn("2222", result)
         self.assertIn("SSH", result)
+        self.assertIn("Firewall enabled", result)
         self.assertNotIn("table inet", result)
         self.assertNotIn("policy drop", result)
-        self.assertFalse(m.pending.exists())
+        nft_apply.assert_called_once()
+        self.assertTrue((self.guard / "enabled").is_file())
+        self.assertTrue((self.guard / "input.nft").is_file())
+        self.assertTrue(m.guard_unit.is_file())
 
     def test_live_port_and_source_output(self):
         (self.guard / "enabled").touch()
         self.mock(m, "node_ready", return_value=True)
         cs = [
-            dict(type="socks5", port=1080, **{"r4-source": "2001:db8::/64"}),
-            dict(type="hysteria2", port=443),
+            dict(type="socks5", port=25080, **{"r4-source": "2001:db8::/64"}),
+            dict(type="hysteria2", port=34567, ports="40000-40199"),
         ]
         self.mock(m, "clients", return_value=cs)
         managed = m.ruleset({2222}, cs)
-        actual = managed.replace("udp dport { 443 }", "udp dport 443")
+        actual = managed.replace("udp dport { 34567 }", "udp dport 34567")
         self.mock(m, "sub", return_value=actual)
         m.firewall_status()
         result = self.out.getvalue()
@@ -81,9 +93,11 @@ class SecurityUI(unittest.TestCase):
             "TCP",
             "UDP",
             "2001:db8::/64",
-            "1080",
+            "25080",
             "SOCKS5",
+            "34567",
             "HY2",
+            "40000-40199",
         ):
             self.assertIn(label, result)
         for raw in ("policy drop", "dport", "r4_guard", "iifname", "sport 67"):
@@ -118,14 +132,14 @@ class SecurityUI(unittest.TestCase):
 
     def test_missing_dependencies_are_reported_separately(self):
         (self.guard / "ban.json").write_text('{"section":"r4-sshd"}')
-        m.pending.touch()
+        (self.guard / "enabled").touch()
         self.mock(
             m, "sub", side_effect=[FileNotFoundError("secret"), RuntimeError("secret")]
         )
         self.mock(m, "choose", return_value="1")
         m.security_menu()
         result = self.out.getvalue()
-        self.assertIn("Trial", result)
+        self.assertIn("Saved", result)
         self.assertEqual(result.count("Unavailable"), 2)
         self.assertNotIn("secret", result)
         self.assertNotIn("No active SSH bans", result)

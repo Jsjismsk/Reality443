@@ -28,9 +28,9 @@ class Profiles(unittest.TestCase):
         self.mock(m, "LANG_FILE", self.d / "lang")
         self.mock(m, "guard", self.d / "guard")
         self.mock(m, "relay", self.d / "relay")
-        self.mock(m, "pending", self.d / "pending")
         self.mock(m, "rc", return_value=0)
         self.mock(m, "sync_firewall")
+        self.mock(m, "sync_hy2_hop")
         self.mock(m.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid()))
         self.mock(m, "sub", side_effect=self.binary)
         self.make(self.d, "xhttp")
@@ -69,8 +69,16 @@ class Profiles(unittest.TestCase):
                 out = m.outbound(c)
                 server = json.loads((d / "xray.json").read_text())["inbounds"][0]
                 self.assertEqual(out["protocol"], server["protocol"])
-                self.assertEqual(u.port, m.DEFAULT.get(mode, 443))
-                if mode in m.DEFAULT:
+                if mode in ("hy2", "ss2022", "socks5"):
+                    self.assertGreaterEqual(u.port, m.HIGH_PORT_MIN)
+                    self.assertLessEqual(u.port, m.HIGH_PORT_MAX)
+                    self.assertNotEqual(u.port, 443)
+                elif mode == "enc":
+                    self.assertIn(u.port, m.HTTPS_PORTS)
+                    self.assertNotEqual(u.port, 443)
+                else:
+                    self.assertEqual(u.port, 443)
+                if mode in ("enc", "ss2022", "socks5"):
                     self.assertEqual(
                         u.scheme,
                         {"enc": "vless", "ss2022": "ss", "socks5": "socks5"}[mode],
@@ -83,6 +91,7 @@ class Profiles(unittest.TestCase):
                         u.username, server["settings"]["clients"][0]["auth"]
                     )
                     self.assertEqual(query["insecure"], ["0"])
+                    self.assertEqual(query["mport"], [c["ports"]])
                 elif mode == "xhttp":
                     self.assertEqual(query["security"], ["tls"])
                     path = server["streamSettings"]["xhttpSettings"]["path"]
@@ -147,13 +156,17 @@ class Profiles(unittest.TestCase):
                 m.add_peer(self.d, peer)
         self.assertEqual(m.records(self.d), [self.own, self.peer])
 
-    def test_cancel_role_change(self):
+    def test_role_switch_immediate(self):
         m.promote(self.d)
-        m.add_peer(self.d, self.peer)
-        self.mock(m, "ask", return_value="n")
+        m.add_peer(d=self.d, uri=self.peer)
+        self.mock(m, "ask", side_effect=AssertionError("Unexpected confirmation prompt"))
+        self.mock(m, "verify_feed")
         self.mock(m, "warn")
+        self.mock(m, "ok")
         m.switch()
-        self.assertEqual(m.records(self.d), [self.own, self.peer])
+        self.assertIsNone(m.feed(self.d))
+        m.switch()
+        self.assertEqual(m.records(self.d), [self.own])
 
     def test_link_one_line(self):
         result = subprocess.check_output(
@@ -190,28 +203,34 @@ class Profiles(unittest.TestCase):
             "ask",
             side_effect=[
                 "a.example.org",
-                "",
-                "",
-                "n",
-                "y",
+                "",  # listen port (default 443)
+                "",  # display name
+                "",  # relay host
+                "",  # exit ss
+                "n",  # tuning
                 "b.example.org",
+                "34567",  # hy2 listen port
+                "40000-40199",  # hy2 hop range
                 "🇺🇸美国-HY2",
                 "198.51.100.45",
                 "18443",
-                "y",
+                "ss://2022-blake3-aes-128-gcm:c2VjcmV0@203.0.113.9:35000",
             ],
         )
         with contextlib.redirect_stdout(io.StringIO()):
             m.wizard()
-            install.assert_called_once_with("a.example.org", "x25519", True)
+            install.assert_called_once_with("a.example.org", "x25519", True, port=443)
             m.wizard()
             install.assert_called_with(
                 "b.example.org",
                 "hy2",
                 False,
+                port=34567,
+                hop_range="40000-40199",
                 name="🇺🇸美国-HY2",
                 relay_host="198.51.100.45",
                 relay_port=18443,
+                exit_ss="ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206YzJWamNtVjA@203.0.113.9:35000",
             )
         self.assertEqual(choose.call_count, 5)
 
@@ -280,11 +299,23 @@ class Profiles(unittest.TestCase):
             for k in m.LABELS
             if k != "mlkem"
         ]
+        by_mode = {m.profile(c): c for c in cs}
         text = m.ruleset({2222}, cs)
         self.assertIn("table inet r4_guard", text)
         self.assertIn("policy drop", text)
-        self.assertIn("tcp dport { 80, 443, 1080, 2222, 8388, 8444 }", text)
-        self.assertIn("udp dport { 443, 8388 }", text)
+        expected_tcp = sorted(
+            {
+                80,
+                443,
+                2222,
+                by_mode["enc"]["port"],
+                by_mode["ss2022"]["port"],
+                by_mode["socks5"]["port"],
+            }
+        )
+        expected_udp = sorted({by_mode["hy2"]["port"], by_mode["ss2022"]["port"]})
+        self.assertIn("tcp dport { " + ", ".join(map(str, expected_tcp)) + " }", text)
+        self.assertIn("udp dport { " + ", ".join(map(str, expected_udp)) + " }", text)
         self.assertNotIn("flush ruleset", text)
         self.assertNotIn("18443", text)
         self.assertIn("ipv6-icmp", text)
@@ -305,14 +336,16 @@ class Profiles(unittest.TestCase):
 
     def test_remote_socks(self):
         c, ib = m.make_pair("local.example.org", "xray", "socks5")
+        p = c["port"]
+        self.assertGreaterEqual(p, m.HIGH_PORT_MIN)
         self.assertIn(ib["listen"], ("::", "0.0.0.0"))
         self.assertEqual(ib["settings"]["auth"], "password")
         self.assertTrue(ib["settings"]["accounts"][0]["pass"])
-        self.assertIn("1080", m.ruleset({2222}, [c]))
+        self.assertIn(str(p), m.ruleset({2222}, [c]))
         c["r4-source"] = "2001:db8::/64"
         rules = m.ruleset({2222}, [c])
-        self.assertIn("ip6 saddr 2001:db8::/64 tcp dport 1080 accept", rules)
-        self.assertNotIn("443, 1080", rules)
+        self.assertIn(f"ip6 saddr 2001:db8::/64 tcp dport {p} accept", rules)
+        self.assertNotIn(f"443, {p}", rules)
 
     def test_add_delete_local(self):
         d = self.d
@@ -323,7 +356,7 @@ class Profiles(unittest.TestCase):
             f = d / key
             f.write_text("initial")
             self.mock(m, key, f)
-        for f in ["reload_node", "summary", "verify_feed", "sync_firewall"]:
+        for f in ["reload_node", "summary", "verify_feed", "sync_firewall", "sync_hy2_hop"]:
             self.mock(m, f)
         self.mock(m.shutil, "chown")
         self.mock(
@@ -333,10 +366,15 @@ class Profiles(unittest.TestCase):
         )
         m.change_protocol("x25519", None)
         self.assertEqual(m.records(d)[1:], [self.own, self.peer])
+        # Second REALITY auto-uses alternate HTTPS port when 443 is busy.
+        self.assertNotEqual(m.client(d)["port"], 443)
         m.change_protocol("ss2022", None)
-        with self.assertRaises(RuntimeError):
-            m.change_protocol("ss2022", None)
+        first_ss_port = m.client(d)["port"]
+        m.change_protocol("ss2022", None)
+        second_ss_port = m.client(d)["port"]
+        self.assertNotEqual(first_ss_port, second_ss_port)
         self.assertEqual(m.peers_of(d), [self.peer])
+        m.change_protocol(None, 0)
         m.change_protocol(None, 0)
         m.change_protocol(None, 0)
         self.assertEqual(m.records(d), [self.own, self.peer])
@@ -355,14 +393,11 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             m.main(["sub"])
 
-    def test_firewall_requires_second_session(self):
-        p = self.d / "pending"
-        p.write_text("random\nsame connection")
-        self.mock(m, "pending", p)
-        with patch.dict(os.environ, {"SSH_CONNECTION": "same connection"}):
-            with self.assertRaises(RuntimeError):
-                m.confirm_guard()
-        self.assertTrue(p.exists())
+    def test_confirm_command_removed(self):
+        self.assertFalse(hasattr(m, "confirm_guard"))
+        self.assertFalse(hasattr(m, "pending"))
+        with self.assertRaisesRegex(RuntimeError, "Unknown action"):
+            m.action("confirm")
 
     def test_uninstall_in_temporary_filesystem(self):
         base = self.d / "testroot"
@@ -390,7 +425,7 @@ class Profiles(unittest.TestCase):
             m.system, "path", side_effect=lambda name: location("/etc/init.d", name)
         )
         self.mock(m.system, "reload")
-        self.mock(m, "ask", return_value="UNINSTALL")
+        self.mock(m, "ask", side_effect=AssertionError("Unexpected confirmation prompt"))
         self.mock(m, "forget")
         self.mock(m, "remove_user")
         undo = self.mock(m, "disable_net")
@@ -666,8 +701,8 @@ rules:
             relay_host="198.51.100.45",
             relay_port=18443,
         )
-        self.assertEqual(ib_enc["port"], 8444)
-        self.assertEqual(m.outbound(c_enc)["settings"]["port"], 8444)
+        self.assertEqual(ib_enc["port"], 2053)
+        self.assertEqual(m.outbound(c_enc)["settings"]["port"], 2053)
         self.assertIn("@198.51.100.45:18443?", m.link_for(c_enc))
         ym_enc = m.render_mihomo_yaml([m.mihomo_proxy_from_client(c_enc)])
         self.assertIn('server: "198.51.100.45"', ym_enc)
@@ -723,17 +758,208 @@ rules:
                     self.assertEqual(m._lock_depth, 2)
         self.assertEqual(m._lock_depth, 0)
 
-        def check_unlocked(_prompt):
+        def check_unlocked(_title, _options):
             with open(lock_path, "a") as fh:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return ""
+            return "2"
 
-        self.mock(m, "choose", return_value="2")
+        (self.d / "guard").mkdir(exist_ok=True)
+        self.mock(m, "choose", side_effect=check_unlocked)
         self.mock(m, "security_dir")
         self.mock(m.system, "exists", return_value=False)
+        self.mock(m.system, "reload")
+        self.mock(m.system, "boot", return_value=["systemctl", "enable", "r4-guard.service"])
+        self.mock(m.shutil, "which", return_value="/usr/sbin/nft")
+        self.mock(m, "guard_unit", self.d / "r4-guard")
+        self.mock(m, "node_ready", return_value=False)
+        self.mock(m, "nft_apply")
+        self.mock(m, "sub", return_value="")
         self.mock(m, "ssh_ports", return_value={22})
-        self.mock(m, "ask", side_effect=check_unlocked)
-        m.security_menu()
+        self.mock(m, "ask", side_effect=AssertionError("Unexpected confirmation prompt"))
+        with patch.object(m.os, "geteuid", return_value=0), patch.object(m.system, "validate"):
+            m.security_menu()
+
+    def test_landing_ss2022_routing_and_privacy(self):
+        import base64
+
+        sip002_user = (
+            base64.urlsafe_b64encode(b"2022-blake3-aes-128-gcm:c2VjcmV0LWtleS0xMjM0NQ==")
+            .decode()
+            .rstrip("=")
+        )
+        p_enc = m.make_pair(
+            "ix.example.org",
+            "xray",
+            "enc",
+            port=2053,
+            relay_host="198.51.100.10",
+            relay_port=18443,
+            exit_ss=f"ss://{sip002_user}@203.0.113.20:35000#JP-Exit",
+        )
+        p_socks = m.make_pair(
+            "ix.example.org",
+            "xray",
+            "socks5",
+            port=31080,
+            source="198.51.100.0/24",
+            exit_ss="ss://2022-blake3-aes-128-gcm:c2VjcmV0LWtleS0xMjM0NQ%3D%3D@[2001:db8::99]:35001",
+        )
+        p_vless = m.make_pair(
+            "ix.example.org",
+            "xray",
+            "x25519",
+            port=443,
+            exit_ss=f"ss://{sip002_user}@exit.example.org:35002",
+        )
+        out = self.d / "landing"
+        out.mkdir()
+        m.render(out, "ix.example.org", "xray", [p_enc, p_socks, p_vless])
+        xray_cfg = json.loads((out / "xray.json").read_text())
+        out_by_tag = {o["tag"]: o for o in xray_cfg["outbounds"]}
+        self.assertEqual(out_by_tag["exit-enc-2053"]["protocol"], "shadowsocks")
+        self.assertEqual(out_by_tag["exit-enc-2053"]["settings"]["address"], "203.0.113.20")
+        self.assertEqual(out_by_tag["exit-enc-2053"]["settings"]["port"], 35000)
+        self.assertEqual(out_by_tag["exit-socks5-31080"]["settings"]["address"], "2001:db8::99")
+        self.assertEqual(out_by_tag["exit-x25519"]["settings"]["address"], "exit.example.org")
+        rules = xray_cfg["routing"]["rules"]
+        self.assertIn({"inboundTag": ["enc-2053"], "outboundTag": "exit-enc-2053"}, rules)
+        self.assertIn(
+            {
+                "inboundTag": ["socks5-31080"],
+                "source": ["127.0.0.1/32", "::1/128", "198.51.100.0/24"],
+                "outboundTag": "exit-socks5-31080",
+            },
+            rules,
+        )
+        self.assertIn({"inboundTag": ["socks5-31080"], "outboundTag": "deny"}, rules)
+
+        # Ensure r4-exit-ss is never leaked into client links or Mihomo YAML.
+        sub_yaml = m.render_mihomo_yaml(
+            [m.mihomo_proxy_from_client(c) for c in m.clients(out)]
+        )
+        self.assertNotIn("r4-exit-ss", sub_yaml)
+        self.assertNotIn("203.0.113.20", sub_yaml)
+        self.assertNotIn("2001:db8::99", sub_yaml)
+        self.assertNotIn("exit.example.org", sub_yaml)
+        self.assertNotIn("203.0.113.20", (out / "client.txt").read_text())
+
+        # Facts displays sanitized landing target without leaking credentials.
+        buf = io.StringIO()
+        with (
+            patch.object(m, "root", out),
+            patch.object(
+                m.shutil, "get_terminal_size", return_value=os.terminal_size((160, 24))
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
+            m.facts(out)
+        flat = "".join(
+            ch for ch in buf.getvalue() if ch not in "│┌┐└┘├┤┬┴─ \n"
+        )
+        self.assertIn("SS2022", flat)
+        self.assertIn("203.0.113.20:35000", flat)
+        self.assertIn("[2001:db8::99]:35001", flat)
+        self.assertIn("exit.example.org:35002", flat)
+        self.assertNotIn("c2VjcmV0", flat)
+
+        # set_protocol_exit sets and clears cleanly.
+        self.mock(m, "root", out)
+        self.mock(m, "reload_node")
+        self.mock(m, "preflight")
+        self.mock(m.grp, "getgrgid", return_value=SimpleNamespace(gr_name="r443x"))
+        m.set_protocol_exit(0, "")
+        self.assertNotIn("r4-exit-ss", m.clients(out)[0])
+        m.set_protocol_exit(0, f"ss://{sip002_user}@203.0.113.55:35555")
+        updated_cfg = json.loads((out / "xray.json").read_text())
+        updated_out = {o["tag"]: o for o in updated_cfg["outbounds"]}["exit-enc-2053"]
+        self.assertEqual(updated_out["settings"]["address"], "203.0.113.55")
+        self.assertEqual(updated_out["settings"]["port"], 35555)
+
+    def test_vless_auto_https_port_and_multi_instance(self):
+        p1 = m.make_pair("multi.example.org", "xray", "x25519", port=443)
+        p2 = m.make_pair("multi.example.org", "xray", "x25519", port=2053)
+        p3 = m.make_pair("multi.example.org", "xray", "xhttp", port=2083)
+        p4 = m.make_pair("multi.example.org", "xray", "enc", port=2087)
+        self.assertTrue(m.has_reality_443([p1[0], p2[0], p3[0], p4[0]]))
+        self.assertTrue(m.needs_cert([p1[0], p2[0], p3[0], p4[0]]))
+        self.assertEqual(m.xray_user([p1[0], p2[0], p3[0], p4[0]]), "r443web")
+        self.assertEqual(p3[1]["streamSettings"]["security"], "tls")
+        out = self.d / "multi"
+        out.mkdir()
+        m.render(out, "multi.example.org", "xray", [p1, p2, p3, p4])
+        cfg = json.loads((out / "xray.json").read_text())
+        tags = [ib["tag"] for ib in cfg["inbounds"]]
+        self.assertEqual(len(tags), len(set(tags)))
+        self.assertEqual(tags, ["x25519", "x25519-2053", "xhttp-2083", "enc-2087"])
+        # Non-443 XHTTP does not add Caddy reverse_proxy block.
+        self.assertNotIn("reverse_proxy", (out / "Caddyfile").read_text())
+        # Retarget updates direct-TLS XHTTP cert path too.
+        retargeted = m.retarget([p1, p2, p3, p4], "multi.example.org", "new.example.org")
+        cert_file = retargeted[2][1]["streamSettings"]["tlsSettings"]["certificates"][0]["certificateFile"]
+        self.assertIn("/new.example.org/new.example.org.crt", cert_file)
+
+        # protocol_options auto-picks next HTTPS port when 443 is already taken by VLESS.
+        self.mock(m, "port_is_free", return_value=True)
+        self.mock(m, "ask", return_value="")
+        opts = m.protocol_options("x25519", existing=[p1[0]])
+        self.assertEqual(opts["port"], 2053)
+        opts2 = m.protocol_options("xhttp", existing=[p1[0], p2[0]])
+        self.assertEqual(opts2["port"], 2083)
+
+    def test_hy2_port_hopping_and_high_random_ports(self):
+        c, ib = m.make_pair("hop.example.org", "xray", "hy2")
+        self.assertGreaterEqual(c["port"], m.HIGH_PORT_MIN)
+        self.assertLessEqual(c["port"], m.HIGH_PORT_MAX)
+        self.assertNotEqual(c["port"], 443)
+        self.assertRegex(c["ports"], r"^\d+-\d+$")
+        a, b = map(int, c["ports"].split("-"))
+        self.assertEqual(b - a + 1, m.HOP_SPAN)
+        self.assertFalse(a <= c["port"] <= b)
+        self.assertIn(f"&mport={c['ports']}", m.link_for(c))
+        ym = m.render_mihomo_yaml([m.mihomo_proxy_from_client(c)])
+        self.assertIn(f'ports: "{c["ports"]}"', ym)
+
+        nft = m.hy2_hop_ruleset([c])
+        self.assertIn("table inet r4_hy2_hop", nft)
+        self.assertIn(
+            f'iifname != "lo" udp dport {c["ports"]} redirect to :{c["port"]}', nft
+        )
+
+        # Relay strips mport / ports so clients do not hop against a single-port front-end.
+        c_rel, _ = m.make_pair(
+            "hop.example.org",
+            "xray",
+            "hy2",
+            port=34567,
+            hop_range="40000-40199",
+            relay_host="198.51.100.45",
+            relay_port=34567,
+        )
+        self.assertNotIn("mport=", m.link_for(c_rel))
+        ym_rel = m.render_mihomo_yaml([m.mihomo_proxy_from_client(c_rel)])
+        self.assertNotIn("ports:", ym_rel)
+
+        # Validation rejects invalid hop ranges and ranges containing the listen port.
+        self.assertEqual(m.parse_hop_range("-"), "")
+        with self.assertRaises(RuntimeError):
+            m.parse_hop_range("30000-30100", listen_port=30050)
+        with self.assertRaises(RuntimeError):
+            m.parse_hop_range("8400-8500")
+        with self.assertRaises(RuntimeError):
+            m.parse_hop_range("30000-50000")
+
+    def test_realm_interactive_same_port_no_confirm(self):
+        self.mock(m, "LOCK_FILE", self.d / "r443.lock")
+        self.mock(m, "_lock_depth", 0)
+        self.mock(m, "relay_records", return_value=[])
+        self.mock(m, "choose", side_effect=["1", "3"])
+        self.mock(m, "ask", side_effect=["198.51.100.10", "2053"])
+        enter = self.mock(m, "enter_relay")
+        with patch.object(m.os, "geteuid", return_value=0), patch.object(m.system, "validate"):
+            m.relay_menu()
+        enter.assert_called_once_with(
+            [{"host": "198.51.100.10", "remote": 2053, "port": 2053, "tcp": True, "udp": True}]
+        )
 
 
 

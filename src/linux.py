@@ -270,6 +270,10 @@ WantedBy=multi-user.target
             order = "After=nftables.service firewalld.service\nBefore=r443-web.service r443-xray.service r4-relay.service"
             nft = shutil.which("nft") or "/usr/sbin/nft"
             commands = f"ExecStart={nft} -f /etc/r4-security/input.nft\nExecStop=-{nft} delete table inet r4_guard"
+        elif name == "r4-hy2-hop":
+            order = "After=nftables.service firewalld.service r4-guard.service\nBefore=r443-xray.service"
+            nft = shutil.which("nft") or "/usr/sbin/nft"
+            commands = f"ExecStart={nft} -f /opt/reality443/hy2-hop.nft\nExecStop=-{nft} delete table inet r4_hy2_hop"
         else:
             raise ValueError(name)
         return f"""# Managed by Reality443

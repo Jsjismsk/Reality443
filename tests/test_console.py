@@ -32,7 +32,6 @@ class Console(unittest.TestCase):
         self.mock(m, "rc", return_value=0)
         self.mock(m, "guard", self.temp / "security")
         self.mock(m, "relay", self.temp / "relay")
-        self.mock(m, "pending", self.temp / "pending")
         self.mock(m, "sub", return_value="")
 
     def test_locale_persistence(self):
@@ -67,6 +66,7 @@ class Console(unittest.TestCase):
             self.assertIn("r4 lang", output)
             self.assertNotIn("\033", output)
             self.assertIn("r4 tune-fq", output)
+            self.assertNotIn("confirm", output.lower())
 
     def test_menu_state(self):
         with patch.object(m, "ask", return_value="0"):
