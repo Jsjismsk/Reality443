@@ -481,6 +481,78 @@ class Profiles(unittest.TestCase):
             self.assertEqual(got, target_file)
             dl.assert_not_called()
 
+    def test_v2_unit_absolute_paths_openrc_and_systemd(self):
+        from src.linux import Linux
+
+        with patch.object(m, "system", Linux("alpine")):
+            u = m.unit("r4-controller", "/usr/local/bin/r4-controller", "--data-dir /opt/reality443/controller", "root")
+            self.assertIn('command="/usr/local/bin/r4-controller"', u)
+            self.assertNotIn("/opt/reality443//usr/local/bin", u)
+
+        with patch.object(m, "system", Linux("ubuntu")):
+            ctrl_u = m.unit("r4-controller", "/usr/local/bin/r4-controller", "--data-dir /opt/reality443/controller", "root")
+            self.assertIn("ExecStart=/usr/local/bin/r4-controller", ctrl_u)
+            self.assertIn("CapabilityBoundingSet=CAP_NET_BIND_SERVICE", ctrl_u)
+            ag_u = m.unit("r4-agent", "/usr/local/bin/r4-agent", "--data-dir /opt/reality443/agent", "root")
+            self.assertIn("ExecStart=/usr/local/bin/r4-agent", ag_u)
+            self.assertNotIn("CapabilityBoundingSet", ag_u)
+            self.assertNotIn("NoNewPrivileges", ag_u)
+
+    def test_controller_and_agent_idempotent_install(self):
+        from src.linux import Linux
+
+        ctrl_dir = self.d / "controller"
+        ag_dir = self.d / "agent"
+        unit_dir = self.d / "units"
+        unit_dir.mkdir()
+        ctrl_bin = self.d / "r4-controller"
+        ag_bin = self.d / "r4-agent"
+        ctrl_bin.write_text("#!/bin/sh\n")
+        ag_bin.write_text("#!/bin/sh\n")
+        fake_caddy = ctrl_dir / "caddy"
+        ctrl_dir.mkdir()
+        fake_caddy.write_text("#!/bin/sh\n")
+
+        sys_mock = Linux("ubuntu")
+        with (
+            patch.object(m, "system", sys_mock),
+            patch.object(sys_mock, "path", side_effect=lambda name: unit_dir / f"{name}.service"),
+            patch.object(sys_mock, "reload"),
+            patch.object(sys_mock, "boot", return_value=["true"]),
+            patch.object(m, "CONTROLLER_DIR", ctrl_dir),
+            patch.object(m, "AGENT_DIR", ag_dir),
+            patch.object(m, "CONTROLLER_BIN", ctrl_bin),
+            patch.object(m, "AGENT_BIN", ag_bin),
+            patch.object(m.platform, "machine", return_value="x86_64"),
+            patch.object(m, "ensure_v2_binary", side_effect=lambda k: ctrl_bin if k == "r4-controller" else ag_bin),
+            patch.object(m, "node_ready", return_value=False),
+            patch.object(m, "sub", return_value="Panel path: /r4-abc123\n"),
+            patch.object(m.sp, "run", return_value=SimpleNamespace(returncode=0)),
+            patch.object(m, "choose", side_effect=["1", "1", "1", "1"]),
+            patch.object(
+                m,
+                "ask",
+                side_effect=[
+                    "lax2.example.com", "9443", "9444", "",
+                    "lax2.example.com", "9443", "9444", "ValidPass!1",
+                    "203.0.113.5", "",
+                    "", "wss://lax2.example.com:9444",
+                ],
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            # Running both installers twice in a row must overwrite idempotently without FileExistsError.
+            m.controller_menu()
+            m.controller_menu()
+            self.assertIn("lax2.example.com", (ctrl_dir / "Caddyfile").read_text())
+            self.assertIn("/r4-abc123*", (ctrl_dir / "Caddyfile").read_text())
+            self.assertTrue((unit_dir / "r4-controller.service").is_file())
+            self.assertTrue((unit_dir / "r4-controller-web.service").is_file())
+
+            m.agent_menu()
+            m.agent_menu()
+            self.assertIn("--mode reverse", (unit_dir / "r4-agent.service").read_text())
+
     def test_change_domain_failed_download_and_resume(self):
         d = self.d
         m.promote(d)

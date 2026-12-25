@@ -33,7 +33,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -899,11 +899,12 @@ def setupuser(name):
 
 
 def unit(name, program, args, user):
+    exe = str(program) if str(program).startswith("/") else str(root / program)
     if system.systemd:
-        return system.process(name, str(root / program), args, user)
+        return system.process(name, exe, args, user)
     return f'''#!/sbin/openrc-run
 description="Reality443 {program}"
-command="/opt/reality443/{program}"
+command="{exe}"
 command_args="{args}"
 command_user="{user}:{user}"
 command_background="yes"
@@ -3740,6 +3741,11 @@ def ensure_v2_binary(kind):
     return target
 
 
+def _validate_port_str(val, label):
+    require(val.isdigit() and 1 <= int(val) <= 65535, f"Invalid {label}: {val}")
+    return int(val)
+
+
 def ensure_controller_caddy(domain, port, panel_path):
     arch = platform.machine()
     _, _, c_arch, c_hash = artifacts[arch]
@@ -3764,7 +3770,7 @@ def ensure_controller_caddy(domain, port, panel_path):
     www.mkdir(parents=True, exist_ok=True)
     state.mkdir(parents=True, exist_ok=True)
     www.chmod(0o755)
-    text(www / "index.html", SITE, 0o644)
+    atomic(www / "index.html", SITE.encode("utf-8"), 0o644)
     pp = "/" + panel_path.strip("/")
     caddyfile = f"""{{
     admin off
@@ -3802,17 +3808,27 @@ https://{domain} {{
 }}
 """
     cfg_path = CONTROLLER_DIR / "Caddyfile"
-    text(cfg_path, caddyfile, 0o644)
-    sub([str(caddy_bin), "validate", "--config", str(cfg_path), "--adapter", "caddyfile"])
+    atomic(cfg_path, caddyfile.encode("utf-8"), 0o644)
+    env = dict(os.environ, XDG_CONFIG_HOME=str(state), XDG_DATA_HOME=str(state))
+    vr = sp.run(
+        [str(caddy_bin), "validate", "--config", str(cfg_path), "--adapter", "caddyfile"],
+        capture_output=True,
+        timeout=30,
+        env=env,
+    )
+    require(vr.returncode == 0, "Caddyfile validation failed.")
     unit_file = system.path("r4-controller-web")
-    text(
+    atomic(
         unit_file,
-        unit("r4-controller-web", str(caddy_bin), f"run --config {cfg_path} --adapter caddyfile", "root"),
+        unit("r4-controller-web", str(caddy_bin), f"run --config {cfg_path} --adapter caddyfile", "root").encode("utf-8"),
         0o644 if system.systemd else 0o755,
     )
     system.reload()
     sub(system.boot("r4-controller-web", True))
-    rc("r4-controller-web", "restart", True)
+    require(
+        rc("r4-controller-web", "restart", True) == 0,
+        "r4-controller-web failed to start. Check /var/log/r4-controller-web.log.",
+    )
 
 
 def controller_menu():
@@ -3829,11 +3845,14 @@ def controller_menu():
     if choice == "1":
         ctrl_bin = ensure_v2_binary("r4-controller")
         domain = host(ask("Domain for Controller HTTPS entry (e.g. panel.example.com)"))
-        port = ask("Loopback listen port [9443]") or "9443"
-        agent_port = ask("Reverse mTLS Agent port [9444]") or "9444"
+        port = str(_validate_port_str(ask("Loopback listen port [9443]") or "9443", "loopback listen port"))
+        agent_port = str(_validate_port_str(ask("Reverse mTLS Agent port [9444]") or "9444", "reverse mTLS Agent port"))
         admin_pass = ask("Initial admin password (leave blank to auto-generate)")
         if not admin_pass:
             admin_pass = secrets.token_urlsafe(14)
+        require(len(admin_pass) >= 8, "Admin password must be at least 8 characters.")
+        CONTROLLER_DIR.parent.mkdir(parents=True, exist_ok=True)
+        CONTROLLER_DIR.parent.chmod(0o755)
         CONTROLLER_DIR.mkdir(parents=True, exist_ok=True)
         CONTROLLER_DIR.chmod(0o700)
         env = dict(os.environ, R4_ADMIN_PASSWORD=admin_pass)
@@ -3854,10 +3873,17 @@ def controller_menu():
             f"--agent-listen 0.0.0.0:{agent_port} "
             f"--public-agent-url wss://{domain}:{agent_port}"
         )
-        text(unit_file, unit("r4-controller", str(ctrl_bin), args, "root"), 0o644 if system.systemd else 0o755)
+        atomic(
+            unit_file,
+            unit("r4-controller", str(ctrl_bin), args, "root").encode("utf-8"),
+            0o644 if system.systemd else 0o755,
+        )
         system.reload()
         sub(system.boot("r4-controller", True))
-        rc("r4-controller", "restart", True)
+        require(
+            rc("r4-controller", "restart", True) == 0,
+            "r4-controller failed to start. Check /var/log/r4-controller.log.",
+        )
         if not node_ready():
             try:
                 ensure_controller_caddy(domain, port, panel_path)
@@ -3903,6 +3929,8 @@ def agent_menu():
         ep = ask("Public IP or domain for direct mode (leave blank for reverse-only)")
         ctrl_url = ask("Controller WSS URL for reverse mode (e.g. wss://panel.example.com:9444)")
         mode = "both" if ep and ctrl_url else ("reverse" if ctrl_url else "direct")
+        AGENT_DIR.parent.mkdir(parents=True, exist_ok=True)
+        AGENT_DIR.parent.chmod(0o755)
         AGENT_DIR.mkdir(parents=True, exist_ok=True)
         AGENT_DIR.chmod(0o700)
         args = f"--data-dir {AGENT_DIR} --mode {mode}"
@@ -3911,10 +3939,17 @@ def agent_menu():
         if ctrl_url:
             args += f" --controller-url {ctrl_url}"
         unit_file = system.path("r4-agent")
-        text(unit_file, unit("r4-agent", str(ag_bin), args, "root"), 0o644 if system.systemd else 0o755)
+        atomic(
+            unit_file,
+            unit("r4-agent", str(ag_bin), args, "root").encode("utf-8"),
+            0o644 if system.systemd else 0o755,
+        )
         system.reload()
         sub(system.boot("r4-agent", True))
-        rc("r4-agent", "restart", True)
+        require(
+            rc("r4-agent", "restart", True) == 0,
+            "r4-agent failed to start. Check /var/log/r4-agent.log.",
+        )
         ok("Agent service configured and started.")
         logline(sub([str(ag_bin), "--data-dir", str(AGENT_DIR), "--print-registration"]).rstrip())
     elif choice == "2":
@@ -3949,7 +3984,7 @@ def service_menu():
     elif choice == "3":
         action("check")
     elif choice == "4":
-        for svc in ("r4-controller", "r4-agent", "r443-xray", "r443-web", "r4-relay"):
+        for svc in ("r4-controller", "r4-controller-web", "r4-agent", "r443-xray", "r443-web", "r4-relay"):
             if system.exists(svc):
                 rc(svc, "restart", True)
                 field(svc, "restarted", "green")

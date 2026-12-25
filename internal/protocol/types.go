@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the R4 v2.0 release identifier.
-const Version = "2.0.0"
+const Version = "2.0.1"
 
 // NodeRole describes the operational role of a managed server.
 type NodeRole string
