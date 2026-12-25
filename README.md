@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.4](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.4/Reality443-v1.2.4.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.4/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.4)
+[Download v1.2.5](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.5/Reality443-v1.2.5.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.5/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.5)
 
 ## Install
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.4/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.5/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -66,7 +66,9 @@ Changing a protocol briefly restarts the services. R4 preserves credentials for 
 | `r4 sub` | On a primary, print the HTTPS subscription URL. |
 | `r4 role` | Promote or demote this node. |
 
-Copy each desired peer URI into the primary. The primary stores peer entries privately in `peers.txt` and publishes a **Mihomo / Clash Verge YAML** subscription (`proxies`, `proxy-groups`, `rules`) that always includes all of the primary node's own local protocols plus every added peer. Run `r4 sub` on an existing v1.2.1/v1.2.2 primary to automatically migrate its legacy Base64 feed to Mihomo YAML without changing the URL. If a peer changes, remove the old entry and add the new one.
+Copy each desired peer URI into the primary. The primary stores peer entries privately in `peers.txt` and publishes a **Mihomo / Clash Verge YAML** subscription (`dns` with fake-ip + DoH + `nameserver-policy`, `hosts`, `profile`, `tun`, `proxies`, `proxy-groups` with `include-all: true`, and `rules`) that always includes all of the primary node's own local protocols plus every added peer. Run `r4 sub` on an existing v1.2.1/v1.2.2 primary to automatically migrate its legacy Base64 feed to Mihomo YAML without changing the URL. If a peer changes, remove the old entry and add the new one.
+
+You can customize any subscription setting in `/opt/reality443/sub-override.yaml` (e.g. `nano /opt/reality443/sub-override.yaml`, or `r4 sub-override` / menu **`9 → 7`**), including custom `dns`, `nameserver-policy`, `hosts`, `proxy-groups`, `rules`, `tun`, or extra manual `proxies:`. On systemd hosts, `r443-sub.path` automatically rebuilds the subscription file the moment you save; on Alpine/OpenRC run `r4 sub-sync` after editing. Every protocol install, add, or replace prompt also lets you set a custom display name (Unicode/emoji supported) and an optional **front-end relay IP/domain + port** (reflected in both `r4 link` and Mihomo YAML subscriptions while keeping local listeners and TLS/SNI intact). Use `r4 protocol` → **`5`** to rename a protocol or **`6`** to set/clear its front-end relay without restarting Xray or Caddy.
 
 Demoting a primary revokes its subscription URL and deletes the peer list. Local credentials remain intact. Promoting it again generates a new URL with only the local protocols. Clients can retain previously downloaded credentials. Replace any exposed credentials separately.
 

@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -250,9 +250,34 @@ def profile(c):
     return "mlkem" if len(c.get("encryption", "")) > 1000 else "x25519"
 
 
+def _clean_relay_host(val):
+    s = (val or "").strip()
+    if not s:
+        return ""
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1].strip()
+    try:
+        return str(ipaddress.ip_address(s))
+    except ValueError:
+        return host(s)
+
+
+def _export_endpoint(client):
+    rh = _clean_relay_host(client.get("r4-relay-host"))
+    addr = rh or host(client["server"])
+    port = int(client.get("r4-relay-port") or client["port"])
+    require(1 <= port <= 65535, tr("Invalid client port."))
+    return addr, port
+
+
+def _format_netloc(addr, port):
+    return (f"[{addr}]" if ":" in addr else addr) + ":" + str(int(port))
+
+
 def link_for(client):
     kind = profile(client)
-    endpoint = host(client["server"]) + ":" + str(int(client["port"]))
+    export_host, export_port = _export_endpoint(client)
+    endpoint = _format_netloc(export_host, export_port)
     name = "#" + urllib.parse.quote(client["name"], safe="")
     if kind == "enc":
         args = dict(type="tcp", security="none", encryption=client["encryption"])
@@ -342,9 +367,8 @@ def vless_uri(client):
         and client["tls"] is True,
         tr("Client configuration type mismatch."),
     )
-    address = host(client["server"])
-    port = int(client["port"])
-    require(1 <= port <= 65535, tr("Invalid client port."))
+    export_host, port = _export_endpoint(client)
+    address = f"[{export_host}]" if ":" in export_host else export_host
     uid = str(uuid.UUID(client["uuid"]))
     reality = client["reality-opts"]
     args = {
@@ -444,7 +468,23 @@ def bind_address():
     return "0.0.0.0"
 
 
-def make_pair(domain, xray, mode, port=None, source=""):
+def _clean_display_name(val):
+    s = (val or "").strip()
+    if not s:
+        return ""
+    require(
+        len(s) <= 128
+        and not any(
+            ord(c) < 32 or ord(c) == 127 or c in "\u0085\u2028\u2029" for c in s
+        ),
+        tr("Invalid display name."),
+    )
+    return s
+
+
+def make_pair(
+    domain, xray, mode, port=None, source="", name="", relay_host="", relay_port=None
+):
     require(mode in LABELS, tr("Unsupported protocol."))
     path = "/transfer/" + secrets.token_hex(12)
     uid = str(uuid.uuid4())
@@ -545,6 +585,7 @@ def make_pair(domain, xray, mode, port=None, source=""):
                 "h-max-reusable-secs": "1800-3000",
                 "h-keep-alive-period": 30,
             },
+            "x-padding-bytes": "100-1000",
         }
         inbound = {
             "tag": "xhttp",
@@ -636,11 +677,27 @@ def make_pair(domain, xray, mode, port=None, source=""):
         if mode == "xhttp":
             sockopt["trustedXForwardedFor"] = ["127.0.0.1", "::1"]
         inbound["streamSettings"]["sockopt"] = sockopt
+    custom_name = _clean_display_name(name)
+    if custom_name:
+        client["name"] = custom_name
+    rh = _clean_relay_host(relay_host)
+    if rh:
+        rp = int(relay_port or client["port"])
+        require(1 <= rp <= 65535, tr("Invalid client port."))
+        client["r4-relay-host"] = rh
+        client["r4-relay-port"] = rp
     return client, inbound
 
 
-def generate(d, domain, xray, mode="x25519", port=None, source=""):
-    render(d, domain, xray, [make_pair(domain, xray, mode, port, source)])
+def generate(
+    d, domain, xray, mode="x25519", port=None, source="", name="", relay_host="", relay_port=None
+):
+    render(
+        d,
+        domain,
+        xray,
+        [make_pair(domain, xray, mode, port, source, name, relay_host, relay_port)],
+    )
 
 
 def render(d, domain, xray, items, isolated=True):
@@ -1630,7 +1687,7 @@ def check_dns(domain):
     return sorted(ips)
 
 
-def install(domain, mode, primary, port=None, source=""):
+def install(domain, mode, primary, port=None, source="", name="", relay_host="", relay_port=None):
     system.validate()
     require(
         platform.machine() in artifacts,
@@ -1659,7 +1716,7 @@ def install(domain, mode, primary, port=None, source=""):
         d = Path(tmp) / "service"
         d.mkdir()
         fetch(d)
-        generate(d, domain, d / "xray", mode, port, source)
+        generate(d, domain, d / "xray", mode, port, source, name, relay_host, relay_port)
         (d / "state").mkdir(mode=0o700)
         prepare_caddy(d, d / "caddy")
         available(mode, port)
@@ -1916,6 +1973,12 @@ def _strip_conflicting_xmux(reuse):
 def mihomo_proxy_from_client(c):
     p = copy.deepcopy(c)
     p.pop("r4-source", None)
+    rh = _clean_relay_host(p.pop("r4-relay-host", ""))
+    rp = p.pop("r4-relay-port", None)
+    if rh:
+        p["server"] = rh
+        if rp:
+            p["port"] = int(rp)
     if p.get("encryption") in ("", "none"):
         p.pop("encryption", None)
     if isinstance(p.get("xhttp-opts"), dict) and "reuse-settings" in p["xhttp-opts"]:
@@ -2091,37 +2154,349 @@ def render_mihomo_yaml(proxies):
         p["name"] = final_name
         unique.append(p)
         names.append(final_name)
-    if names:
-        groups = [
-            {"name": "PROXY", "type": "select", "proxies": ["AUTO", *names, "DIRECT"]},
-            {
-                "name": "AUTO",
-                "type": "url-test",
-                "url": "https://www.gstatic.com/generate_204",
-                "interval": 300,
-                "tolerance": 50,
-                "proxies": names,
-            },
-        ]
+DEFAULT_SUB_OVERRIDE = """# R4 Mihomo / Clash Verge YAML override template
+# Edit this file anytime with: nano /opt/reality443/sub-override.yaml
+# On systemd hosts, saving automatically regenerates the subscription via r443-sub.path.
+# On OpenRC/Alpine (or to apply manually), run: r4 sub-sync
+# Local node protocols and peers are always injected under `proxies:`.
+# Any manual entries you add under `proxies:` here are preserved and merged cleanly.
+# Use `- __ALL_PROXIES__` inside custom `proxy-groups:` to expand all managed proxy names.
+
+dns:
+  default-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  direct-nameserver: []
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-filter:
+  - +.localhost
+  - +.lan
+  - +.local
+  - +.localdomain
+  - +.internal
+  - +.arpa
+  - +.pool.ntp.org
+  - +.ntp.org.cn
+  - time.windows.com
+  - time.apple.com
+  - time.asia.apple.com
+  - time.euro.apple.com
+  - time-ios.apple.com
+  - time-macos.apple.com
+  - time.android.com
+  - time.google.com
+  - time.cloudflare.com
+  - time.nist.gov
+  - ntp.aliyun.com
+  - ntp1.aliyun.com
+  - ntp2.aliyun.com
+  - ntp3.aliyun.com
+  - ntp4.aliyun.com
+  - ntp5.aliyun.com
+  - ntp6.aliyun.com
+  - ntp7.aliyun.com
+  - ntp.tencent.com
+  - ntp.ntsc.ac.cn
+  - +.msftncsi.com
+  - +.msftconnecttest.com
+  - captive.apple.com
+  - connectivitycheck.gstatic.com
+  - connectivitycheck.android.com
+  - detectportal.firefox.com
+  - network-test.debian.org
+  - +.market.xiaomi.com
+  - localhost.ptlogin2.qq.com
+  fake-ip-filter-mode: blacklist
+  fake-ip-range: 198.18.0.1/16
+  fallback: []
+  ipv6: true
+  listen: 127.0.0.1:1053
+  nameserver:
+  - https://223.5.5.5/dns-query
+  - https://223.6.6.6/dns-query
+  - https://doh.360.cn/dns-query
+  nameserver-policy:
+    +.arpa: system
+    +.internal: system
+    +.lan: system
+    +.local: system
+    +.localdomain: system
+    +.localhost: system
+    +.msftconnecttest.com: system
+    +.msftncsi.com: system
+    captive.apple.com: system
+    detectportal.firefox.com: system
+    network-test.debian.org: system
+    geosite:apple:
+    - https://223.6.6.6/dns-query
+    - https://223.5.5.5/dns-query
+    geosite:cn:
+    - https://223.5.5.5/dns-query
+    - https://223.6.6.6/dns-query
+    geosite:google:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+  prefer-h3: false
+  proxy-server-nameserver:
+  - https://223.5.5.5/dns-query
+  - https://223.6.6.6/dns-query
+  - https://doh.360.cn/dns-query
+  proxy-server-nameserver-policy: {}
+  respect-rules: false
+  use-hosts: true
+  use-system-hosts: true
+hosts:
+  +.localhost:
+  - 127.0.0.1
+  - ::1
+  localhost:
+  - 127.0.0.1
+  - ::1
+ipv6: true
+mode: rule
+profile:
+  store-fake-ip: true
+  store-selected: true
+proxy-groups:
+- name: PROXY
+  type: select
+  include-all: true
+  lazy: true
+  expected-status: '204'
+  timeout: 5000
+  url: http://www.google.com/generate_204
+  proxies:
+  - DIRECT
+rules:
+- DOMAIN,dns.alidns.com,DIRECT
+- DOMAIN,doh.pub,DIRECT
+- DOMAIN-SUFFIX,localhost,DIRECT
+- DOMAIN-SUFFIX,lan,DIRECT
+- DOMAIN-SUFFIX,local,DIRECT
+- DOMAIN-SUFFIX,localdomain,DIRECT
+- DOMAIN-SUFFIX,internal,DIRECT
+- DOMAIN-SUFFIX,home.arpa,DIRECT
+- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+- IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+- IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+- IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+- IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+- IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
+- IP-CIDR,224.0.0.0/4,DIRECT,no-resolve
+- IP-CIDR,255.255.255.255/32,DIRECT,no-resolve
+- IP-CIDR6,::1/128,DIRECT,no-resolve
+- IP-CIDR6,fc00::/7,DIRECT,no-resolve
+- IP-CIDR6,fe80::/10,DIRECT,no-resolve
+- IP-CIDR6,ff00::/8,DIRECT,no-resolve
+- DOMAIN-SUFFIX,msftncsi.com,DIRECT
+- DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
+- DOMAIN,captive.apple.com,DIRECT
+- DOMAIN,detectportal.firefox.com,DIRECT
+- DOMAIN,network-test.debian.org,DIRECT
+- GEOSITE,category-ads-all,REJECT
+- GEOSITE,google,PROXY
+- GEOSITE,apple,DIRECT
+- GEOSITE,cn,DIRECT
+- GEOSITE,geolocation-!cn,PROXY
+- GEOIP,private,DIRECT
+- GEOIP,CN,DIRECT
+- MATCH,PROXY
+tcp-concurrent: true
+tun:
+  mtu: 1280
+  stack: mixed
+unified-delay: true
+"""
+
+
+def override_file(d):
+    return d / "sub-override.yaml"
+
+
+def ensure_override_file(d):
+    path = override_file(d)
+    if not path.exists():
+        atomic(path, DEFAULT_SUB_OVERRIDE.encode("utf-8"), 0o600)
+    return path
+
+
+def _unquote_yaml_name(raw):
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            return json.loads(s)
+        except ValueError:
+            return s[1:-1]
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    return s
+
+
+def merge_mihomo_override(proxies, override_text):
+    tpl = override_text if (override_text or "").strip() else DEFAULT_SUB_OVERRIDE
+    lines = tpl.replace("\r\n", "\n").splitlines()
+
+    # Locate optional top-level `proxies:` block.
+    p_start = None
+    p_end = len(lines)
+    for i, line in enumerate(lines):
+        if re.match(r"^proxies\s*:", line):
+            p_start = i
+            for j in range(i + 1, len(lines)):
+                if re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\s*:", lines[j]):
+                    p_end = j
+                    break
+            break
+
+    # Collect any manual proxy names inside override's `proxies:` block for deduplication.
+    manual_lines = []
+    seen = {}
+    if p_start is not None:
+        header_val = lines[p_start].split(":", 1)[1].strip()
+        if header_val and header_val != "[]" and not header_val.startswith("#"):
+            manual_lines.append(lines[p_start])
+        for line in lines[p_start + 1 : p_end]:
+            manual_lines.append(line)
+            m = re.match(r"^\s*(?:-\s+)?name\s*:\s*(.+?)\s*$", line)
+            if m:
+                nm = _unquote_yaml_name(m.group(1))
+                if nm:
+                    seen[nm] = max(seen.get(nm, 0), 1)
+
+    # Deduplicate managed proxies against each other and manual names.
+    unique = []
+    names = []
+    for raw in proxies:
+        p = copy.deepcopy(raw)
+        base = str(p.get("name") or f"{p.get('server')}:{p.get('port')}")
+        n = seen.get(base, 0) + 1
+        seen[base] = n
+        final_name = base if n == 1 else f"{base} ({n})"
+        p["name"] = final_name
+        unique.append(p)
+        names.append(final_name)
+
+    gen_lines = _yaml_dump(unique, indent=0).splitlines() if unique else []
+    non_empty_manual = [
+        ln for ln in manual_lines if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if gen_lines or non_empty_manual:
+        merged_proxies_lines = ["proxies:"] + gen_lines
+        if non_empty_manual:
+            merged_proxies_lines.extend(manual_lines)
     else:
-        groups = [{"name": "PROXY", "type": "select", "proxies": ["DIRECT"]}]
-    doc = {
-        "mixed-port": 7890,
-        "allow-lan": False,
-        "mode": "rule",
-        "log-level": "info",
-        "ipv6": True,
-        "unified-delay": True,
-        "tcp-concurrent": True,
-        "proxies": unique,
-        "proxy-groups": groups,
-        "rules": [
-            "GEOIP,LAN,DIRECT,no-resolve",
-            "GEOIP,CN,DIRECT",
-            "MATCH,PROXY",
-        ],
-    }
-    return _yaml_dump(doc) + "\n"
+        merged_proxies_lines = ["proxies: []"]
+
+    if p_start is not None:
+        out_lines = lines[:p_start] + merged_proxies_lines + lines[p_end:]
+    else:
+        insert_at = None
+        for i, line in enumerate(lines):
+            if re.match(r"^proxy-groups\s*:", line):
+                insert_at = i
+                break
+        if insert_at is None:
+            out_lines = merged_proxies_lines + lines
+        else:
+            out_lines = lines[:insert_at] + merged_proxies_lines + lines[insert_at:]
+
+    # Expand `- __ALL_PROXIES__` placeholders inside proxy-groups.
+    expanded = []
+    for line in out_lines:
+        m = re.match(r"^(\s*)-\s+['\"]?__ALL_PROXIES__['\"]?\s*$", line)
+        if m:
+            indent = m.group(1)
+            for nm in names:
+                expanded.append(f"{indent}- {_yaml_scalar(nm)}")
+        else:
+            expanded.append(line)
+    return "\n".join(expanded).rstrip("\n") + "\n"
+
+
+def render_mihomo_yaml(proxies, override_text=None):
+    return merge_mihomo_override(
+        proxies, DEFAULT_SUB_OVERRIDE if override_text is None else override_text
+    )
+
+
+def ensure_sub_watcher(d):
+    if (
+        d != root
+        or not system.systemd
+        or os.geteuid() != 0
+        or not Path("/usr/local/bin/r443").is_file()
+        or not Path("/etc/systemd/system").is_dir()
+    ):
+        return
+    ov = override_file(d)
+    svc_file = Path("/etc/systemd/system/r443-sub.service")
+    path_file = Path("/etc/systemd/system/r443-sub.path")
+    svc_body = (
+        "# Managed by Reality443\n"
+        "[Unit]\n"
+        "Description=Rebuild R4 Mihomo subscription after override edit\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "ExecStart=/usr/local/bin/r443 sub-sync\n"
+    )
+    path_body = (
+        "# Managed by Reality443\n"
+        "[Unit]\n"
+        "Description=Watch R4 Mihomo subscription override file\n"
+        "[Path]\n"
+        f"PathModified={ov}\n"
+        f"PathChanged={ov}\n"
+        "Unit=r443-sub.service\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+    changed = False
+    for fp, body in ((svc_file, svc_body), (path_file, path_body)):
+        if not fp.is_file() or fp.read_text(errors="replace") != body:
+            atomic(fp, body.encode("utf-8"), 0o644)
+            changed = True
+    if changed:
+        sp.run(["systemctl", "daemon-reload"], capture_output=True)
+    sp.run(["systemctl", "enable", "--now", "r443-sub.path"], capture_output=True)
+
+
+def remove_sub_watcher():
+    if not system.systemd:
+        return
+    svc_file = Path("/etc/systemd/system/r443-sub.service")
+    path_file = Path("/etc/systemd/system/r443-sub.path")
+    removed = False
+    if path_file.is_file() and path_file.read_text(errors="replace").startswith(
+        "# Managed by Reality443\n"
+    ):
+        sp.run(["systemctl", "disable", "--now", "r443-sub.path"], capture_output=True)
+        path_file.unlink()
+        removed = True
+    if svc_file.is_file() and svc_file.read_text(errors="replace").startswith(
+        "# Managed by Reality443\n"
+    ):
+        svc_file.unlink()
+        removed = True
+    if removed:
+        sp.run(["systemctl", "daemon-reload"], capture_output=True)
+
+
+def edit_sub_override():
+    ov = ensure_override_file(root)
+    field("Override file", ov, "cyan")
+    if sys.stdin.isatty():
+        editor = os.environ.get("EDITOR") or shutil.which("nano") or shutil.which("vi")
+        if editor:
+            sp.run([editor, str(ov)])
+        else:
+            warn("No editor found. Edit the file directly with nano or vi.")
+    if feed(root):
+        with locked():
+            sync_feed(root)
+        ok("Subscription regenerated from sub-override.yaml.")
+    else:
+        say("Saved. Promote this node to primary to publish a subscription.")
 
 
 def peers_file(d):
@@ -2131,7 +2506,13 @@ def peers_file(d):
 def _legacy_peers(d):
     raw = primary_file(d).read_bytes()
     text_body = raw.decode("utf-8", errors="ignore")
-    if "mixed-port:" in text_body or "\nproxies:" in text_body or text_body.startswith("proxies:"):
+    if (
+        "mixed-port:" in text_body
+        or "\nproxies:" in text_body
+        or text_body.startswith("proxies:")
+        or "\ndns:" in text_body
+        or text_body.startswith("dns:")
+    ):
         return []
     try:
         lines = [
@@ -2168,15 +2549,22 @@ def publish(d, peers):
         ("\n".join(peers) + ("\n" if peers else "")).encode("utf-8"),
         0o600,
     )
+    ov_text = ensure_override_file(d).read_text(encoding="utf-8")
     proxies = [mihomo_proxy_from_client(c) for c in clients(d)] + [
         uri_to_mihomo(u) for u in peers
     ]
-    atomic(primary, render_mihomo_yaml(proxies).encode("utf-8"), 0o640, "r443web")
+    atomic(
+        primary,
+        render_mihomo_yaml(proxies, ov_text).encode("utf-8"),
+        0o640,
+        "r443web",
+    )
 
 
 def sync_feed(d):
     if feed(d):
         publish(d, peers_of(d))
+        ensure_sub_watcher(d)
 
 
 def promote(d):
@@ -2188,11 +2576,13 @@ def promote(d):
         "r443web",
     )
     publish(d, [])
+    ensure_sub_watcher(d)
 
 
 def demote(d):
     primary_file(d).unlink()
     peers_file(d).unlink(missing_ok=True)
+    remove_sub_watcher()
 
 
 def endpoint(uri):
@@ -2382,7 +2772,16 @@ def restore_services(active, enabled):
             require(rc(u, "start") == 0, tr("Could not restore the previous service."))
 
 
-def change_protocol(mode, index=0, port=None, source="", new_domain=None):
+def change_protocol(
+    mode,
+    index=0,
+    port=None,
+    source="",
+    name="",
+    relay_host="",
+    relay_port=None,
+    new_domain=None,
+):
     require(
         not (root / ".stopped").exists(),
         tr("Start the node before changing protocols."),
@@ -2397,7 +2796,12 @@ def change_protocol(mode, index=0, port=None, source="", new_domain=None):
         require(0 <= index < len(current), tr("Select a protocol to modify."))
         del current[index]
     if mode:
-        current.insert(0, make_pair(domain, root / "xray", mode, port, source))
+        current.insert(
+            0,
+            make_pair(
+                domain, root / "xray", mode, port, source, name, relay_host, relay_port
+            ),
+        )
     require(
         not ({endpoint(link_for(c)) for c, i in current} & set(map(endpoint, peers))),
         tr("A peer already uses this address and protocol."),
@@ -2531,13 +2935,19 @@ def facts(d):
     table(("Field", "Value"), details)
     if items:
         table(
-            ("#", "Protocol", "Transport", "Port"),
+            ("#", "Name", "Protocol", "Transport", "Port", "Relay"),
             [
                 (
                     n,
+                    c["name"],
                     LABELS[profile(c)],
                     {"hy2": "UDP", "ss2022": "TCP/UDP"}.get(profile(c), "TCP"),
                     c["port"],
+                    _format_netloc(
+                        c["r4-relay-host"], c.get("r4-relay-port") or c["port"]
+                    )
+                    if c.get("r4-relay-host")
+                    else tr("Direct"),
                 )
                 for n, c in enumerate(items, 1)
             ],
@@ -2648,6 +3058,13 @@ def wizard():
     banner(tr("Confirm setup"))
     field(tr("Role"), tr("Primary") if role == "1" else tr("Secondary"), "purple")
     field(tr("Protocol"), LABELS[mode])
+    if options.get("name"):
+        field(tr("Name"), options["name"])
+    if options.get("relay_host"):
+        field(
+            tr("Front-end relay"),
+            _format_netloc(options["relay_host"], options["relay_port"]),
+        )
     if mode in DEFAULT:
         field(
             tr("Extra ports"),
@@ -2698,6 +3115,8 @@ def manage_peers():
                 "4": tr("Remove a secondary link"),
                 "5": tr("Verify subscription download"),
                 "6": tr("Rotate the URL and keep all links"),
+                "7": tr("Edit YAML override"),
+                "8": tr("Reset YAML override to default"),
                 "0": tr("Back"),
             },
         )
@@ -2749,6 +3168,16 @@ def manage_peers():
                 current = primary_file(root)
                 os.replace(current, current.with_name("sub-" + secrets.token_hex(32)))
             ok(tr("URL rotated. Export the subscription again."))
+        elif a == "7":
+            edit_sub_override()
+        elif (
+            a == "8"
+            and ask(tr("Reset sub-override.yaml to default? [y/N]")).lower() == "y"
+        ):
+            with locked():
+                atomic(override_file(root), DEFAULT_SUB_OVERRIDE.encode("utf-8"), 0o600)
+                sync_feed(root)
+            ok(tr("YAML override reset to default."))
 
 
 LOCK_FILE = Path("/run/r443.lock")
@@ -2780,26 +3209,39 @@ def locked():
 
 
 def protocol_options(mode):
-    if mode not in DEFAULT:
-        return {}
-    port = int(
-        ask(tr("Listen port, default {port}").format(port=DEFAULT[mode]))
-        or DEFAULT[mode]
-    )
-    require(
-        1024 <= port <= 65535 and port not in (8443, 18443),
-        tr("Use 1024–65535 except 8443 and 18443."),
-    )
-    opts = {"port": port}
-    if mode == "socks5":
-        warn(
-            tr(
-                "SOCKS5 uses random credentials but sends data in cleartext. Use a trusted network."
-            )
+    opts = {}
+    if mode in DEFAULT:
+        port = int(
+            ask(tr("Listen port, default {port}").format(port=DEFAULT[mode]))
+            or DEFAULT[mode]
         )
-        source = ask(tr("Source IP or CIDR, blank for any source"))
-        if source:
-            opts["source"] = str(ipaddress.ip_network(source, strict=False))
+        require(
+            1024 <= port <= 65535 and port not in (8443, 18443),
+            tr("Use 1024–65535 except 8443 and 18443."),
+        )
+        opts["port"] = port
+        if mode == "socks5":
+            warn(
+                tr(
+                    "SOCKS5 uses random credentials but sends data in cleartext. Use a trusted network."
+                )
+            )
+            source = ask(tr("Source IP or CIDR, blank for any source"))
+            if source:
+                opts["source"] = str(ipaddress.ip_network(source, strict=False))
+    custom_name = _clean_display_name(ask(tr("Node display name, blank for default")))
+    if custom_name:
+        opts["name"] = custom_name
+    rh = _clean_relay_host(ask(tr("Front-end relay IP or domain, blank for direct")))
+    if rh:
+        default_rp = opts.get("port", 443)
+        rp = int(
+            ask(tr("Front-end relay port, default {port}").format(port=default_rp))
+            or default_rp
+        )
+        require(1 <= rp <= 65535, tr("Invalid client port."))
+        opts["relay_host"] = rh
+        opts["relay_port"] = rp
     return opts
 
 
@@ -2812,13 +3254,61 @@ def pick_index():
         tr("Select a local protocol"),
         {
             **{
-                str(i): LABELS[profile(c)] + " · " + str(c["port"])
+                str(i): c["name"] + "  ·  " + LABELS[profile(c)] + " · " + str(c["port"])
                 for i, c in enumerate(items, 1)
             },
             "0": tr("Back"),
         },
     )
     return int(n) - 1 if n != "0" else None
+
+
+def rename_protocol(index, new_name):
+    cleaned = _clean_display_name(new_name)
+    require(cleaned, tr("Invalid display name."))
+    items = clients(root)
+    require(0 <= index < len(items), tr("Select a protocol to modify."))
+    items[index]["name"] = cleaned
+    atomic(
+        root / "client.yaml",
+        (json.dumps({"proxies": items}, ensure_ascii=False, indent=2) + "\n").encode(
+            "utf-8"
+        ),
+        0o600,
+    )
+    atomic(
+        root / "client.txt",
+        "".join(link_for(c) + "\n" for c in items).encode("utf-8"),
+        0o600,
+    )
+    sync_feed(root)
+
+
+def set_protocol_relay(index, relay_host="", relay_port=None):
+    items = clients(root)
+    require(0 <= index < len(items), tr("Select a protocol to modify."))
+    rh = _clean_relay_host(relay_host)
+    if rh:
+        rp = int(relay_port or items[index]["port"])
+        require(1 <= rp <= 65535, tr("Invalid client port."))
+        items[index]["r4-relay-host"] = rh
+        items[index]["r4-relay-port"] = rp
+    else:
+        items[index].pop("r4-relay-host", None)
+        items[index].pop("r4-relay-port", None)
+    atomic(
+        root / "client.yaml",
+        (json.dumps({"proxies": items}, ensure_ascii=False, indent=2) + "\n").encode(
+            "utf-8"
+        ),
+        0o600,
+    )
+    atomic(
+        root / "client.txt",
+        "".join(link_for(c) + "\n" for c in items).encode("utf-8"),
+        0o600,
+    )
+    sync_feed(root)
 
 
 def protocol_menu():
@@ -2829,6 +3319,8 @@ def protocol_menu():
             "2": tr("Replace a protocol"),
             "3": tr("Remove a protocol"),
             "4": tr("View protocol settings"),
+            "5": tr("Rename a protocol"),
+            "6": tr("Set or clear front-end relay"),
             "0": tr("Back"),
         },
     )
@@ -2838,13 +3330,43 @@ def protocol_menu():
         banner(tr("Protocol settings"))
         for name, details in [
             ("REALITY", tr("Vision, short or long ENC, TCP keepalive")),
-            ("XHTTP", tr("TLS + HTTP/2, packet upload, immediate flushing")),
+            ("XHTTP", tr("TLS + HTTP/2, mode auto, xmux keepalive")),
             ("HY2", tr("QUIC, 60 s UDP idle timeout, automatic packet sizing")),
             ("VLESS ENC", tr("X25519, TCP keepalive")),
             ("SS2022", tr("AES-128-GCM, shared TCP and UDP port")),
             ("SOCKS5", tr("TCP keepalive, no UDP relay, optional source filter")),
         ]:
             field(name, details)
+        return
+    if op == "5":
+        idx = pick_index()
+        if idx is None:
+            return
+        new_name = ask(tr("New display name"))
+        if not new_name:
+            return
+        with locked():
+            rename_protocol(idx, new_name)
+        ok(tr("Protocol renamed."))
+        return
+    if op == "6":
+        idx = pick_index()
+        if idx is None:
+            return
+        rh = _clean_relay_host(
+            ask(tr("Front-end relay IP or domain, blank for direct"))
+        )
+        rp = None
+        if rh:
+            default_rp = clients(root)[idx]["port"]
+            rp = int(
+                ask(tr("Front-end relay port, default {port}").format(port=default_rp))
+                or default_rp
+            )
+            require(1 <= rp <= 65535, tr("Invalid client port."))
+        with locked():
+            set_protocol_relay(idx, rh, rp)
+        ok(tr("Front-end relay updated."))
         return
     idx = None if op == "1" else pick_index()
     if op != "1" and idx is None:
@@ -2862,7 +3384,8 @@ def protocol_menu():
         )
     )
     if ask(tr("Type CHANGE to confirm")) == "CHANGE":
-        change_protocol(mode, idx, **opts)
+        with locked():
+            change_protocol(mode, idx, **opts)
 
 
 relay = Path("/opt/r4-relay")
@@ -3887,6 +4410,7 @@ def uninstall():
         shutil.rmtree(relay)
         Path("/run/r4-relay.pid").unlink(missing_ok=True)
         remove_user("r4relay")
+    remove_sub_watcher()
     system.reload()
     alias = Path("/usr/local/bin/r4")
     target = Path("/usr/local/bin/r443")
@@ -4160,7 +4684,7 @@ def menu():
                     "5": "tcp-status",
                     "6": "untune",
                 }[v]
-            if name in ("security", "peers", "relay"):
+            if name in ("security", "peers", "relay", "protocol"):
                 action(name)
             else:
                 with locked():
@@ -4199,6 +4723,8 @@ def help_text():
             ("r4 link-ip", "XHTTP test link with an IPv4 endpoint"),
             ("r4 role", tr("Change role")),
             ("r4 sub", tr("Primary subscription URL")),
+            ("r4 sub-override", tr("Edit YAML override")),
+            ("r4 sub-sync", "Rebuild subscription from sub-override.yaml"),
             ("r4 peers", tr("Secondary links")),
             ("r4 protocol", tr("Add, replace or remove protocols")),
             ("r4 domain", tr("Replace domain and issue a certificate")),
@@ -4284,6 +4810,12 @@ def main(args):
         return logline(str(root / "www"))
     if name == "menu":
         return menu()
+    if name == "sub-sync":
+        with locked():
+            sync_feed(root)
+        return
+    if name == "sub-override":
+        return edit_sub_override()
     if name == "sub":
         if os.geteuid() == 0 and feed(root):
             with locked():
@@ -4293,7 +4825,7 @@ def main(args):
         if front_active():
             return field(tr("Realm routes"), len(relay_records()))
         return summary(root)
-    if name in ("security", "peers", "relay"):
+    if name in ("security", "peers", "relay", "protocol"):
         return action(name)
     with locked():
         action(name)

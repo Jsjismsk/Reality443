@@ -186,13 +186,33 @@ class Profiles(unittest.TestCase):
         install = self.mock(m, "install")
         choose = self.mock(m, "choose", side_effect=["1", "1", "1", "2", "3"])
         self.mock(
-            m, "ask", side_effect=["a.example.org", "n", "y", "b.example.org", "y"]
+            m,
+            "ask",
+            side_effect=[
+                "a.example.org",
+                "",
+                "",
+                "n",
+                "y",
+                "b.example.org",
+                "🇺🇸美国-HY2",
+                "198.51.100.45",
+                "18443",
+                "y",
+            ],
         )
         with contextlib.redirect_stdout(io.StringIO()):
             m.wizard()
             install.assert_called_once_with("a.example.org", "x25519", True)
             m.wizard()
-            install.assert_called_with("b.example.org", "hy2", False)
+            install.assert_called_with(
+                "b.example.org",
+                "hy2",
+                False,
+                name="🇺🇸美国-HY2",
+                relay_host="198.51.100.45",
+                relay_port=18443,
+            )
         self.assertEqual(choose.call_count, 5)
 
     def simulate_switch(self, failure):
@@ -514,7 +534,16 @@ class Profiles(unittest.TestCase):
             m.add_peer(d, u)
 
         sub_yaml = m.primary_file(d).read_text()
-        self.assertIn("mixed-port: 7890", sub_yaml)
+        self.assertTrue(m.override_file(d).is_file())
+        self.assertIn("enhanced-mode: fake-ip", sub_yaml)
+        self.assertIn("default-nameserver:", sub_yaml)
+        self.assertIn("fake-ip-filter:", sub_yaml)
+        self.assertIn("nameserver-policy:", sub_yaml)
+        self.assertIn("hosts:", sub_yaml)
+        self.assertIn("profile:", sub_yaml)
+        self.assertIn("tun:", sub_yaml)
+        self.assertIn("include-all: true", sub_yaml)
+        self.assertIn('x-padding-bytes: "100-1000"', sub_yaml)
         self.assertIn("proxies:", sub_yaml)
         self.assertIn("proxy-groups:", sub_yaml)
         self.assertIn("rules:", sub_yaml)
@@ -533,9 +562,44 @@ class Profiles(unittest.TestCase):
             "HK SIP002",
             "TW Plain",
             "LA SOCKS5",
-            "name: AUTO",
         ):
             self.assertIn(expected, sub_yaml)
+
+        # Custom override with manual proxies merges into a single `proxies:` key and deduplicates names.
+        custom_ov = """mode: rule
+dns:
+  enable: true
+  nameserver-policy:
+    +.custom.example:
+    - https://223.5.5.5/dns-query
+proxies:
+- name: Manual Node
+  type: socks5
+  server: 198.51.100.1
+  port: 1080
+- name: JP REALITY
+  type: socks5
+  server: 198.51.100.2
+  port: 1080
+proxy-groups:
+- name: PICK
+  type: select
+  proxies:
+  - __ALL_PROXIES__
+  - Manual Node
+  - DIRECT
+rules:
+- DOMAIN-SUFFIX,custom.example,DIRECT
+- MATCH,PICK
+"""
+        m.override_file(d).write_text(custom_ov, encoding="utf-8")
+        m.sync_feed(d)
+        merged_yaml = m.primary_file(d).read_text()
+        self.assertEqual(merged_yaml.count("\nproxies:") + merged_yaml.startswith("proxies:"), 1)
+        self.assertIn("+.custom.example:", merged_yaml)
+        self.assertIn("Manual Node", merged_yaml)
+        self.assertIn("JP REALITY (2)", merged_yaml)
+        self.assertNotIn("__ALL_PROXIES__", merged_yaml)
 
         # Caddyfile serves YAML Content-Type.
         caddy = (d / "Caddyfile").read_text()
@@ -550,10 +614,10 @@ class Profiles(unittest.TestCase):
         )
         self.assertIn("Node (2)", dup_yaml)
 
-        # Empty proxy list must omit AUTO url-test group.
+        # Empty proxy list produces valid YAML with `proxies: []`.
         empty_yaml = m.render_mihomo_yaml([])
         self.assertIn("proxies: []", empty_yaml)
-        self.assertNotIn("name: AUTO", empty_yaml)
+        self.assertIn("include-all: true", empty_yaml)
 
         # Legacy Base64 feed auto-migration preserves peers without duplicating locals.
         leg = self.d / "legacy"
@@ -567,9 +631,83 @@ class Profiles(unittest.TestCase):
         m.sync_feed(leg)
         self.assertTrue(m.peers_file(leg).is_file())
         migrated = token_file.read_text()
-        self.assertIn("mixed-port: 7890", migrated)
+        self.assertIn("enhanced-mode: fake-ip", migrated)
         self.assertEqual(m.records(leg), [leg_own, self.peer])
-        self.assertEqual(migrated.count("local.example.org · REALITY"), 3)  # proxies + PROXY + AUTO
+        self.assertEqual(migrated.count("local.example.org · REALITY"), 1)
+
+    def test_custom_protocol_name_and_rename_preserve_on_retarget(self):
+        c, ib = m.make_pair(
+            "sjc.example.org", "xray", "xhttp", name="🇺🇸美国-圣何塞"
+        )
+        self.assertEqual(c["name"], "🇺🇸美国-圣何塞")
+        self.assertIn(
+            "%F0%9F%87%BA%F0%9F%87%B8%E7%BE%8E%E5%9B%BD-%E5%9C%A3%E4%BD%95%E5%A1%9E",
+            m.link_for(c),
+        )
+        m.retarget([(c, ib)], "sjc.example.org", "sjc2.example.org")
+        self.assertEqual(c["name"], "🇺🇸美国-圣何塞")
+        self.assertEqual(c["server"], "sjc2.example.org")
+
+        d = self.d / "rename"
+        d.mkdir()
+        self.make(d, "xhttp")
+        m.promote(d)
+        self.mock(m, "root", d)
+        m.rename_protocol(0, "日本-主力节点")
+        self.assertEqual(m.client(d)["name"], "日本-主力节点")
+        self.assertIn("日本-主力节点", m.primary_file(d).read_text())
+
+    def test_protocol_frontend_relay_uri_and_subscription(self):
+        c_enc, ib_enc = m.make_pair(
+            "ix.example.org",
+            "xray",
+            "enc",
+            name="🇭🇰香港-IX专线",
+            relay_host="198.51.100.45",
+            relay_port=18443,
+        )
+        self.assertEqual(ib_enc["port"], 8444)
+        self.assertEqual(m.outbound(c_enc)["settings"]["port"], 8444)
+        self.assertIn("@198.51.100.45:18443?", m.link_for(c_enc))
+        ym_enc = m.render_mihomo_yaml([m.mihomo_proxy_from_client(c_enc)])
+        self.assertIn('server: "198.51.100.45"', ym_enc)
+        self.assertIn("port: 18443", ym_enc)
+        self.assertNotIn("r4-relay-", ym_enc)
+
+        c_x, _ = m.make_pair(
+            "ix.example.org",
+            "xray",
+            "xhttp",
+            relay_host="2001:db8::1",
+            relay_port=18445,
+        )
+        u_x = m.link_for(c_x)
+        self.assertIn("@[2001:db8::1]:18445?", u_x)
+        self.assertIn("sni=ix.example.org", u_x)
+        self.assertIn("host=ix.example.org", u_x)
+
+        c_r, _ = m.make_pair(
+            "ix.example.org",
+            "xray",
+            "x25519",
+            relay_host="relay.example.org",
+            relay_port=24566,
+        )
+        u_r = m.link_for(c_r)
+        self.assertIn("@relay.example.org:24566?", u_r)
+        self.assertIn("sni=ix.example.org", u_r)
+
+        d = self.d / "relay-set"
+        d.mkdir()
+        self.make(d, "xhttp")
+        m.promote(d)
+        self.mock(m, "root", d)
+        m.set_protocol_relay(0, "198.51.100.45", 18443)
+        self.assertIn("@198.51.100.45:18443?", (d / "client.txt").read_text())
+        self.assertIn('server: "198.51.100.45"', m.primary_file(d).read_text())
+        m.set_protocol_relay(0, "")
+        self.assertIn("@local.example.org:443?", (d / "client.txt").read_text())
+        self.assertNotIn("198.51.100.45", m.primary_file(d).read_text())
 
     def test_locked_reentrant_and_not_held_during_security_prompt(self):
         import fcntl
