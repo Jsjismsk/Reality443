@@ -452,6 +452,35 @@ class Profiles(unittest.TestCase):
         )
         self.assertNotIn("reuse-settings", out["streamSettings"]["xhttpSettings"])
 
+    def test_v2_hashes_and_binary_verification(self):
+        expected_keys = {
+            "r4-controller-linux-amd64",
+            "r4-controller-linux-arm64",
+            "r4-agent-linux-amd64",
+            "r4-agent-linux-arm64",
+        }
+        self.assertEqual(set(m.V2_HASHES.keys()), expected_keys)
+        for name, digest in m.V2_HASHES.items():
+            self.assertEqual(len(digest), 64, name)
+            self.assertTrue(all(ch in "0123456789abcdef" for ch in digest), name)
+
+        fake_bin = b"fake-r4-agent-binary"
+        fake_sha = hashlib.sha256(fake_bin).hexdigest()
+        target_dir = self.d / "bin"
+        target_dir.mkdir()
+        target_file = target_dir / "r4-agent"
+        target_file.write_bytes(fake_bin)
+        with (
+            patch.dict(m.V2_HASHES, {"r4-agent-linux-amd64": fake_sha}),
+            patch.object(m.platform, "machine", return_value="x86_64"),
+            patch.object(m, "Path", return_value=target_dir),
+            patch.object(m, "download") as dl,
+        ):
+            # When the existing binary matches the pinned SHA-256, no download occurs.
+            got = m.ensure_v2_binary("r4-agent")
+            self.assertEqual(got, target_file)
+            dl.assert_not_called()
+
     def test_change_domain_failed_download_and_resume(self):
         d = self.d
         m.promote(d)

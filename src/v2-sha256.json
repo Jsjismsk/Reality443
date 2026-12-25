@@ -1,0 +1,6 @@
+{
+  "r4-controller-linux-amd64": "f72cd9789ff85ef693bad89060ded7da8b8905bcd4af578f4d8654781932dd4d",
+  "r4-controller-linux-arm64": "d4c23e2618504be7a3045e274019c81fa646603ca6c32a5a1d0b81c7a848de96",
+  "r4-agent-linux-amd64": "ea9adad9a1904622651f39d61c5326991de9d76b0e274da0e23585b3c8db58bf",
+  "r4-agent-linux-arm64": "5caaa0620d3c0de83fed3b29b9f4006d2541861f25d34563a5ff2a6c5f67da1a"
+}

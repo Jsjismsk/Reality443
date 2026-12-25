@@ -5,7 +5,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
 version='2.0.0'
-digest='626cf623d25642bd387e5bace63987a6e069e661a62c4c551b3fa8d160d17602'
+digest='3cc0632aa5c516c457a0b43ee1498ef282f43add9e0be8da32415b5a8f3c133b'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
 target=/usr/local/bin/r443
 
