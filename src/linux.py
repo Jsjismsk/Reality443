@@ -220,11 +220,11 @@ class Linux:
                 )
 
     @staticmethod
-    def process(name, exe, args, user):
+    def process(name, exe, args, user, need_web=True):
         node = name != "r4-relay"
         dependency = (
             "Requires=r443-web.service\nAfter=r443-web.service\n"
-            if name == "r443-xray"
+            if name == "r443-xray" and need_web
             else ""
         )
         state = "/opt/reality443/state"
@@ -262,9 +262,14 @@ WantedBy=multi-user.target
 """
 
     @staticmethod
-    def oneshot(name):
+    def oneshot(name, need_web=True):
         if name == "r443-cake":
-            order = "After=network-online.target systemd-sysctl.service r443-web.service r443-xray.service\nRequires=r443-web.service r443-xray.service"
+            deps = (
+                "r443-web.service r443-xray.service"
+                if need_web
+                else "r443-xray.service"
+            )
+            order = f"After=network-online.target systemd-sysctl.service {deps}\nRequires={deps}"
             commands = "ExecStart=/usr/bin/python3 -I /opt/reality443/cake.py boot"
         elif name == "r4-guard":
             order = "After=nftables.service firewalld.service\nBefore=r443-web.service r443-xray.service r4-relay.service"

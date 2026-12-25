@@ -1050,5 +1050,126 @@ rules:
         with patch.object(m, "choose", side_effect=["5"]):
             self.assertEqual(m.select_protocol(), "socks5")
 
+    def test_domainless_secondary_ss2022_and_socks5(self):
+        # 1. generate/render with web=False works with public IPv4 or IPv6, skipping Caddy/www/subscriptions.
+        d_ip = self.d / "ip-ss"
+        d_ip.mkdir()
+        m.generate(d_ip, "203.0.113.10", "xray", "ss2022", port=35555, web=False)
+        self.assertFalse((d_ip / "Caddyfile").exists())
+        self.assertFalse((d_ip / "caddy.json").exists())
+        self.assertFalse((d_ip / "www").exists())
+        self.assertFalse((d_ip / "subscriptions").exists())
+        self.assertFalse(m.web_enabled(d_ip))
+        self.assertEqual(m.node_units(d_ip), ["r443-xray"])
+        self.assertEqual(m.domain_of(d_ip), "203.0.113.10")
+        uri = m.local_links(d_ip)[0]
+        self.assertTrue(uri.startswith("ss://"))
+        self.assertIn("@203.0.113.10:35555#", uri)
+
+        # IPv6 endpoint without domain
+        d_v6 = self.d / "ip6-socks"
+        d_v6.mkdir()
+        m.generate(
+            d_v6,
+            "2001:db8::42",
+            "xray",
+            "socks5",
+            port=36666,
+            source="198.51.100.0/24",
+            web=False,
+        )
+        uri6 = m.local_links(d_v6)[0]
+        self.assertIn("@[2001:db8::42]:36666#", uri6)
+
+        # Firewall ruleset for IP-only SS2022/SOCKS5 does not open ports 80 or 443.
+        rules = m.ruleset({2222}, m.clients(d_ip))
+        self.assertIn("tcp dport { 2222, 35555 }", rules)
+        self.assertIn("udp dport { 35555 }", rules)
+        self.assertNotIn("80", rules)
+        self.assertNotIn("443", rules)
+
+        # 2. facts() shows Address instead of https:// Website when web is disabled.
+        buf = io.StringIO()
+        with (
+            patch.object(m, "root", d_ip),
+            patch.object(m, "guard", self.d / "guard"),
+            patch.object(m.shutil, "which", return_value=None),
+            contextlib.redirect_stdout(buf),
+        ):
+            m.facts(d_ip)
+        self.assertIn("Address", buf.getvalue())
+        self.assertIn("203.0.113.10", buf.getvalue())
+        self.assertNotIn("https://203.0.113.10", buf.getvalue())
+
+        # 3. Secondary wizard auto-detects public IP and skips domain + port 80/443 warnings.
+        self.mock(m, "root", self.d / "missing-ip")
+        install = self.mock(m, "install")
+        self.mock(m, "detect_public_ip", return_value="203.0.113.77")
+        choose = self.mock(m, "choose", side_effect=["2", "4"])  # Secondary, SS2022
+        self.mock(
+            m,
+            "ask",
+            side_effect=[
+                "",  # accept auto-detected IP 203.0.113.77
+                "38888",  # listen port
+                "JP-SS",  # display name
+                "",  # front-end relay
+                "",  # landing ss
+                "",  # skip tuning
+            ],
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            m.wizard()
+        self.assertEqual(choose.call_count, 2)
+        self.assertIn("No domain or port 80/443 required", out.getvalue())
+        install.assert_called_once_with(
+            "203.0.113.77", "ss2022", False, port=38888, name="JP-SS"
+        )
+
+        # Primary + SS2022 still requires a domain (for HTTPS subscription URL).
+        self.mock(m, "choose", side_effect=["1", "4"])
+        self.mock(
+            m,
+            "ask",
+            side_effect=[
+                "sub.example.org",
+                "39999",
+                "",
+                "",
+                "",
+                "",
+            ],
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.wizard()
+        install.assert_called_with("sub.example.org", "ss2022", True, port=39999)
+
+        # 4. Promoting an IP-only node or adding VLESS/HY2 prompts for a domain cleanly.
+        self.mock(m, "root", d_ip)
+        self.mock(m, "LOCK_FILE", self.d / "r443.lock")
+        self.mock(m, "_lock_depth", 0)
+        chg = self.mock(m, "change_protocol")
+        self.mock(m, "promote")
+        self.mock(m, "verify_feed")
+        self.mock(m, "ask", return_value="prom.example.org")
+        m.switch()
+        chg.assert_called_once_with(None, None, new_domain="prom.example.org", force_web=True)
+
+        chg.reset_mock()
+        orig_clients = m.clients(d_ip)
+        self.mock(m, "clients", return_value=orig_clients)
+        self.mock(m, "choose", side_effect=["1", "1", "1"])  # Add -> TCP+REALITY -> X25519
+        self.mock(m, "check_dns", return_value=["203.0.113.10"])
+        self.mock(m, "ask", side_effect=["vless.example.org", "443", "", "", ""])
+        with (
+            patch.object(m.os, "geteuid", return_value=0),
+            patch.object(m.system, "validate"),
+        ):
+            m.protocol_menu()
+        chg.assert_called_once_with(
+            "x25519", None, new_domain="vless.example.org", port=443
+        )
+
 
 

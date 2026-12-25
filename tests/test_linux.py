@@ -90,6 +90,15 @@ class PlatformTests(unittest.TestCase):
                     hop_unit = m.system.oneshot("r4-hy2-hop")
                     self.assertIn("hy2-hop.nft", hop_unit)
                     self.assertIn("r4_hy2_hop", hop_unit)
+                    u_no_web = m.unit(
+                        "r443-xray",
+                        "xray",
+                        "run -c /opt/reality443/xray.json",
+                        "r443x",
+                        need_web=False,
+                    )
+                    self.assertNotIn("r443-web", u_no_web)
+                    self.assertNotIn("r443-web", m.cake_unit(need_web=False))
                     self.assertEqual(
                         m.system.service("demo", "status"),
                         ["systemctl", "is-active", "demo.service"],
@@ -148,6 +157,7 @@ class WebTests(unittest.TestCase):
         self.mock(m, "front_active", return_value=False)
         self.mock(m, "verify_feed")
         (self.d / "domain").write_text("site.example.org\n")
+        (self.d / "caddy.json").write_text("{}")
         self.web = self.d / "www"
         self.web.mkdir()
         self.home = self.web / "index.html"

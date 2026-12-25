@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.7"
+VERSION = "1.2.8"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -271,9 +271,85 @@ def _clean_relay_host(val):
         return host(s)
 
 
+def is_domain(x):
+    s = (x or "").strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1]
+    try:
+        ipaddress.ip_address(s)
+        return False
+    except ValueError:
+        return True
+
+
+def endpoint_host(x):
+    s = (x or "").strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1].strip()
+    try:
+        ip = ipaddress.ip_address(s)
+        require(
+            not (
+                ip.is_loopback
+                or ip.is_link_local
+                or ip.is_unspecified
+                or ip.is_multicast
+            ),
+            tr("Enter a valid public IP address or domain."),
+        )
+        return str(ip)
+    except ValueError:
+        return host(x)
+
+
+def detect_public_ip():
+    for target, family in (
+        ("1.1.1.1", socket.AF_INET),
+        ("2606:4700:4700::1111", socket.AF_INET6),
+    ):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(1)
+                sock.connect((target, 80))
+                ip = ipaddress.ip_address(sock.getsockname()[0])
+                if ip.is_global:
+                    return str(ip)
+        except (OSError, ValueError):
+            pass
+    for url in ("https://api.ipify.org", "https://ifconfig.me/ip"):
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                raw = r.read(64).decode().strip()
+                ip = ipaddress.ip_address(raw)
+                if ip.is_global:
+                    return str(ip)
+        except (OSError, ValueError, urllib.error.URLError):
+            pass
+    return ""
+
+
+def web_enabled(d=None):
+    target = d or root
+    return (target / "caddy.json").is_file() or (target / "Caddyfile").is_file()
+
+
+def node_units(d=None):
+    return ["r443-web", "r443-xray"] if web_enabled(d) else ["r443-xray"]
+
+
+def needs_caddy_for(mode, primary):
+    return bool(primary) or mode not in ("ss2022", "socks5")
+
+
+def need_web_for(cs, is_primary):
+    return bool(is_primary) or any(
+        profile(c) not in ("ss2022", "socks5") for c in cs
+    )
+
+
 def _export_endpoint(client):
     rh = _clean_relay_host(client.get("r4-relay-host"))
-    addr = rh or host(client["server"])
+    addr = rh or endpoint_host(client["server"])
     port = int(client.get("r4-relay-port") or client["port"])
     require(1 <= port <= 65535, tr("Invalid client port."))
     return addr, port
@@ -475,7 +551,7 @@ def modes(d):
 
 
 def domain_of(d):
-    return host((d / "domain").read_text())
+    return endpoint_host((d / "domain").read_text())
 
 
 def pairs(d):
@@ -1067,6 +1143,7 @@ def generate(
     relay_port=None,
     exit_ss="",
     hop_range=None,
+    web=True,
 ):
     render(
         d,
@@ -1086,17 +1163,20 @@ def generate(
                 hop_range,
             )
         ],
+        web=web,
     )
 
 
-def render(d, domain, xray, items, isolated=True):
-    if isolated:
+def render(d, domain, xray, items, isolated=True, web=True):
+    domain = host(domain) if web else endpoint_host(domain)
+    if web and isolated:
         (d / "subscriptions").mkdir(mode=0o750)
         (d / "subscriptions").chmod(0o750)
-    www = d / "www"
-    www.mkdir(mode=0o755)
-    www.chmod(0o751)
-    text(www / "index.html", SITE, 0o644)
+    if web:
+        www = d / "www"
+        www.mkdir(mode=0o755)
+        www.chmod(0o751)
+        text(www / "index.html", SITE, 0o644)
     cs = [c for c, i in items]
     tcp_seen, udp_seen, hop_ranges = set(), set(), []
     reality_443 = 0
@@ -1249,33 +1329,34 @@ def render(d, domain, xray, items, isolated=True):
     )
     text(d / "client.txt", "".join(link_for(c) + "\n" for c in cs))
     text(d / "domain", domain + "\n")
-    site = (
-        "https://DOMAIN:8443 {\n    bind 127.0.0.1"
-        if r443
-        else "https://DOMAIN {"
-    )
-    proxy_blocks = [
-        (
-            "reverse_proxy "
-            + xp
-            + f"* h2c://127.0.0.1:{xport} {{\n"
-            "        flush_interval -1\n"
-            "        transport http {\n"
-            "            versions h2c 2\n"
-            "            read_timeout 0\n"
-            "            write_timeout 0\n"
-            "            dial_timeout 10s\n"
-            "            keepalive 2m\n"
-            "            keepalive_idle_conns_per_host 64\n"
-            "        }\n"
-            "    }"
+    if web:
+        site = (
+            "https://DOMAIN:8443 {\n    bind 127.0.0.1"
+            if r443
+            else "https://DOMAIN {"
         )
-        for xp, xport in proxy_entries
-    ]
-    proxy = "\n    ".join(proxy_blocks)
-    text(
-        d / "Caddyfile",
-        """{
+        proxy_blocks = [
+            (
+                "reverse_proxy "
+                + xp
+                + f"* h2c://127.0.0.1:{xport} {{\n"
+                "        flush_interval -1\n"
+                "        transport http {\n"
+                "            versions h2c 2\n"
+                "            read_timeout 0\n"
+                "            write_timeout 0\n"
+                "            dial_timeout 10s\n"
+                "            keepalive 2m\n"
+                "            keepalive_idle_conns_per_host 64\n"
+                "        }\n"
+                "    }"
+            )
+            for xp, xport in proxy_entries
+        ]
+        proxy = "\n    ".join(proxy_blocks)
+        text(
+            d / "Caddyfile",
+            """{
     admin off
     auto_https disable_redirects
     servers {
@@ -1306,13 +1387,13 @@ SITEBLOCK
     file_server
 }
 """.replace("SITEBLOCK", site)
-        .replace("PROXYBLOCK", proxy)
-        .replace(
-            "SUBROOT", "root /sub-* /opt/reality443/subscriptions" if isolated else ""
+            .replace("PROXYBLOCK", proxy)
+            .replace(
+                "SUBROOT", "root /sub-* /opt/reality443/subscriptions" if isolated else ""
+            )
+            .replace("DOMAIN", domain),
+            0o644,
         )
-        .replace("DOMAIN", domain),
-        0o644,
-    )
     if not needs_cert(cs):
         sub([xray, "run", "-test", "-c", d / "xray.json"])
 
@@ -1347,12 +1428,11 @@ def download(link, expected, output):
     )
 
 
-def fetch(d):
-    x, xh, c, ch = artifacts[platform.machine()]
+def fetch_xray(d):
+    x, xh, _, _ = artifacts[platform.machine()]
     with tempfile.TemporaryDirectory() as tmp:
         z = Path(tmp) / "x.zip"
-        tg = Path(tmp) / "c.tar.gz"
-        say(tr("Downloading and verifying Xray 26.12.22 and Caddy 2.11.9."))
+        say(tr("Downloading and verifying Xray 26.12.22."))
         download(
             "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-"
             + x
@@ -1360,6 +1440,20 @@ def fetch(d):
             xh,
             z,
         )
+        with (
+            zipfile.ZipFile(z) as a,
+            a.open("xray") as src,
+            (d / "xray").open("xb") as dst,
+        ):
+            shutil.copyfileobj(src, dst)
+    (d / "xray").chmod(0o755)
+
+
+def fetch_caddy(d):
+    _, _, c, ch = artifacts[platform.machine()]
+    with tempfile.TemporaryDirectory(dir=d) as tmp:
+        tg = Path(tmp) / "c.tar.gz"
+        say(tr("Downloading and verifying Caddy 2.11.9."))
         download(
             "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_"
             + c
@@ -1367,18 +1461,19 @@ def fetch(d):
             ch,
             tg,
         )
-        with (
-            zipfile.ZipFile(z) as a,
-            a.open("xray") as src,
-            (d / "xray").open("xb") as dst,
-        ):
-            shutil.copyfileobj(src, dst)
+        tmp_bin = Path(tmp) / "caddy"
         with tarfile.open(tg) as a:
             member = next(m for m in a if m.name in ("caddy", "./caddy") and m.isfile())
-            with a.extractfile(member) as src, (d / "caddy").open("xb") as dst:
+            with a.extractfile(member) as src, tmp_bin.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
-    for f in ["xray", "caddy"]:
-        (d / f).chmod(0o755)
+        tmp_bin.chmod(0o755)
+        os.replace(tmp_bin, d / "caddy")
+
+
+def fetch(d, need_web=True):
+    fetch_xray(d)
+    if need_web:
+        fetch_caddy(d)
 
 
 def prepare_caddy(d, bin):
@@ -1424,10 +1519,11 @@ def check_port(ip, port, kind=socket.SOCK_STREAM):
         ) from exc
 
 
-def available(mode, port=None, hop_range=""):
+def available(mode, port=None, hop_range="", need_web=True):
     address = bind_address()
-    check_port(address, 80)
-    check_port(address, 443)
+    if need_web:
+        check_port(address, 80)
+        check_port(address, 443)
     if mode == "hy2":
         require(port is not None, tr("HY2 requires an explicit high UDP port."))
         check_port(address, int(port), socket.SOCK_DGRAM)
@@ -1456,9 +1552,10 @@ def setupuser(name):
     )
 
 
-def unit(name, program, args, user):
+def unit(name, program, args, user, need_web=True):
     if system.systemd:
-        return system.process(name, str(root / program), args, user)
+        return system.process(name, str(root / program), args, user, need_web=need_web)
+    dep = "need r443-web" if (program == "xray" and need_web) else "after firewall"
     return f'''#!/sbin/openrc-run
 description="Reality443 {program}"
 command="/opt/reality443/{program}"
@@ -1473,7 +1570,7 @@ export XDG_CONFIG_HOME="$HOME/config"
 export XDG_DATA_HOME="$HOME/data"
 depend() {{
     need net
-    {"need r443-web" if program == "xray" else "after firewall"}
+    {dep}
 }}
 '''
 
@@ -1902,24 +1999,27 @@ def disable_net():
 netunit = system.path("r443-cake")
 netprogram = root / "cake.py"
 netcode = Path(__file__).with_name("network.py").read_text()
-unitcode = """#!/sbin/openrc-run
+def cake_unit(need_web=True):
+    if system.systemd:
+        return system.oneshot("r443-cake", need_web=need_web)
+    dep = "need r443-web r443-xray" if need_web else "need r443-xray"
+    return f"""#!/sbin/openrc-run
 # Managed by Reality443 Alpine v3
 description="Apply the saved BBR and queue settings after Reality443 services"
-depend() {
-    need r443-web r443-xray
+depend() {{
+    {dep}
     after networking sysctl
-}
-start() {
+}}
+start() {{
     /usr/bin/python3 /opt/reality443/cake.py boot
-}
-stop() {
+}}
+stop() {{
     return 0
-}
+}}
 """
 
 
-if system.systemd:
-    unitcode = system.oneshot("r443-cake")
+unitcode = cake_unit(True)
 
 
 def managed(path, data, mode):
@@ -1943,7 +2043,9 @@ def managed(path, data, mode):
 
 def netfiles():
     managed(netprogram, netcode, 0o700)
-    managed(netunit, unitcode, 0o644 if system.systemd else 0o755)
+    need_web = web_enabled(root) if node_ready() else True
+    body = cake_unit(need_web) if not need_web else unitcode
+    managed(netunit, body, 0o644 if system.systemd else 0o755)
     system.reload()
 
 
@@ -2115,71 +2217,83 @@ def diagnose():
         say("No node configuration found.")
         return
     name = domain_of(root)
+    has_web = web_enabled(root)
     info = [
         ("UTC", time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())),
-        ("Domain", name),
+        ("Domain" if has_web else "Address", name),
         ("Kernel", os.uname().release),
     ]
-    try:
-        addresses = sorted(
-            {
-                addr[4][0]
-                for addr in socket.getaddrinfo(name, 443, 0, socket.SOCK_STREAM)
-            }
-        )
-        info.append(("DNS", ", ".join(addresses)))
-    except OSError as e:
-        info.append(("DNS", fail_reason(e)))
-    for u in units:
-        info.append((u, "Active" if rc(u, "status", True) == 0 else "Stopped"))
-    for port in sorted({webport(), 443}):
+    if has_web:
         try:
-            info.append((f"TLS {port}", page(name, port)))
-        except Exception as e:
-            info.append((f"TLS {port}", fail_reason(e)))
-    info.append(("Caddy", tailerror() or "OK"))
+            addresses = sorted(
+                {
+                    addr[4][0]
+                    for addr in socket.getaddrinfo(name, 443, 0, socket.SOCK_STREAM)
+                }
+            )
+            info.append(("DNS", ", ".join(addresses)))
+        except OSError as e:
+            info.append(("DNS", fail_reason(e)))
+    for u in node_units(root):
+        info.append((u, "Active" if rc(u, "status", True) == 0 else "Stopped"))
+    if has_web:
+        for port in sorted({webport(), 443}):
+            try:
+                info.append((f"TLS {port}", page(name, port)))
+            except Exception as e:
+                info.append((f"TLS {port}", fail_reason(e)))
+        info.append(("Caddy", tailerror() or "OK"))
     table(("Field", "Value"), info)
     tcp("status")
     sp.run(["python3", "-I", "-c", netcode, "status"])
 
 
 def gates(domain):
-    for u in units:
+    for u in node_units(root):
         require(
             rc(u, "status", True) == 0, u + tr(" is down. Installation is incomplete.")
         )
-    if webport() != 443:
-        waitweb(domain, 8443, 0)
-    waitweb(domain, 443, 6)
+    if web_enabled(root):
+        if webport() != 443:
+            waitweb(domain, 8443, 0)
+        waitweb(domain, 443, 6)
     check_proxy()
     verify_feed(root)
 
 
 def launch():
-    domain = host((root / "domain").read_text())
-    if "issuer acme {" in (root / "Caddyfile").read_text():
-        ensure_certificate(domain)
-    if rc(units[0], "status", True) != 0:
-        require(
-            rc(units[0], "start") == 0, tr("Caddy failed to start. Run r4 diagnose.")
+    domain = domain_of(root)
+    has_web = web_enabled(root)
+    if has_web:
+        if "issuer acme {" in (root / "Caddyfile").read_text():
+            ensure_certificate(domain)
+        if rc("r443-web", "status", True) != 0:
+            require(
+                rc("r443-web", "start") == 0,
+                tr("Caddy failed to start. Run r4 diagnose."),
+            )
+        say(
+            tr(
+                "Checking the domain certificate and local home page on port {port}."
+            ).format(port=webport())
         )
-    say(
-        tr(
-            "Checking the domain certificate and local home page on port {port}."
-        ).format(port=webport())
-    )
-    waitweb(domain, webport(), 30)
-    if rc(units[1], "status", True) != 0:
+        waitweb(domain, webport(), 30)
+    if rc("r443-xray", "status", True) != 0:
         preflight(root)
         require(
-            rc(units[1], "start") == 0, tr("Xray failed to start. Run r4 diagnose.")
+            rc("r443-xray", "start") == 0,
+            tr("Xray failed to start. Run r4 diagnose."),
         )
     time.sleep(0.6)
     gates(domain)
-    for name in units:
+    for name in node_units(root):
         if not system.enabled(name):
             sub(system.boot(name, True))
-    ok(tr("Certificate, website and active protocols verified."))
+    ok(
+        tr("Certificate, website and active protocols verified.")
+        if has_web
+        else tr("Active protocols verified.")
+    )
     if cmd in ("install", "node"):
         if tuning and profile(client(root)) != "hy2":
             try:
@@ -2228,6 +2342,8 @@ def install(
         not root.exists() and not root.is_symlink(),
         tr("The target directory already exists. Installation stopped."),
     )
+    need_web = needs_caddy_for(mode, primary)
+    domain = host(domain) if need_web else endpoint_host(domain)
     if port is None:
         if mode in ("hy2", "ss2022", "socks5"):
             port = random_high_port(
@@ -2237,14 +2353,16 @@ def install(
             port = pick_https_port(used_tcp={443}, allow_443=False)
         else:
             port = 443
-    available(mode, port, hop_range or "")
-    for u in units:
+    available(mode, port, hop_range or "", need_web=need_web)
+    active_units = ["r443-web", "r443-xray"] if need_web else ["r443-xray"]
+    for u in active_units:
         require(not system.exists(u), tr("Service already exists · ") + u)
         for loc in ["/var/log/" + u + ".log"]:
             require(not os.path.lexists(loc), tr("Refusing to overwrite ") + loc)
     for user in ["r443web", "r443x"]:
         setupuser(user)
-    check_dns(domain)
+    if need_web:
+        check_dns(domain)
     if not system.systemd and not shutil.which("setcap"):
         system.install("caps")
     if not root.parent.exists():
@@ -2255,7 +2373,7 @@ def install(
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         d = Path(tmp) / "service"
         d.mkdir()
-        fetch(d)
+        fetch(d, need_web=need_web)
         generate(
             d,
             domain,
@@ -2268,10 +2386,12 @@ def install(
             relay_port,
             exit_ss,
             hop_range,
+            web=need_web,
         )
-        (d / "state").mkdir(mode=0o700)
-        prepare_caddy(d, d / "caddy")
-        available(mode, port, hop_range or "")
+        if need_web:
+            (d / "state").mkdir(mode=0o700)
+            prepare_caddy(d, d / "caddy")
+        available(mode, port, hop_range or "", need_web=need_web)
         created = []
         placed = False
         owned = []
@@ -2284,43 +2404,50 @@ def install(
                 owned.append(u)
             shutil.chown(d / "xray.json", user="root", group=user_x)
             (d / "xray.json").chmod(0o640)
-            shutil.chown(d / "state", user="r443web", group="r443web")
-            (d / "www").chmod(0o751)
-            shutil.chown(d / "www", group="r443web")
-            shutil.chown(d / "subscriptions", group="r443web")
+            if need_web:
+                shutil.chown(d / "state", user="r443web", group="r443web")
+                (d / "www").chmod(0o751)
+                shutil.chown(d / "www", group="r443web")
+                shutil.chown(d / "subscriptions", group="r443web")
             if primary:
                 promote(d)
-            for f in ["xray", "caddy"]:
+            bins = ["xray", "caddy"] if need_web else ["xray"]
+            for f in bins:
                 if not system.systemd:
                     sub(["setcap", "cap_net_bind_service=+ep", d / f])
             d.chmod(0o755)
             d.rename(root)
             placed = True
-            system.restore_labels(root / "xray", root / "caddy")
-            for name, program, args, user in [
-                (
-                    "r443-web",
-                    "caddy",
-                    "run --config /opt/reality443/caddy.json",
-                    "r443web",
-                ),
+            system.restore_labels(*(root / f for f in bins))
+            specs = [
                 (
                     "r443-xray",
                     "xray",
                     "run -c /opt/reality443/xray.json",
                     user_x,
-                ),
-            ]:
+                )
+            ]
+            if need_web:
+                specs.insert(
+                    0,
+                    (
+                        "r443-web",
+                        "caddy",
+                        "run --config /opt/reality443/caddy.json",
+                        "r443web",
+                    ),
+                )
+            for name, program, args, user in specs:
                 text(
                     system.path(name),
-                    unit(name, program, args, user),
+                    unit(name, program, args, user, need_web=need_web),
                     0o644 if system.systemd else 0o755,
                 )
                 text(Path("/var/log") / (name + ".log"), "", 0o640)
                 shutil.chown(Path("/var/log") / (name + ".log"), user=user, group=user)
         except BaseException:
             if placed:
-                for u in units:
+                for u in active_units:
                     system.path(u).unlink(missing_ok=True)
                     (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
                 root.rename(d)
@@ -2397,7 +2524,10 @@ def feed_dir(d):
 
 
 def feed(d):
-    files = [p for p in feed_dir(d).iterdir() if p.name.startswith("sub-")]
+    folder = feed_dir(d)
+    if not folder.exists():
+        return None
+    files = [p for p in folder.iterdir() if p.name.startswith("sub-")]
     require(
         len(files) <= 1
         and all(
@@ -3234,7 +3364,7 @@ def verify_feed(d):
 def reload_node():
     system.reload()
     for name in reversed(units):
-        if system.systemd or rc(name, "status", True) == 0:
+        if system.exists(name) and (system.systemd or rc(name, "status", True) == 0):
             require(rc(name, "stop") == 0, tr("Could not stop the service."))
     launch()
 
@@ -3262,13 +3392,12 @@ def keep_issuer(d):
 
 def retarget(items, old, new):
     for c, ib in items:
-        require(
-            c["server"] == old,
-            tr("The node domain differs from the configured domain."),
-        )
-        c["server"] = new
+        if c["server"] == old:
+            c["server"] = new
         if c["name"].startswith(old):
             c["name"] = new + c["name"][len(old) :]
+        if not is_domain(new):
+            continue
         for field_name in ("sni", "servername"):
             if field_name in c:
                 c[field_name] = new
@@ -3300,7 +3429,7 @@ def change_domain():
         ),
     )
     ips = check_dns(name)
-    field(tr("Current domain"), previous)
+    field(tr("Current address"), previous)
     field(tr("New domain"), name, "cyan")
     field(tr("Resolved addresses"), ", ".join(ips))
     warn(
@@ -3319,16 +3448,16 @@ def change_domain():
 
 
 def restore_services(active, enabled):
-    for u in reversed(units):
-        if system.systemd or rc(u, "status", True) == 0:
+    for u in reversed(list(active)):
+        if system.exists(u) and (system.systemd or rc(u, "status", True) == 0):
             require(
                 rc(u, "stop") == 0, tr("Could not stop the service during rollback.")
             )
     system.reload()
-    for u in units:
+    for u, was_active in active.items():
         if system.enabled(u) != enabled[u]:
             sub(system.boot(u, enabled[u]))
-        if active[u]:
+        if was_active:
             require(rc(u, "start") == 0, tr("Could not restore the previous service."))
 
 
@@ -3343,6 +3472,7 @@ def change_protocol(
     exit_ss="",
     hop_range=None,
     new_domain=None,
+    force_web=False,
 ):
     require(
         not (root / ".stopped").exists(),
@@ -3406,6 +3536,39 @@ def change_protocol(
                 hop_range,
             ),
         )
+    was_web = web_enabled(root)
+    need_web = force_web or need_web_for([c for c, _ in current], bool(feed(root)))
+    if need_web and not was_web:
+        domain = host(domain)
+        address = bind_address()
+        check_port(address, 80)
+        check_port(address, 443)
+        check_dns(domain)
+        if not (root / "caddy").is_file():
+            fetch_caddy(root)
+            if not system.systemd:
+                sub(["setcap", "cap_net_bind_service=+ep", root / "caddy"])
+            system.restore_labels(root / "caddy")
+        if not (root / "state").exists():
+            (root / "state").mkdir(mode=0o700)
+            shutil.chown(root / "state", user="r443web", group="r443web")
+        web_unit = system.path("r443-web")
+        if not web_unit.exists():
+            text(
+                web_unit,
+                unit(
+                    "r443-web",
+                    "caddy",
+                    "run --config /opt/reality443/caddy.json",
+                    "r443web",
+                    need_web=True,
+                ),
+                0o644 if system.systemd else 0o755,
+            )
+        web_log = Path("/var/log/r443-web.log")
+        if not web_log.exists():
+            text(web_log, "", 0o640)
+            shutil.chown(web_log, user="r443web", group="r443web")
     require(
         not ({endpoint(link_for(c)) for c, i in current} & set(map(endpoint, peers))),
         tr("A peer already uses this address and protocol."),
@@ -3417,15 +3580,19 @@ def change_protocol(
             domain,
             root / "xray",
             current,
-            isolated=(root / "subscriptions").is_dir(),
+            isolated=(root / "subscriptions").is_dir() or not was_web,
+            web=need_web,
         )
-        contact = keep_issuer(d) if not new_domain else False
-        prepare_caddy(d, root / "caddy")
-        if new_domain:
-            active = {u: rc(u, "status", True) == 0 for u in units}
-            enabled = {u: system.enabled(u) for u in units}
+        contact = False
+        if need_web:
+            contact = keep_issuer(d) if not new_domain else False
+            prepare_caddy(d, root / "caddy")
+        if new_domain and need_web:
+            prev_units = ["r443-web", "r443-xray"] if was_web else ["r443-xray"]
+            active = {u: rc(u, "status", True) == 0 for u in prev_units}
+            enabled = {u: system.enabled(u) for u in prev_units}
             if not existing_cert(domain_of(root)):
-                active = {u: False for u in units}
+                active = {u: False for u in prev_units}
         else:
             preflight(d)
         user = xray_user(clients(d))
@@ -3436,15 +3603,28 @@ def change_protocol(
         if new_domain:
             paths[root / "domain"] = ((d / "domain").read_bytes(), 0o600, None)
         paths[root / "xray.json"] = ((d / "xray.json").read_bytes(), 0o640, user)
-        for n in ["Caddyfile", "caddy.json"]:
-            paths[root / n] = (
-                (d / n).read_bytes(),
-                0o640 if contact else 0o644,
-                "r443web" if contact else None,
-            )
+        if need_web:
+            if not (root / "www").exists():
+                (d / "www").rename(root / "www")
+                (root / "www").chmod(0o751)
+                shutil.chown(root / "www", group="r443web")
+            if not (root / "subscriptions").exists() and (d / "subscriptions").is_dir():
+                (d / "subscriptions").rename(root / "subscriptions")
+                (root / "subscriptions").chmod(0o750)
+                shutil.chown(root / "subscriptions", group="r443web")
+            for n in ["Caddyfile", "caddy.json"]:
+                paths[root / n] = (
+                    (d / n).read_bytes(),
+                    0o640 if contact else 0o644,
+                    "r443web" if contact else None,
+                )
         paths[XRAY_UNIT] = (
             unit(
-                "r443-xray", "xray", "run -c /opt/reality443/xray.json", user
+                "r443-xray",
+                "xray",
+                "run -c /opt/reality443/xray.json",
+                user,
+                need_web=need_web,
             ).encode(),
             0o644 if system.systemd else 0o755,
             None,
@@ -3457,10 +3637,12 @@ def change_protocol(
                 grp.getgrgid(p.stat().st_gid).gr_name,
             )
             for p in paths
+            if p.exists()
         }
+        created_paths = [p for p in paths if not p.exists()]
         oldlog = log.stat()
         try:
-            if new_domain:
+            if (new_domain or not was_web) and need_web:
                 ensure_certificate(domain)
                 preflight(d)
                 paths[root / "xray.json"] = (
@@ -3470,6 +3652,12 @@ def change_protocol(
                 )
             for p, data in paths.items():
                 atomic(p, *data)
+            if was_web and not need_web:
+                if system.exists("r443-web"):
+                    forget("r443-web")
+                    system.path("r443-web").unlink(missing_ok=True)
+                (root / "caddy.json").unlink(missing_ok=True)
+                (root / "Caddyfile").unlink(missing_ok=True)
             shutil.chown(log, user=user, group=user)
             reload_node()
             sync_firewall()
@@ -3479,12 +3667,17 @@ def change_protocol(
                 verify_feed(root)
         except BaseException:
             warn(tr("Checks failed. Restoring the previous configuration."))
+            for p in created_paths:
+                p.unlink(missing_ok=True)
             for p, data in original.items():
                 atomic(p, *data)
             os.chown(log, oldlog.st_uid, oldlog.st_gid)
             if feed(root):
                 publish(root, peers)
-            if new_domain:
+            if need_web and not was_web:
+                forget("r443-web")
+                system.path("r443-web").unlink(missing_ok=True)
+            if new_domain and need_web:
                 restore_services(active, enabled)
             else:
                 reload_node()
@@ -3519,7 +3712,11 @@ def facts(d):
             if feed(d)
             else "Secondary",
         ),
-        ("Website", "https://" + domain_of(d) + "/"),
+        (
+            ("Website", "https://" + domain_of(d) + "/")
+            if web_enabled(d)
+            else ("Address", domain_of(d))
+        ),
     ]
     if d == root:
         details.extend(
@@ -3534,7 +3731,7 @@ def facts(d):
         if shutil.which("rc-service") or system.systemd:
             details.extend(
                 (u, "Active" if rc(u, "status", True) == 0 else "Stopped")
-                for u in units
+                for u in node_units(d)
             )
     table(("Field", "Value"), details)
     if items:
@@ -3654,10 +3851,25 @@ def wizard():
     mode = select_protocol()
     if not mode:
         return
+    need_web = needs_caddy_for(mode, role == "1")
     banner(tr("Before you install"))
-    say(tr("Point your A or AAAA records directly to this server."))
-    say(tr("Allow inbound TCP 80 and 443 plus the selected protocol ports."))
-    domain = host(ask(tr("Full domain name")))
+    if need_web:
+        say(tr("Point your A or AAAA records directly to this server."))
+        say(tr("Allow inbound TCP 80 and 443 plus the selected protocol ports."))
+        domain = host(ask(tr("Full domain name")))
+    else:
+        say(
+            tr("No domain or port 80/443 required for a secondary {proto} node.").format(
+                proto=LABELS[mode]
+            )
+        )
+        detected = detect_public_ip()
+        raw_addr = (
+            ask(tr("Server public IP, default {ip}").format(ip=detected)) or detected
+            if detected
+            else ask(tr("Server public IP or domain"))
+        )
+        domain = endpoint_host(raw_addr)
     options = protocol_options(mode)
     tuning = False
     if mode != "hy2":
@@ -3685,7 +3897,7 @@ def wizard():
             tr("Landing SS2022"),
             _format_netloc(parsed["address"], parsed["port"]),
         )
-    field(tr("Domain"), domain, "cyan")
+    field(tr("Domain" if need_web else "Address"), domain, "cyan")
     field(
         tr("Tuning"),
         ("BBR + fq / 32 MiB" if tuning == "fq" else "BBR + CAKE / 8 MiB")
@@ -3705,6 +3917,17 @@ def switch():
         demote(root)
         ok(tr("Now secondary. The old subscription URL has expired."))
     else:
+        if not web_enabled(root) or not is_domain(domain_of(root)):
+            say(
+                tr(
+                    "Primary mode publishes HTTPS subscriptions and requires a domain pointing to this server."
+                )
+            )
+            raw = ask(tr("Full domain name"))
+            if not raw:
+                return
+            dom = host(raw)
+            change_protocol(None, None, new_domain=dom, force_web=True)
         promote(root)
         ok(tr("This node is now primary."))
         verify_feed(root)
@@ -4076,16 +4299,26 @@ def protocol_menu():
         return
     mode = None
     opts = {}
+    new_domain = None
     if op != "3":
         mode = select_protocol()
         if not mode:
             return
+        if mode not in ("ss2022", "socks5") and (
+            not web_enabled(root) or not is_domain(domain_of(root))
+        ):
+            say(tr("VLESS and HY2 require a domain pointing to this server."))
+            raw_dom = ask(tr("Full domain name"))
+            if not raw_dom:
+                return
+            new_domain = host(raw_dom)
+            check_dns(new_domain)
         existing = clients(root)
         if idx is not None:
             existing = [c for i, c in enumerate(existing) if i != idx]
         opts = protocol_options(mode, existing=existing)
     with locked():
-        change_protocol(mode, idx, **opts)
+        change_protocol(mode, idx, new_domain=new_domain, **opts)
 
 
 relay = Path("/opt/r4-relay")
@@ -4126,7 +4359,7 @@ def ssh_ports():
     return ports
 
 
-def ports_for(cs, forward=None):
+def ports_for(cs, forward=None, web=None):
     tcp, udp, allow = set(), set(), []
     if forward is not None:
         for f in forward:
@@ -4135,7 +4368,10 @@ def ports_for(cs, forward=None):
             if f["udp"]:
                 udp.add(f["port"])
     elif cs is not None:
-        tcp.update([80, 443])
+        if web is None:
+            web = any(profile(c) not in ("ss2022", "socks5") for c in cs)
+        if web:
+            tcp.update([80, 443])
         for c in cs:
             k = profile(c)
             port = int(c["port"])
@@ -4148,8 +4384,8 @@ def ports_for(cs, forward=None):
     return tcp, udp, allow
 
 
-def ruleset(ssh, cs, forward=None):
-    tcp, udp, allow = ports_for(cs, forward)
+def ruleset(ssh, cs, forward=None, web=None):
+    tcp, udp, allow = ports_for(cs, forward, web=web)
     tcp.update(ssh)
 
     def numbers(ports):
@@ -4186,11 +4422,13 @@ def ruleset(ssh, cs, forward=None):
 
 
 def desired_rules(ssh=None):
-    cs = clients(root) if node_ready() and not (root / ".stopped").exists() else None
+    active = node_ready() and not (root / ".stopped").exists()
+    cs = clients(root) if active else None
     return ruleset(
         ssh_ports() if ssh is None else ssh,
         cs,
         relay_records() if front_active() else None,
+        web=web_enabled(root) if active else None,
     )
 
 
@@ -4448,8 +4686,9 @@ def show_inbound(data, ssh):
                         if route[proto]:
                             labels[proto.upper(), route["port"]] = "Realm"
             elif node_ready() and not (root / ".stopped").exists():
-                labels["TCP", 80] = "HTTP"
-                labels["TCP", 443] = "HTTPS"
+                if web_enabled(root):
+                    labels["TCP", 80] = "HTTP"
+                    labels["TCP", 443] = "HTTPS"
                 for c in clients(root):
                     kind = profile(c)
                     if kind == "hy2":
@@ -4902,7 +5141,7 @@ def stop_node():
     if not node_ready():
         return
     disable_net()
-    for name in reversed(units):
+    for name in reversed(node_units(root)):
         forget(name)
     clear_hy2_hop()
     (root / ".stopped").touch(mode=0o600)
@@ -5080,6 +5319,7 @@ def uninstall():
         )
     )
     warn(tr("Shared packages, system logs and other apps are preserved."))
+    installed_units = [u for u in units if system.path(u).exists() or system.exists(u)]
     if node_ready():
         require(
             not root.is_symlink()
@@ -5091,7 +5331,7 @@ def uninstall():
                     if system.systemd
                     else '#!/sbin/openrc-run\ndescription="Reality443 '
                 )
-                for u in units
+                for u in installed_units
             ),
             tr("Unrecognized service files. Removal stopped."),
         )
@@ -5125,8 +5365,8 @@ def uninstall():
         if netunit.exists() and "Managed by Reality443" in netunit.read_text()[:140]:
             forget("r443-cake")
             netunit.unlink()
-        for u in units:
-            system.path(u).unlink()
+        for u in installed_units:
+            system.path(u).unlink(missing_ok=True)
             (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
             (Path("/run") / (u + ".pid")).unlink(missing_ok=True)
         shutil.rmtree(root)
@@ -5172,7 +5412,8 @@ def uninstall():
 
 def site_info():
     require(
-        node_ready(), tr("This machine has no node website. Realm runs without one.")
+        node_ready() and web_enabled(root),
+        tr("This node does not serve a website. Only VLESS, HY2, or Primary nodes use Caddy."),
     )
     banner(tr("Website locations"))
     field(tr("Public URL"), "https://" + domain_of(root) + "/", "cyan")
@@ -5333,8 +5574,9 @@ def menu():
                     "7": ("network", tr("Network tuning and rollback")),
                     "8": ("stop", tr("Stop services")),
                     "D": ("domain", tr("Change domain and keep credentials")),
-                    "W": ("site", tr("Website paths and homepage")),
                 }
+                if web_enabled(root):
+                    entries["W"] = ("site", tr("Website paths and homepage"))
                 if any(
                     m_ in modes(root) for m_ in ("xhttp", "xhttp-x25519", "xhttp-mlkem")
                 ):

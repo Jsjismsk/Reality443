@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.7](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.7/Reality443-v1.2.7.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.7/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.7)
+[Download v1.2.8](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.8/Reality443-v1.2.8.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.8/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.8)
 
 ## Install
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.7/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.8/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -33,10 +33,9 @@ The menu opens in English by default. Press **L** or run `r4 lang` to choose Eng
 
 ## Set up a node
 
-1. Point a domain's A or AAAA records directly at the server. Disable CDN proxying. Each published address must belong to this host. IPv6 requires dual-stack sockets.
-2. Allow TCP ports 80 and 443, plus any additional protocol ports below, in the provider firewall and host firewall. Check that no other process uses them.
-3. Run `r4 install`. Choose **Primary** to publish a subscription or **Secondary** to share individual links. Select a protocol and enter the domain.
-4. After the checks pass, copy the entire URI into a compatible client. `r4 status` lists the protocol numbers. `r4 link` prints the first URI and `r4 link 2` prints the second.
+1. For **Primary**, **VLESS**, or **HY2** nodes: point a domain's A or AAAA records directly at the server and allow TCP ports 80 and 443. For **Secondary** nodes using only **SS2022** or **SOCKS5**, **no domain, Caddy web server, or ports 80/443 are required** — R4 detects the server's public IP automatically and runs only `r443-xray`.
+2. Run `r4 install`. Choose **Primary** to publish a subscription or **Secondary** to share individual links. Select a protocol and enter the domain (or accept the detected public IP for Secondary SS2022/SOCKS5).
+3. After the checks pass, copy the entire URI into a compatible client. `r4 status` lists the protocol numbers. `r4 link` prints the first URI and `r4 link 2` prints the second. If you later promote an IP-only node to Primary or add VLESS/HY2, R4 prompts for a domain and provisions Caddy automatically.
 
 **Keep all links private.** A node URI contains credentials. Anyone with a subscription URL can download every URI it contains.
 
