@@ -1171,5 +1171,13 @@ rules:
             "x25519", None, new_domain="vless.example.org", port=443
         )
 
+        # 5. action("check") and action("tune-fq") work on IP-only nodes without requiring a domain.
+        gates_mock = self.mock(m, "gates")
+        opt_mock = self.mock(m, "optimize")
+        m.action("check")
+        gates_mock.assert_called_with("203.0.113.10")
+        m.action("tune-fq")
+        opt_mock.assert_called_once_with("fq")
+
 
 

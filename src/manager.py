@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.8"
+VERSION = "1.2.9"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -5527,7 +5527,7 @@ def action(name):
         summary(root, True)
     elif name in ("check", "tune", "tune-fq"):
         sync_feed(root)
-        gates(host((root / "domain").read_text()))
+        gates(domain_of(root))
         if name in ("tune", "tune-fq"):
             if "hy2" in modes(root):
                 warn(
