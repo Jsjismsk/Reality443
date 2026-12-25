@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.6"
+VERSION = "1.2.7"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -224,7 +224,10 @@ def host(x):
 
 
 def enc_pair(xray, mode):
-    require(mode in ("x25519", "mlkem"), tr("Invalid ENC option."))
+    require(
+        mode in ("x25519", "mlkem", "xhttp-x25519", "xhttp-mlkem", "enc"),
+        tr("Invalid ENC option."),
+    )
     raw = sub([xray, "vlessenc"])
     pairs = re.findall(
         r'"decryption"\s*:\s*"([^"]+)"\s*,?\s*"encryption"\s*:\s*"([^"]+)"', raw
@@ -233,7 +236,7 @@ def enc_pair(xray, mode):
         len(pairs) == 2 and len(pairs[0][1]) < 150 and len(pairs[1][1]) > 1000,
         tr("Unexpected ENC format. Operation stopped."),
     )
-    return pairs[mode == "mlkem"]
+    return pairs[mode.endswith("mlkem")]
 
 
 def profile(c):
@@ -241,12 +244,18 @@ def profile(c):
         return "ss2022"
     if c["type"] == "socks5":
         return "socks5"
-    if c["type"] == "vless" and c.get("encryption") and not c.get("tls"):
-        return "enc"
     if c["type"] == "hysteria2":
         return "hy2"
-    if c["network"] == "xhttp":
+    if c.get("network") == "xhttp":
+        if c.get("reality-opts"):
+            return (
+                "xhttp-mlkem"
+                if len(c.get("encryption", "")) > 1000
+                else "xhttp-x25519"
+            )
         return "xhttp"
+    if c["type"] == "vless" and c.get("encryption") and not c.get("tls"):
+        return "enc"
     return "mlkem" if len(c.get("encryption", "")) > 1000 else "x25519"
 
 
@@ -326,19 +335,35 @@ def link_for(client):
             + ("&mport=" + hop if hop else "")
             + name
         )
-    if kind == "xhttp":
+    if kind in ("xhttp", "xhttp-x25519", "xhttp-mlkem"):
         xhttp = client["xhttp-opts"]
-        args = {
-            "encryption": "none",
-            "security": "tls",
-            "sni": host(client["servername"]),
-            "fp": client.get("client-fingerprint", "chrome"),
-            "alpn": ",".join(client.get("alpn") or ["h2"]),
-            "type": "xhttp",
-            "path": xhttp["path"],
-            "host": xhttp["host"],
-            "mode": xhttp.get("mode", "auto"),
-        }
+        if kind == "xhttp":
+            args = {
+                "encryption": "none",
+                "security": "tls",
+                "sni": host(client["servername"]),
+                "fp": client.get("client-fingerprint", "chrome"),
+                "alpn": ",".join(client.get("alpn") or ["h2"]),
+                "type": "xhttp",
+                "path": xhttp["path"],
+                "host": xhttp["host"],
+                "mode": xhttp.get("mode", "auto"),
+            }
+        else:
+            reality = client["reality-opts"]
+            args = {
+                "encryption": client.get("encryption", "none"),
+                "security": "reality",
+                "sni": host(client["servername"]),
+                "fp": client.get("client-fingerprint", "chrome"),
+                "pbk": reality["public-key"],
+                "sid": reality["short-id"],
+                "support-x25519mlkem768": "1",
+                "type": "xhttp",
+                "path": xhttp["path"],
+                "host": xhttp["host"],
+                "mode": xhttp.get("mode", "auto"),
+            }
         if xhttp.get("reuse-settings"):
             reuse = xhttp["reuse-settings"]
             xmux = {}
@@ -670,8 +695,11 @@ def parse_exit_ss(raw):
     }
 
 
+REALITY_MODES = ("x25519", "mlkem", "xhttp-x25519", "xhttp-mlkem")
+
+
 def has_reality_443(cs):
-    return any(profile(c) in ("x25519", "mlkem") and int(c["port"]) == 443 for c in cs)
+    return any(profile(c) in REALITY_MODES and int(c["port"]) == 443 for c in cs)
 
 
 def needs_cert(cs):
@@ -875,6 +903,74 @@ def make_pair(
             "client-fingerprint": "chrome",
             "udp": True,
         }
+    elif mode in ("xhttp-x25519", "xhttp-mlkem"):
+        port = 443 if port is None else int(port)
+        require(
+            _valid_public_port(port, allow_443=True),
+            tr("Choose port 443 or 1024–65535, excluding 8443 and 18443–18499."),
+        )
+        keys = sub([xray, "x25519"])
+        private = re.search(r"PrivateKey:\s*(\S+)", keys)[1]
+        public = re.search(r"Password \(PublicKey\):\s*(\S+)", keys)[1]
+        sid = secrets.token_hex(8)
+        dec, enc = enc_pair(xray, mode)
+        require(
+            len(private) == 43 and len(public) == 43,
+            tr("Unexpected REALITY key format."),
+        )
+        server_opts = {"path": path, "host": domain, "mode": "auto"}
+        client_opts = {
+            "path": path,
+            "host": domain,
+            "mode": "auto",
+            "reuse-settings": {
+                "max-concurrency": "16-32",
+                "c-max-reuse-times": "64-128",
+                "h-max-request-times": "600-900",
+                "h-max-reusable-secs": "1800-3000",
+                "h-keep-alive-period": 30,
+            },
+            "x-padding-bytes": "100-1000",
+        }
+        inbound = {
+            "tag": mode if port == 443 else f"{mode}-{port}",
+            "listen": bind_address(),
+            "port": port,
+            "protocol": "vless",
+            "settings": {"clients": [{"id": uid}], "decryption": dec},
+            "streamSettings": {
+                "network": "xhttp",
+                "security": "reality",
+                "realitySettings": {
+                    "show": False,
+                    "target": "127.0.0.1:8443",
+                    "xver": 0,
+                    "serverNames": [domain],
+                    "privateKey": private,
+                    "shortIds": [sid],
+                },
+                "xhttpSettings": server_opts,
+            },
+        }
+        client = {
+            "name": domain + " · XHTTP + REALITY",
+            "type": "vless",
+            "server": domain,
+            "port": port,
+            "uuid": uid,
+            "network": "xhttp",
+            "tls": True,
+            "udp": True,
+            "encryption": enc,
+            "servername": domain,
+            "client-fingerprint": "chrome",
+            "reality-opts": {
+                "public-key": public,
+                "short-id": sid,
+                "support-x25519mlkem768": True,
+            },
+            "xhttp-opts": client_opts,
+        }
     else:
         port = 443 if port is None else int(port)
         require(
@@ -935,7 +1031,7 @@ def make_pair(
     inbound["tag"] = mode if client["port"] == 443 else f"{mode}-{client['port']}"
     if mode == "hy2":
         inbound["streamSettings"]["hysteriaSettings"]["udpIdleTimeout"] = 60
-    if mode in ("enc", "socks5", "x25519", "mlkem", "xhttp"):
+    if mode in ("enc", "socks5", *REALITY_MODES, "xhttp"):
         sockopt = {
             "tcpKeepAliveIdle": 30,
             "tcpKeepAliveInterval": 10,
@@ -1012,7 +1108,13 @@ def render(d, domain, xray, items, isolated=True):
             p != 80 and p != 8443 and not (18443 <= p <= 18499),
             tr("Ports 80, 8443 and 18443–18499 are reserved."),
         )
-        if k in ("x25519", "mlkem"):
+        if k in REALITY_MODES:
+            if k in ("xhttp-x25519", "xhttp-mlkem"):
+                xp = c["xhttp-opts"]["path"]
+                require(
+                    xp not in xhttp_paths, tr("Two XHTTP protocols use the same path.")
+                )
+                xhttp_paths.add(xp)
             if p == 443:
                 reality_443 += 1
                 require(
@@ -1084,7 +1186,7 @@ def render(d, domain, xray, items, isolated=True):
             suffix += 1
         ib["tag"] = tag
         used_tags.add(tag)
-        if k in ("x25519", "mlkem"):
+        if k in REALITY_MODES:
             ib["streamSettings"]["realitySettings"]["target"] = (
                 "127.0.0.1:8443" if r443 else "127.0.0.1:443"
             )
@@ -1334,7 +1436,7 @@ def available(mode, port=None, hop_range=""):
             check_port("127.0.0.1", 18443)
         else:
             check_port(address, int(port))
-    elif mode in ("mlkem", "x25519"):
+    elif mode in REALITY_MODES:
         if int(port or 443) == 443:
             check_port("127.0.0.1", 8443)
         else:
@@ -1600,7 +1702,7 @@ def outbound(cfg):
             },
         }
     target.update(id=cfg["uuid"], encryption=cfg.get("encryption", "none"))
-    if mode == "xhttp":
+    if mode in ("xhttp", "xhttp-x25519", "xhttp-mlkem"):
         xhttp = cfg["xhttp-opts"]
         xhttp_settings = {
             "path": xhttp["path"],
@@ -1622,15 +1724,30 @@ def outbound(cfg):
                     xmux[dst_key] = reuse[src_key]
             if xmux:
                 xhttp_settings["extra"] = {"xmux": xmux}
-        tls_settings = {"serverName": cfg["servername"]}
-        if cfg.get("alpn"):
-            tls_settings["alpn"] = cfg["alpn"]
-        stream = {
-            "network": "xhttp",
-            "security": "tls",
-            "tlsSettings": tls_settings,
-            "xhttpSettings": xhttp_settings,
-        }
+        if mode == "xhttp":
+            tls_settings = {"serverName": cfg["servername"]}
+            if cfg.get("alpn"):
+                tls_settings["alpn"] = cfg["alpn"]
+            stream = {
+                "network": "xhttp",
+                "security": "tls",
+                "tlsSettings": tls_settings,
+                "xhttpSettings": xhttp_settings,
+            }
+        else:
+            real = cfg["reality-opts"]
+            stream = {
+                "network": "xhttp",
+                "security": "reality",
+                "realitySettings": {
+                    "serverName": cfg["servername"],
+                    "fingerprint": "chrome",
+                    "password": real["public-key"],
+                    "shortId": real["short-id"],
+                    "spiderX": "/",
+                },
+                "xhttpSettings": xhttp_settings,
+            }
     else:
         target["flow"] = cfg["flow"]
         real = cfg["reality-opts"]
@@ -3156,7 +3273,7 @@ def retarget(items, old, new):
             if field_name in c:
                 c[field_name] = new
         settings = ib["streamSettings"]
-        if profile(c) == "xhttp":
+        if profile(c) in ("xhttp", "xhttp-x25519", "xhttp-mlkem"):
             c["xhttp-opts"]["host"] = new
             settings["xhttpSettings"]["host"] = new
         if "realitySettings" in settings:
@@ -3244,9 +3361,9 @@ def change_protocol(
         existing_cs = [c for c, _ in current]
         used_tcp, used_udp, used_ranges = _used_ports(existing_cs)
         if port is None:
-            if mode in ("x25519", "mlkem", "xhttp"):
+            if mode in (*REALITY_MODES, "xhttp"):
                 vless_443 = any(
-                    profile(c) in ("x25519", "mlkem", "xhttp", "enc")
+                    profile(c) in (*REALITY_MODES, "xhttp", "enc")
                     and int(c["port"]) == 443
                     for c in existing_cs
                 )
@@ -3380,13 +3497,15 @@ def change_protocol(
 
 DEFAULT = {"enc": 2053, "ss2022": 0, "socks5": 0}
 LABELS = {
-    "enc": "VLESS + ENC",
+    "x25519": "VLESS + TCP + REALITY · X25519",
+    "mlkem": "VLESS + TCP + REALITY · ML-KEM-768",
+    "xhttp-x25519": "VLESS + XHTTP + REALITY · X25519",
+    "xhttp-mlkem": "VLESS + XHTTP + REALITY · ML-KEM-768",
+    "hy2": "Hysteria 2 · QUIC",
     "ss2022": "SS2022",
     "socks5": "SOCKS5",
-    "x25519": "VLESS + ENC + REALITY · X25519",
-    "mlkem": "VLESS + ENC + REALITY · ML-KEM-768",
     "xhttp": "VLESS + XHTTP · TLS",
-    "hy2": "Hysteria 2 · QUIC",
+    "enc": "VLESS + ENC",
 }
 tuning = False
 
@@ -3496,27 +3615,27 @@ def select_protocol():
     v = choose(
         tr("Select a protocol"),
         {
-            "1": tr("VLESS + ENC + REALITY  ·  TCP 443 / auto HTTPS port"),
-            "2": tr("VLESS + XHTTP + TLS    ·  TCP 443 / auto HTTPS port"),
-            "3": tr("HY2                    ·  Random high UDP + port hopping"),
-            "4": tr("VLESS + ENC            ·  Auto HTTPS port"),
-            "5": tr("SS2022                 ·  Random high TCP/UDP port"),
-            "6": tr("SOCKS5                 ·  Random high TCP port"),
+            "1": tr("VLESS · TCP + REALITY + ENC    ·  443 / auto HTTPS port"),
+            "2": tr("VLESS · XHTTP + REALITY + ENC  ·  443 / auto HTTPS port"),
+            "3": tr("HY2                            ·  Random high UDP + port hopping"),
+            "4": tr("SS2022                         ·  Random high TCP/UDP port"),
+            "5": tr("SOCKS5                         ·  Random high TCP port"),
             "0": tr("Back"),
         },
     )
-    if v == "1":
-        return {"1": "x25519", "2": "mlkem"}.get(
-            choose(
-                tr("ENC authentication"),
-                {
-                    "1": tr("X25519  ·  Short link, recommended"),
-                    "2": tr("ML-KEM-768  ·  Long link"),
-                    "0": tr("Back"),
-                },
-            )
+    if v in ("1", "2"):
+        auth = choose(
+            tr("ENC authentication"),
+            {
+                "1": tr("X25519  ·  Short link, recommended"),
+                "2": tr("ML-KEM-768  ·  Long link"),
+                "0": tr("Back"),
+            },
         )
-    return {"2": "xhttp", "3": "hy2", "4": "enc", "5": "ss2022", "6": "socks5"}.get(v)
+        if v == "1":
+            return {"1": "x25519", "2": "mlkem"}.get(auth)
+        return {"1": "xhttp-x25519", "2": "xhttp-mlkem"}.get(auth)
+    return {"3": "hy2", "4": "ss2022", "5": "socks5"}.get(v)
 
 
 def wizard():
@@ -3693,9 +3812,9 @@ def protocol_options(mode, existing=None):
     opts = {}
     existing = list(existing or [])
     used_tcp, used_udp, used_ranges = _used_ports(existing)
-    if mode in ("x25519", "mlkem", "xhttp"):
+    if mode in (*REALITY_MODES, "xhttp"):
         vless_443 = any(
-            profile(c) in ("x25519", "mlkem", "xhttp", "enc")
+            profile(c) in (*REALITY_MODES, "xhttp", "enc")
             and int(c["port"]) == 443
             for c in existing
         )
@@ -3718,7 +3837,7 @@ def protocol_options(mode, existing=None):
             exclude_ports=excl,
             exclude_ranges=used_ranges if mode in ("hy2", "ss2022") else (),
         )
-    allow_443 = mode in ("x25519", "mlkem", "xhttp")
+    allow_443 = mode in (*REALITY_MODES, "xhttp")
     port = int(
         ask(tr("Listen port, default {port}").format(port=default_port))
         or default_port
@@ -3905,10 +4024,9 @@ def protocol_menu():
     if op == "4":
         banner(tr("Protocol settings"))
         for name, details in [
-            ("REALITY", tr("Vision, short or long ENC, TCP keepalive, auto HTTPS port")),
-            ("XHTTP", tr("TLS + HTTP/2, mode auto, xmux keepalive, auto HTTPS port")),
+            ("TCP + REALITY", tr("Vision + ENC + own-site REALITY, auto HTTPS port")),
+            ("XHTTP + REALITY", tr("XHTTP + xmux + ENC + own-site REALITY, auto HTTPS port")),
             ("HY2", tr("QUIC, 60 s UDP idle timeout, high random port + port hopping")),
-            ("VLESS ENC", tr("X25519, TCP keepalive, auto HTTPS port")),
             ("SS2022", tr("AES-128-GCM, random high TCP and UDP port")),
             ("SOCKS5", tr("Random high TCP port, optional source filter")),
         ]:
@@ -5217,7 +5335,9 @@ def menu():
                     "D": ("domain", tr("Change domain and keep credentials")),
                     "W": ("site", tr("Website paths and homepage")),
                 }
-                if "xhttp" in modes(root):
+                if any(
+                    m_ in modes(root) for m_ in ("xhttp", "xhttp-x25519", "xhttp-mlkem")
+                ):
                     entries["I"] = ("link-ip", "XHTTP test link with an IPv4 endpoint")
                 if feed(root):
                     entries["9"] = ("peers", tr("Subscription and secondary links"))
@@ -5335,14 +5455,15 @@ def help_text():
 
 def ip_test_link(d, index=None):
     items = clients(d)
+    xhttp_modes = ("xhttp", "xhttp-x25519", "xhttp-mlkem")
     if index is None:
-        c = next((item for item in items if profile(item) == "xhttp"), None)
+        c = next((item for item in items if profile(item) in xhttp_modes), None)
     else:
         require(1 <= index <= len(items), "Invalid selection.")
         c = items[index - 1]
     require(
-        c is not None and profile(c) == "xhttp" and c.get("tls") is True,
-        "Select a VLESS XHTTP TLS node first.",
+        c is not None and profile(c) in xhttp_modes and c.get("tls") is True,
+        "Select a VLESS XHTTP node first.",
     )
     name = host(c["server"])
     addresses = [

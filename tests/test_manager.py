@@ -101,8 +101,18 @@ class Profiles(unittest.TestCase):
                     self.assertEqual(query["support-x25519mlkem768"], ["1"])
                     self.assertEqual(len(query["pbk"][0]), 43)
                     self.assertEqual(query["encryption"][0], c["encryption"])
-                    self.assertEqual(len(c["encryption"]) > 1000, mode == "mlkem")
-                    self.assertEqual(m.outbound(c)["settings"]["id"], u.username)
+                    self.assertEqual(len(c["encryption"]) > 1000, mode.endswith("mlkem"))
+                    self.assertEqual(out["settings"]["id"], u.username)
+                    self.assertEqual(out["streamSettings"]["security"], "reality")
+                    if mode.startswith("xhttp-"):
+                        self.assertEqual(query["security"], ["reality"])
+                        self.assertEqual(query["type"], ["xhttp"])
+                        self.assertEqual(out["streamSettings"]["network"], "xhttp")
+                        self.assertNotIn("flow", out["settings"])
+                        self.assertIn("x-padding-bytes", c["xhttp-opts"])
+                        self.assertNotIn("reverse_proxy", (d / "Caddyfile").read_text())
+                    else:
+                        self.assertEqual(out["settings"]["flow"], "xtls-rprx-vision")
 
     def test_replica(self):
         for f in (
@@ -297,7 +307,7 @@ class Profiles(unittest.TestCase):
         cs = [
             m.make_pair("local.example.org", "xray", k)[0]
             for k in m.LABELS
-            if k != "mlkem"
+            if k not in ("mlkem", "xhttp-x25519", "xhttp-mlkem")
         ]
         by_mode = {m.profile(c): c for c in cs}
         text = m.ruleset({2222}, cs)
@@ -960,6 +970,85 @@ rules:
         enter.assert_called_once_with(
             [{"host": "198.51.100.10", "remote": 2053, "port": 2053, "tcp": True, "udp": True}]
         )
+
+    def test_xhttp_reality_enc_and_dual_vless(self):
+        # 1. XHTTP + REALITY + ENC alone on 443 steals own Caddy site cert on 127.0.0.1:8443.
+        d1 = self.d / "xr443"
+        d1.mkdir()
+        p_xr443 = m.make_pair("site.example.org", "xray", "xhttp-x25519", port=443)
+        m.render(d1, "site.example.org", "xray", [p_xr443])
+        self.assertTrue(m.has_reality_443([p_xr443[0]]))
+        self.assertFalse(m.needs_cert([p_xr443[0]]))
+        self.assertEqual(m.xray_user([p_xr443[0]]), "r443x")
+        caddy1 = (d1 / "Caddyfile").read_text()
+        self.assertIn("https://site.example.org:8443", caddy1)
+        self.assertNotIn("reverse_proxy", caddy1)
+        cfg1 = json.loads((d1 / "xray.json").read_text())
+        self.assertEqual(cfg1["inbounds"][0]["streamSettings"]["security"], "reality")
+        self.assertEqual(cfg1["inbounds"][0]["streamSettings"]["network"], "xhttp")
+        self.assertEqual(
+            cfg1["inbounds"][0]["streamSettings"]["realitySettings"]["target"],
+            "127.0.0.1:8443",
+        )
+        self.assertNotIn("flow", cfg1["inbounds"][0]["settings"]["clients"][0])
+
+        # URI round-trip to Mihomo preserves XHTTP + REALITY + ENC fields.
+        uri = m.link_for(p_xr443[0])
+        parsed_mihomo = m.uri_to_mihomo(uri)
+        self.assertEqual(parsed_mihomo["network"], "xhttp")
+        self.assertTrue(parsed_mihomo["tls"])
+        self.assertEqual(parsed_mihomo["reality-opts"]["public-key"], "B" * 43)
+        self.assertEqual(parsed_mihomo["encryption"], p_xr443[0]["encryption"])
+
+        # Domain retarget updates xhttp-opts.host & xhttpSettings.host on XHTTP+REALITY too.
+        retargeted = m.retarget([p_xr443], "site.example.org", "new.example.org")[0]
+        self.assertEqual(retargeted[0]["xhttp-opts"]["host"], "new.example.org")
+        self.assertEqual(
+            retargeted[1]["streamSettings"]["xhttpSettings"]["host"], "new.example.org"
+        )
+
+        # 2. TCP + REALITY on 443 and XHTTP + REALITY on auto 2053 coexist cleanly.
+        p_tcp = m.make_pair("site.example.org", "xray", "x25519", port=443)
+        self.mock(m, "port_is_free", return_value=True)
+        self.mock(m, "ask", return_value="")
+        opts = m.protocol_options("xhttp-x25519", existing=[p_tcp[0]])
+        self.assertEqual(opts["port"], 2053)
+        p_xhttp_2053 = m.make_pair("site.example.org", "xray", "xhttp-mlkem", port=opts["port"])
+        d2 = self.d / "dual-reality"
+        d2.mkdir()
+        m.render(d2, "site.example.org", "xray", [p_tcp, p_xhttp_2053])
+        cfg2 = json.loads((d2 / "xray.json").read_text())
+        self.assertEqual([ib["tag"] for ib in cfg2["inbounds"]], ["x25519", "xhttp-mlkem-2053"])
+
+        # 3. XHTTP + REALITY on 2053 when nothing occupies 443 targets Caddy on 127.0.0.1:443.
+        d3 = self.d / "xr2053"
+        d3.mkdir()
+        p_only_2053 = m.make_pair("site.example.org", "xray", "xhttp-x25519", port=2053)
+        m.render(d3, "site.example.org", "xray", [p_only_2053])
+        self.assertFalse(m.has_reality_443([p_only_2053[0]]))
+        cfg3 = json.loads((d3 / "xray.json").read_text())
+        self.assertEqual(
+            cfg3["inbounds"][0]["streamSettings"]["realitySettings"]["target"],
+            "127.0.0.1:443",
+        )
+        self.assertNotIn("https://site.example.org:8443", (d3 / "Caddyfile").read_text())
+
+        # 4. select_protocol offers ONLY VLESS TCP+REALITY+ENC, VLESS XHTTP+REALITY+ENC, HY2, SS2022, SOCKS5 (no WS / TLS VLESS).
+        with patch.object(m, "choose", side_effect=["2", "1"]) as ch:
+            self.assertEqual(m.select_protocol(), "xhttp-x25519")
+            menu_opts = ch.call_args_list[0].args[1]
+            joined = " ".join(menu_opts.values()).lower()
+            self.assertNotIn("ws", joined)
+            self.assertNotIn("+ tls", joined)
+            self.assertEqual(set(menu_opts), {"1", "2", "3", "4", "5", "0"})
+        with patch.object(m, "choose", side_effect=["2", "2"]):
+            self.assertEqual(m.select_protocol(), "xhttp-mlkem")
+        with patch.object(m, "choose", side_effect=["3"]):
+            self.assertEqual(m.select_protocol(), "hy2")
+        with patch.object(m, "choose", side_effect=["4"]):
+            self.assertEqual(m.select_protocol(), "ss2022")
+        with patch.object(m, "choose", side_effect=["5"]):
+            self.assertEqual(m.select_protocol(), "socks5")
 
 
 
