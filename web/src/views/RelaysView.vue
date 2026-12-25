@@ -2,8 +2,8 @@
   <div>
     <div class="page-header">
       <div>
-        <h1 class="page-title">{{ t('relays') }} · HK IX 1-to-N</h1>
-        <p class="page-subtitle">One Realm front-end port → One HK IX Xray inbound → Per-user authenticated routing to independent exits.</p>
+        <h1 class="page-title">{{ t('relays') }} · IX 1-to-N</h1>
+        <p class="page-subtitle">One Realm front-end port → One IX Xray inbound → Per-user authenticated routing to independent exits.</p>
       </div>
       <button class="btn btn-primary" @click="showModal = true">+ Add IX Relay Line</button>
     </div>
@@ -14,7 +14,7 @@
       <table>
         <thead><tr><th>Line</th><th>Realm Port</th><th>Auth User</th><th>Primary → Active</th><th>Failover Policy</th><th>{{ t('status') }}</th><th>{{ t('actions') }}</th></tr></thead>
         <tbody>
-          <tr v-if="!relays.length"><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 24px">No HK IX relay lines configured.</td></tr>
+          <tr v-if="!relays.length"><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 24px">No IX relay lines configured.</td></tr>
           <tr v-for="r in relays" :key="r.id">
             <td><strong>{{ r.icon }} {{ r.name }}</strong></td>
             <td><code>{{ r.realm_port }}</code></td>
@@ -30,10 +30,10 @@
 
     <div v-if="showModal" class="modal-backdrop" @click.self="showModal = false">
       <div class="modal">
-        <h2 class="modal-title">Add HK IX Relay Line</h2>
+        <h2 class="modal-title">Add IX Relay Line</h2>
         <div class="field"><label>Client Display Name</label><input class="input" v-model="form.name" placeholder="🇯🇵 Japan｜IX" /></div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px">
-          <div class="field"><label>Entry Node (HK IX)</label>
+          <div class="field"><label>Entry Node (IX)</label>
             <select class="select" v-model="form.entry_node_id">
               <option v-for="n in nodes" :key="n.id" :value="n.id">{{ n.icon }} {{ n.name }}</option>
             </select>
@@ -49,7 +49,7 @@
             <option v-for="o in outbounds" :key="o.id" :value="o.id">{{ o.tag }} ({{ o.country_code || o.address }})</option>
           </select>
         </div>
-        <div class="field"><label>Auth User Identifier</label><input class="input mono" v-model="form.auth_user_email" placeholder="jp-user@hk (auto if blank)" /></div>
+        <div class="field"><label>Auth User Identifier</label><input class="input mono" v-model="form.auth_user_email" placeholder="jp-user@ix (auto if blank)" /></div>
         <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px">
           <div class="field"><label>Fail Threshold</label><input class="input" type="number" v-model.number="form.failover_policy.fail_threshold" /></div>
           <div class="field"><label>Recover Threshold</label><input class="input" type="number" v-model.number="form.failover_policy.recover_threshold" /></div>

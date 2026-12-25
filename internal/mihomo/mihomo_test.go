@@ -118,3 +118,37 @@ func TestComputeDiff(t *testing.T) {
 		t.Fatalf("unexpected diff: %+v", d)
 	}
 }
+
+func TestValidateSubRuleAndLineNumbers(t *testing.T) {
+	items := []ProxyItem{{Name: "JP", Type: "ss", Server: "jp.example.com", Port: 8388, Cipher: "2022-blake3-aes-128-gcm", Password: "pw"}}
+	subRuleYAML := `
+mode: rule
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - JP
+sub-rules:
+  custom-chain:
+    - DOMAIN-SUFFIX,example.com,PROXY
+    - MATCH,DIRECT
+rules:
+  - SUB-RULE,(NETWORK,UDP),custom-chain
+  - MATCH,PROXY
+`
+	res := Validate(subRuleYAML, items)
+	if !res.YAMLSyntaxOK || !res.MihomoValid || !res.RefsValid || !res.NoCycles {
+		t.Fatalf("expected SUB-RULE target to validate cleanly, got %+v", res)
+	}
+
+	badRef := "mode: rule\nproxy-groups:\n  - name: G\n    type: bogus\n    proxies:\n      - NOPE\n"
+	badRes := Validate(badRef, items)
+	if badRes.MihomoValid || badRes.RefsValid {
+		t.Fatalf("expected mihomo and reference errors, got %+v", badRes)
+	}
+	for _, iss := range badRes.Issues {
+		if iss.Line == 0 {
+			t.Fatalf("expected non-zero line number on issue %+v", iss)
+		}
+	}
+}

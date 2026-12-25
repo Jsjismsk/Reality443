@@ -563,7 +563,7 @@ func (s *Server) loadNodeInbounds(nodeID string) ([]xraycfg.InboundSpec, []strin
 		inboundIDToIdx[id] = len(list)
 		list = append(list, spec)
 	}
-	// Inject every HK IX relay line's authenticated user directly into the shared entry inbound.
+	// Inject every IX relay line's authenticated user directly into the shared entry inbound.
 	rrows, err := s.store.DB.Query(`SELECT inbound_id, auth_user_email, auth_uuid FROM relay_lines WHERE entry_node_id = ? AND enabled = 1`, nodeID)
 	if err == nil {
 		defer rrows.Close()
@@ -621,7 +621,7 @@ func (s *Server) loadNodeRoutingRules(nodeID string) ([]xraycfg.RoutingRuleSpec,
 	}
 
 	var rules []xraycfg.RoutingRuleSpec
-	// High-priority rules generated from HK IX 1-to-N relay lines.
+	// High-priority rules generated from IX 1-to-N relay lines.
 	inTagByID := map[string]string{}
 	irows, err := s.store.DB.Query(`SELECT id, tag FROM inbounds WHERE node_id = ?`, nodeID)
 	if err == nil {

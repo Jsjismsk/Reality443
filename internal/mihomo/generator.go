@@ -4,7 +4,7 @@ import (
 	"github.com/Jsjismsk/Reality443/internal/protocol"
 )
 
-// ProxyItem represents a managed proxy node or HK IX relay line exported to Mihomo YAML.
+// ProxyItem represents a managed proxy node or IX relay line exported to Mihomo YAML.
 type ProxyItem struct {
 	Name       string              `json:"name"`
 	Type       string              `json:"type"` // vless, hysteria2, ss, socks5

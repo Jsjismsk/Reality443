@@ -33,7 +33,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -3648,6 +3648,8 @@ def action(name):
         return confirm_guard()
     if name == "uninstall":
         return uninstall()
+    if name == "update-v2":
+        return update_v2_cmd()
     if name == "security":
         return security_menu()
     require(
@@ -4095,6 +4097,36 @@ def agent_menu():
             logline(sub([str(ag_bin), "--data-dir", str(AGENT_DIR), "--revoke-controller"]).rstrip())
 
 
+def update_v2_cmd():
+    banner("Update R4 v2.0")
+    targets = []
+    if CONTROLLER_BIN.is_file():
+        targets.append(("r4-controller", "r4-controller"))
+    if AGENT_BIN.is_file():
+        targets.append(("r4-agent", "r4-agent"))
+    if not targets:
+        warn("Neither Controller nor Agent is installed on this host.")
+        return
+    for kind, svc in targets:
+        path = ensure_v2_binary(kind)
+        if system.exists(svc):
+            require(
+                rc(svc, "restart", True) == 0,
+                f"{svc} failed to restart. Check /var/log/{svc}.log.",
+            )
+            time.sleep(1.0)
+            require(
+                rc(svc, "status", True) == 0,
+                f"{svc} stopped unexpectedly after update. Check /var/log/{svc}.log.",
+            )
+        ver = ""
+        try:
+            ver = sub([str(path), "--version"]).strip()
+        except Exception:
+            pass
+        ok(f"Updated {kind}" + (f" to v{ver}" if ver else "") + " (configuration preserved).")
+
+
 def service_menu():
     choice = choose(
         tr("Service Management"),
@@ -4103,6 +4135,7 @@ def service_menu():
             "2": "Stop node services",
             "3": "Verify proxies and website",
             "4": "Restart Controller / Agent",
+            "5": "Update Controller / Agent binaries",
             "0": tr("Back"),
         },
     )
@@ -4119,6 +4152,8 @@ def service_menu():
             if system.exists(svc):
                 rc(svc, "restart", True)
                 field(svc, "restarted", "green")
+    elif choice == "5":
+        update_v2_cmd()
 
 
 def standalone_menu():
@@ -4315,6 +4350,7 @@ def help_text():
             ("r4", tr("Interactive menu")),
             ("r4 controller", tr("Install Controller")),
             ("r4 agent", tr("Install Agent")),
+            ("r4 update-v2", "Update Controller / Agent binaries"),
             ("r4 panel-info", tr("Panel Information")),
             ("r4 reset-creds", tr("Reset Credentials")),
             ("r4 backup", tr("Backup & Restore")),

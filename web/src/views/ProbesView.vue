@@ -40,7 +40,7 @@
       <table>
         <thead><tr><th>Line</th><th>Entry → Exit</th><th>Latency</th><th>Loss</th><th>{{ t('status') }}</th><th>Inspect</th></tr></thead>
         <tbody>
-          <tr v-if="!edges.length"><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px">Add HK IX relay lines to populate topology monitoring.</td></tr>
+          <tr v-if="!edges.length"><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px">Add IX relay lines to populate topology monitoring.</td></tr>
           <tr v-for="e in edges" :key="e.line_id">
             <td><strong>{{ e.icon }} {{ e.name }}</strong></td>
             <td>{{ e.source }} → {{ e.target }}</td>

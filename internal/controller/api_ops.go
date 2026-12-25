@@ -71,7 +71,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 			var id, name, icon, entryName, targetTag, targetAddr, status, activeID string
 			if rows.Scan(&id, &name, &icon, &entryName, &targetTag, &targetAddr, &status, &activeID) == nil {
 				if entryName == "" {
-					entryName = "HK IX"
+					entryName = "IX"
 				}
 				var avgLat, loss float64
 				var sampleCount int

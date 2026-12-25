@@ -103,8 +103,18 @@ func Validate(overrideYAML string, managedProxies []ProxyItem) ValidationResult 
 			res.Issues = append(res.Issues, ValidationIssue{
 				Category: "mihomo",
 				Severity: "error",
+				Line:     findLine(overrideYAML, mode),
 				Message:  fmt.Sprintf("invalid mode %q (expected rule, global, or direct)", mode),
 			})
+		}
+	}
+
+	knownSubRules := map[string]bool{}
+	if srMap, ok := merged["sub-rules"].(map[string]any); ok {
+		for k := range srMap {
+			if k != "" {
+				knownSubRules[k] = true
+			}
 		}
 	}
 
@@ -146,6 +156,7 @@ func Validate(overrideYAML string, managedProxies []ProxyItem) ValidationResult 
 			res.Issues = append(res.Issues, ValidationIssue{
 				Category: "mihomo",
 				Severity: "error",
+				Line:     findLine(overrideYAML, gtype),
 				Message:  fmt.Sprintf("proxy-group %q has invalid type %q", name, gtype),
 			})
 		}
@@ -169,6 +180,7 @@ func Validate(overrideYAML string, managedProxies []ProxyItem) ValidationResult 
 				res.Issues = append(res.Issues, ValidationIssue{
 					Category: "reference",
 					Severity: "error",
+					Line:     findLine(overrideYAML, target),
 					Message:  fmt.Sprintf("proxy-group %q references unknown proxy or group %q", gname, target),
 				})
 			}
@@ -192,11 +204,16 @@ func Validate(overrideYAML string, managedProxies []ProxyItem) ValidationResult 
 		if strings.EqualFold(target, "no-resolve") && len(parts) >= 3 {
 			target = strings.TrimSpace(parts[len(parts)-2])
 		}
+		ruleType := strings.ToUpper(strings.TrimSpace(parts[0]))
+		if ruleType == "SUB-RULE" && knownSubRules[target] {
+			continue
+		}
 		if target != "" && !knownProxies[target] && !knownGroups[target] && !builtinTargets[target] {
 			res.RefsValid = false
 			res.Issues = append(res.Issues, ValidationIssue{
 				Category: "reference",
 				Severity: "error",
+				Line:     findLine(overrideYAML, rs),
 				Message:  fmt.Sprintf("rule %q references unknown target %q", rs, target),
 			})
 		}
@@ -237,6 +254,19 @@ func Validate(overrideYAML string, managedProxies []ProxyItem) ValidationResult 
 	}
 
 	return res
+}
+
+func findLine(src, needle string) int {
+	needle = strings.TrimSpace(needle)
+	if needle == "" {
+		return 0
+	}
+	for i, line := range strings.Split(src, "\n") {
+		if strings.Contains(line, needle) {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 func extractCycle(stack []string, target string) []string {

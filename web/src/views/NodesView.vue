@@ -83,7 +83,7 @@
           <div class="field">
             <label>{{ t('role') }}</label>
             <select class="select" v-model="form.role">
-              <option value="gateway">Gateway (HK IX)</option>
+              <option value="gateway">Gateway (IX)</option>
               <option value="agent">Landing Agent</option>
               <option value="relay">Relay (Realm)</option>
               <option value="standalone">Standalone</option>

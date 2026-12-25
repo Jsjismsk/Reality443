@@ -55,6 +55,9 @@ const dict: Record<string, [string, string, string]> = {
   restore: ['Restore', '恢复', 'Восстановить'],
   maskSecrets: ['Mask secrets', '遮挡敏感信息', 'Скрыть секреты'],
   diff: ['Diff', '差异对比', 'Сравнение'],
+  newTemplate: ['New Template', '新建模板', 'Новый шаблон'],
+  copyPreview: ['Copy Preview', '复制预览', 'Копировать'],
+  copied: ['Copied', '已复制', 'Скопировано'],
   probeDisclaimer: [
     'Server-side probes measure relay-to-landing and host egress quality. They cannot independently detect issues between your client/campus network and the entry server.',
     '服务器探针仅监测入口至落地及服务器出口质量，无法单独判断客户端或校园网到入口节点之间的网络故障。',
@@ -62,7 +65,7 @@ const dict: Record<string, [string, string, string]> = {
   ],
   rejectInvariant: [
     'Fail-closed policy active: unmatched relay users and exhausted failovers always route to REJECT, never direct egress.',
-    '默认拒绝策略生效：未匹配的中转用户及全部备用失效的线路将路由至 REJECT，绝不会从香港入口直出。',
+    '默认拒绝策略生效：未匹配的中转用户及全部备用失效的线路将路由至 REJECT，绝不会从入口节点直出。',
     'Активна политика fail-closed: несопоставленные пользователи и сбои направляются в REJECT, а не напрямую.',
   ],
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/Jsjismsk/Reality443/internal/protocol"
 )
 
-// InboundClient represents an authenticated user on an inbound (e.g. HK IX 1-to-N user A/B/C/D).
+// InboundClient represents an authenticated user on an inbound (e.g. IX 1-to-N user A/B/C/D).
 type InboundClient struct {
 	ID       string `json:"id,omitempty"`       // VLESS UUID
 	Email    string `json:"email,omitempty"`    // Unique routing identity (e.g. line-jp@r4)
@@ -206,7 +206,7 @@ func BuildXrayConfig(inbounds []InboundSpec, outbounds []OutboundSpec, rules []R
 		compiledRules = append(compiledRules, rule)
 	}
 
-	// Enforce mandatory fail-closed catch-all for every HK IX / relay entry inbound.
+	// Enforce mandatory fail-closed catch-all for every IX / relay entry inbound.
 	for _, tag := range protectedRelayInbounds {
 		if tag == "" || !seenInTags[tag] {
 			continue

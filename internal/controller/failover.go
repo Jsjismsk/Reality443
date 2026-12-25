@@ -6,7 +6,7 @@ import (
 	"github.com/Jsjismsk/Reality443/internal/protocol"
 )
 
-// FailoverState tracks runtime switching state for one HK IX relay line.
+// FailoverState tracks runtime switching state for one IX relay line.
 type FailoverState struct {
 	LineID           string
 	PrimaryID        string

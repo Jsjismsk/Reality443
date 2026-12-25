@@ -35,7 +35,7 @@
     <div v-if="showModal" class="modal-backdrop" @click.self="showModal = false">
       <div class="modal">
         <h2 class="modal-title">Create Inbound</h2>
-        <div class="field"><label>Tag</label><input class="input" v-model="form.tag" placeholder="HK-Entry" /></div>
+        <div class="field"><label>Tag</label><input class="input" v-model="form.tag" placeholder="IX-Entry" /></div>
         <div class="field">
           <label>Node</label>
           <select class="select" v-model="form.node_id">
@@ -70,7 +70,7 @@
             </select>
           </div>
         </div>
-        <div class="field"><label>Domain</label><input class="input" v-model="form.domain" placeholder="hk.example.com" /></div>
+        <div class="field"><label>Domain</label><input class="input" v-model="form.domain" placeholder="ix.example.com" /></div>
         <div class="modal-actions">
           <button class="btn" @click="showModal = false">{{ t('cancel') }}</button>
           <button class="btn btn-primary" @click="create">{{ t('save') }}</button>
@@ -88,7 +88,7 @@ import { t } from '../i18n/messages'
 const inbounds = ref<any[]>([])
 const nodes = ref<any[]>([])
 const showModal = ref(false)
-const form = ref({ tag: 'HK-Entry', node_id: '', protocol: 'vless', network: 'xhttp', security: 'none', listen: '127.0.0.1', port: 18443, domain: '', mode: 'auto' })
+const form = ref({ tag: 'IX-Entry', node_id: '', protocol: 'vless', network: 'xhttp', security: 'none', listen: '127.0.0.1', port: 18443, domain: '', mode: 'auto' })
 
 async function load() {
   const [ir, nr] = await Promise.all([api('/inbounds'), api('/nodes')])

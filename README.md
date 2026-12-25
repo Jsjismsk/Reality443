@@ -2,7 +2,7 @@
 
 R4 v2.0 upgrades Reality443 from a standalone node installer into a **centralized, distributed proxy management system** while keeping the `r4` command, multilingual colorful terminal menu (EN / ZH / RU), standalone node mode, Realm relay forwarding, firewall status, and reversible TCP tuning.
 
-[Download v2.0.3](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.3/Reality443-v2.0.3.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.3/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v2.0.3)
+[Download v2.0.4](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.4/Reality443-v2.0.4.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.4/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v2.0.4)
 
 ## Install (One-Line Script)
 
@@ -18,14 +18,14 @@ Run as `root` on an `x86_64` or `aarch64` Linux host with access to GitHub, GitH
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL, and Fedora.
 
 ```sh
-curl -fLsS --retry 3 https://raw.githubusercontent.com/Jsjismsk/Reality443/v2.0.3/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://raw.githubusercontent.com/Jsjismsk/Reality443/v2.0.4/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
 The installer verifies the SHA-256 digest of the manager, installs it at `/usr/local/bin/r443`, links the **`r4`** command, and opens the interactive menu. Use `sudo /usr/local/bin/r4` if your `sudo` `PATH` excludes `/usr/local/bin`.
 
 - **Install without opening the menu**: run `sh /root/r4-install.sh --menu-only` after downloading `install.sh`.
-- **Offline / Release ZIP install**: extract `Reality443-v2.0.3.zip` and run `sh install.sh --local` from the extracted directory. Place matching `r4-controller-linux-*` / `r4-agent-linux-*` / `r4-acme-linux-*` binaries in the same directory to skip downloading them.
+- **Offline / Release ZIP install**: extract `Reality443-v2.0.4.zip` and run `sh install.sh --local` from the extracted directory. Place matching `r4-controller-linux-*` / `r4-agent-linux-*` / `r4-acme-linux-*` binaries in the same directory to skip downloading them.
 
 ## Language
 
@@ -47,7 +47,7 @@ Run **`r4`** at any time to open the R4 v2.0 Management Console:
 |---|---|---|
 | `1` | Install Controller | Auto-download & start `r4-controller` (Web Console) + Caddy HTTPS entry |
 | `2` | Install Agent | Auto-download & start `r4-agent`, view/copy pairing registration block |
-| `3` | Install Relay | Configure Realm TCP/UDP port forwarding (e.g., front-end relay → HK IX) |
+| `3` | Install Relay | Configure Realm TCP/UDP port forwarding (e.g., front-end relay → IX) |
 | `4` | Standalone Node | Single-server node setup, protocol switching, links, and domain/site tools |
 | `5` | Service Management | Start/stop/repair node services and restart Controller/Agent |
 | `6` | Network Tuning | Preview, apply, inspect, or undo BBR + CAKE / fq TCP tuning |
@@ -64,7 +64,7 @@ Run **`r4`** at any time to open the R4 v2.0 Management Console:
 
 ## Mode 1: Deploy R4 v2.0 Controller (Web Management Console)
 
-The Controller manages all remote nodes, inbounds, outbounds, routing rules, HK IX relay lines, Mihomo YAML subscriptions, probes, alerts, and encrypted backups. **Control traffic and user proxy traffic are completely separated** — if the Controller goes offline, all configured nodes and relays continue running independently.
+The Controller manages all remote nodes, inbounds, outbounds, routing rules, IX relay lines, Mihomo YAML subscriptions, probes, alerts, and encrypted backups. **Control traffic and user proxy traffic are completely separated** — if the Controller goes offline, all configured nodes and relays continue running independently.
 
 1. Point a domain's `A` or `AAAA` record directly at the Controller server (disable CDN proxying).
 2. Allow TCP ports **80**, **443**, and the reverse mTLS Agent port (default **9444**) in the cloud firewall and host firewall.
@@ -107,12 +107,12 @@ Install the lightweight static Go Agent (`r4-agent`, target idle memory 8–20 M
 
 ---
 
-## Mode 3: Hong Kong IX 1-to-N Multi-Landing & Failover
+## Mode 3: IX 1-to-N Multi-Landing & Failover
 
-Route multiple landing exits (Japan, Singapore, San Jose, Los Angeles, etc.) through **one single Realm front-end port** and **one single Hong Kong IX Xray inbound** using per-user authentication:
+Route multiple landing exits (Japan, Singapore, San Jose, Los Angeles, etc.) through **one single Realm front-end port** and **one single IX Xray inbound** using per-user authentication:
 
-1. **Front-end Relay (e.g., Aliyun)**: run `r4` → **`3` (Install Relay)** and forward one port (e.g., TCP `443`) to the Hong Kong IX server's port `443`. Adding new landing exits later requires **zero changes** on the front-end relay.
-2. **Hong Kong IX Gateway**: in Web Console **Inbounds → + Add Inbound**, create a single shared inbound (e.g., `HK-Entry`, `VLESS` + `XHTTP`, mode `auto`, port `18443` behind Caddy `h2c`).
+1. **Front-end Relay (e.g., Aliyun)**: run `r4` → **`3` (Install Relay)** and forward one port (e.g., TCP `443`) to the IX server's port `443`. Adding new landing exits later requires **zero changes** on the front-end relay.
+2. **IX Gateway**: in Web Console **Inbounds → + Add Inbound**, create a single shared inbound (e.g., `IX-Entry`, `VLESS` + `XHTTP`, mode `auto`, port `18443` behind Caddy `h2c`).
 3. **Landing Outbounds**: in **Outbounds → + Add Outbound**, add each exit node using one of three sources: **Managed Node**, **Paste Share URI** (`vless://`, `hysteria2://`, `ss://`, `socks5://`), or **Manual**. Set each exit's country code (`JP`, `SG`, `US`, etc.).
 4. **Relay Lines & Failover**: in **Relays → + Add IX Relay Line**, bind each line (e.g., `🇯🇵 Japan｜IX`, `🇸🇬 Singapore｜IX`) to the shared inbound and its primary (plus optional backup) landing outbound.
    - Each line gets its own unique UUID and routing identity.
@@ -171,6 +171,7 @@ v2.0.0 fixes the issue where VLESS + XHTTP connections stall after working brief
 | `r4` | Open the R4 v2.0 interactive menu |
 | `r4 controller` | Install/manage Controller Web Console |
 | `r4 agent` | Install/manage Agent and pairing registration |
+| `r4 update-v2` | Upgrade installed Controller/Agent binaries in place and restart |
 | `r4 panel-info` | Show secret panel path and Root CA fingerprint |
 | `r4 reset-creds` | Reset admin password or disable TOTP 2FA |
 | `r4 backup` | Export or restore encrypted Controller backups |

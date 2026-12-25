@@ -7,7 +7,7 @@ import (
 	"net"
 )
 
-// RealmRoute defines one port-forwarding endpoint on an entry/relay host (e.g. Aliyun -> HK IX).
+// RealmRoute defines one port-forwarding endpoint on an entry/relay host (e.g. front-end -> IX).
 type RealmRoute struct {
 	ListenHost string `json:"listen_host,omitempty"` // default "0.0.0.0" or "::"
 	ListenPort int    `json:"listen_port"`

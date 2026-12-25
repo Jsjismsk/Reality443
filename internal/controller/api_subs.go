@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -272,7 +273,7 @@ func (s *Server) handlePublicSubscription(w http.ResponseWriter, r *http.Request
 func (s *Server) collectManagedProxyItems() []mihomo.ProxyItem {
 	items := []mihomo.ProxyItem{}
 
-	// 1. Collect HK IX relay lines first (combining Realm/entry endpoint + line-specific UUID).
+	// 1. Collect IX relay lines first (combining Realm/entry endpoint + line-specific UUID).
 	rrows, err := s.store.DB.Query(`
 		SELECT r.name, r.auth_uuid, r.realm_port, r.inbound_id, r.realm_node_id, r.entry_node_id,
 		       COALESCE(rn.endpoint, en.endpoint, ''), COALESCE(i.domain, en.endpoint, ''),
@@ -500,7 +501,7 @@ func (s *Server) handleOverrideByID(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC().Format(time.RFC3339)
 		_, _ = s.store.DB.Exec(`UPDATE override_templates SET content = ?, current_version = ?, updated_at = ? WHERE id = ?`, content, nextVer, now, id)
 		_, _ = s.store.DB.Exec(`INSERT INTO override_revisions (id, template_id, version, content, comment, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			uuid.NewString(), id, nextVer, content, "Restored from v"+string(rune('0'+req.Version)), u.Username, now)
+			uuid.NewString(), id, nextVer, content, fmt.Sprintf("Restored from v%d", req.Version), u.Username, now)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "current_version": nextVer, "content": content})
 		return
 	}
@@ -521,7 +522,10 @@ func (s *Server) handleOverrideByID(w http.ResponseWriter, r *http.Request) {
 		}
 		vr := mihomo.Validate(req.Content, s.collectManagedProxyItems())
 		if !vr.YAMLSyntaxOK || !vr.MihomoValid || !vr.RefsValid || !vr.NoCycles {
-			writeJSON(w, http.StatusBadRequest, vr)
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error":      "YAML validation failed; check issues below.",
+				"validation": vr,
+			})
 			return
 		}
 		var curVer int

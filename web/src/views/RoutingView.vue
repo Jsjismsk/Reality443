@@ -24,7 +24,7 @@
           </tr>
           <tr>
             <td><strong>∞</strong></td>
-            <td>Mandatory catch-all (HK IX / Relays)</td>
+            <td>Mandatory catch-all (IX / Relays)</td>
             <td><code>unmatched relay users</code></td>
             <td><span class="badge badge-err">REJECT</span></td>
             <td><span class="badge badge-ok">enforced</span></td>
@@ -38,7 +38,7 @@
       <div class="modal">
         <h2 class="modal-title">Add Routing Rule</h2>
         <div class="field"><label>Name</label><input class="input" v-model="form.name" placeholder="User A -> Japan" /></div>
-        <div class="field"><label>User Email Match</label><input class="input" v-model="form.user" placeholder="user-a@hk" /></div>
+        <div class="field"><label>User Email Match</label><input class="input" v-model="form.user" placeholder="user-a@ix" /></div>
         <div class="field"><label>Outbound Tag</label><input class="input" v-model="form.outbound_tag" placeholder="jp-exit" /></div>
         <div class="modal-actions">
           <button class="btn" @click="showModal = false">{{ t('cancel') }}</button>

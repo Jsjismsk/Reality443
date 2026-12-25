@@ -704,3 +704,39 @@ class Profiles(unittest.TestCase):
         self.mock(m, "AGENT_DIR", agent_dir)
         self.assertEqual(m._v2_tcp_ports(), {80, 443, 9444})
 
+    def test_update_v2_cmd_updates_and_restarts_installed_binaries(self):
+        ctrl_bin = self.d / "r4-controller"
+        agent_bin = self.d / "r4-agent"
+        ctrl_bin.write_text("#!/bin/sh\n")
+        agent_bin.write_text("#!/bin/sh\n")
+        self.mock(m, "CONTROLLER_BIN", ctrl_bin)
+        self.mock(m, "AGENT_BIN", agent_bin)
+        ensure_mock = self.mock(
+            m,
+            "ensure_v2_binary",
+            side_effect=lambda k: ctrl_bin if k == "r4-controller" else agent_bin,
+        )
+        self.mock(m.system, "exists", return_value=True)
+        rc_mock = self.mock(m, "rc", return_value=0)
+        self.mock(m.time, "sleep")
+        self.mock(m, "sub", return_value="2.0.4\n")
+        ok_mock = self.mock(m, "ok")
+
+        m.update_v2_cmd()
+
+        self.assertEqual(
+            [c.args[0] for c in ensure_mock.call_args_list],
+            ["r4-controller", "r4-agent"],
+        )
+        self.assertEqual(
+            [c.args[:2] for c in rc_mock.call_args_list],
+            [
+                ("r4-controller", "restart"),
+                ("r4-controller", "status"),
+                ("r4-agent", "restart"),
+                ("r4-agent", "status"),
+            ],
+        )
+        self.assertEqual(ok_mock.call_count, 2)
+
+
