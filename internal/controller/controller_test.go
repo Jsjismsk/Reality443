@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/Jsjismsk/Reality443/internal/agent"
@@ -93,8 +95,11 @@ func TestControllerIsolationAuthRBACPairingAndSubscriptions(t *testing.T) {
 	srv, err := New(Config{
 		DataDir:     st.DataDir,
 		ListenAddr:  "127.0.0.1:0",
+		TLSListen:   "127.0.0.1:0",
+		TLSHosts:    []string{"panel.example.com"},
 		AgentListen: "127.0.0.1:0",
 		PanelPath:   "/r4-secret-panel",
+		WebFS:       fstest.MapFS{"index.html": {Data: []byte("<title>R4 Console</title>")}},
 	}, st)
 	if err != nil {
 		t.Fatalf("controller.New: %v", err)
@@ -129,6 +134,28 @@ func TestControllerIsolationAuthRBACPairingAndSubscriptions(t *testing.T) {
 	apiUnauth.Body.Close()
 	if apiUnauth.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 JSON on unauthenticated API, got %d", apiUnauth.StatusCode)
+	}
+
+	// 1b. Trailing-slash redirect on /r4-secret-panel -> /r4-secret-panel/ and built-in HTTPS listener.
+	redirResp, err := noRedir.Get(base + "/r4-secret-panel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirResp.Body.Close()
+	if redirResp.StatusCode != http.StatusPermanentRedirect || redirResp.Header.Get("Location") != "/r4-secret-panel/" {
+		t.Fatalf("expected 308 redirect to /r4-secret-panel/, got %d loc=%q", redirResp.StatusCode, redirResp.Header.Get("Location"))
+	}
+	tlsClient := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+	}
+	tlsResp, err := tlsClient.Get("https://" + srv.TLSListenAddr() + "/r4-secret-panel/")
+	if err != nil {
+		t.Fatalf("built-in HTTPS listener failed: %v", err)
+	}
+	tlsBody, _ := io.ReadAll(tlsResp.Body)
+	tlsResp.Body.Close()
+	if tlsResp.StatusCode != 200 || !strings.Contains(string(tlsBody), "<title>R4 Console</title>") {
+		t.Fatalf("unexpected HTTPS response: %d %s", tlsResp.StatusCode, string(tlsBody))
 	}
 
 	// 2. Login as readonly viewer -> verify GET allowed, POST blocked (403).

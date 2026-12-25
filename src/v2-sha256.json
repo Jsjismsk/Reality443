@@ -1,6 +1,6 @@
 {
-  "r4-controller-linux-amd64": "7b0ae9ad60a9672e03a2d90460bad98ff12921d1f8834f4675f1049d431a1f08",
-  "r4-controller-linux-arm64": "e452c1123bad5a6a78c946e341fa7fef5ea20696fd1e3ebd49b5437a308b11e4",
-  "r4-agent-linux-amd64": "1f73333fa8d8dc9e63178107995061f5d5937b24fe865eeebde7f1af4e40f3db",
-  "r4-agent-linux-arm64": "726878b56294c5ff2355d6b17af1b6d63d40cb7f409334520c106cec8e805cee"
+  "r4-controller-linux-amd64": "4593f75c18df074b881fffa7fed1cb0033004c5b25f316d5bd1e7eb32f23d04b",
+  "r4-controller-linux-arm64": "e8a1c54a538c576d3532a6e623609158b7dd620313ca3424e5bb4c72f705f65d",
+  "r4-agent-linux-amd64": "015d00688b2371eda6d19fa8c990cac8a53f08938fe7824074d7b2a871ff8e2f",
+  "r4-agent-linux-arm64": "19478b59f702cb4683126df1f6df54b3926cfb00aea604857beccf28ca4506f9"
 }

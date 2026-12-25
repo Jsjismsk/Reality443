@@ -413,6 +413,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(sockopt["tcpKeepAliveIdle"], 30)
         self.assertEqual(sockopt["tcpKeepAliveInterval"], 10)
         self.assertTrue(sockopt["tcpNoDelay"])
+        self.assertEqual(sockopt["trustedXForwardedFor"], ["127.0.0.1", "::1"])
         self.assertEqual(server_cfg["policy"]["levels"]["0"]["connIdle"], 300)
         self.assertEqual(server_cfg["policy"]["levels"]["0"]["handshake"], 8)
 
@@ -526,6 +527,9 @@ class Profiles(unittest.TestCase):
             patch.object(m.platform, "machine", return_value="x86_64"),
             patch.object(m, "ensure_v2_binary", side_effect=lambda k: ctrl_bin if k == "r4-controller" else ag_bin),
             patch.object(m, "node_ready", return_value=False),
+            patch.object(m, "port_busy", return_value=False),
+            patch.object(m, "sync_firewall"),
+            patch.object(m.time, "sleep"),
             patch.object(m, "sub", return_value="Panel path: /r4-abc123\n"),
             patch.object(m.sp, "run", return_value=SimpleNamespace(returncode=0)),
             patch.object(m, "choose", side_effect=["1", "1", "1", "1"]),
@@ -551,7 +555,21 @@ class Profiles(unittest.TestCase):
 
             m.agent_menu()
             m.agent_menu()
-            self.assertIn("--mode reverse", (unit_dir / "r4-agent.service").read_text())
+            self.assertIn("--mode both --endpoint local.example.org", (unit_dir / "r4-agent.service").read_text())
+
+    def test_firewall_includes_v2_agent_and_controller_ports(self):
+        ctrl_dir = self.d / "ctrl"
+        ag_dir = self.d / "ag"
+        ctrl_dir.mkdir()
+        ag_dir.mkdir()
+        (ctrl_dir / "ports.json").write_text(json.dumps({"listen_port": 9443, "agent_port": 9444, "tls_port": 9445}))
+        (ag_dir / "identity.json").write_text(json.dumps({"mode": "both", "port": 59446}))
+        with patch.object(m, "CONTROLLER_DIR", ctrl_dir), patch.object(m, "AGENT_DIR", ag_dir):
+            rules = m.ruleset({22}, None)
+            self.assertIn("9444", rules)
+            self.assertIn("9445", rules)
+            self.assertIn("59446", rules)
+            self.assertNotIn("9443", rules)
 
     def test_change_domain_failed_download_and_resume(self):
         d = self.d

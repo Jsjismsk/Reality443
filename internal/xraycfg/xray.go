@@ -362,6 +362,7 @@ func compileInbound(ib InboundSpec) (map[string]any, error) {
 			"tcpKeepAliveIdle":     30,
 			"tcpKeepAliveInterval": 10,
 			"tcpNoDelay":           true,
+			"trustedXForwardedFor": []string{"127.0.0.1", "::1"},
 		}
 	case "hysteria":
 		stream["hysteriaSettings"] = map[string]any{

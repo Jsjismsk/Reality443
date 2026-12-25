@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/Jsjismsk/Reality443/internal/controller"
@@ -18,6 +19,10 @@ import (
 func main() {
 	dataDir := flag.String("data-dir", "/opt/reality443/controller", "Controller data directory")
 	listen := flag.String("listen", "127.0.0.1:9443", "Loopback HTTP listen address for Caddy reverse proxy")
+	tlsListen := flag.String("tls-listen", "", "Optional built-in HTTPS listen address (e.g. 0.0.0.0:9445)")
+	tlsHosts := flag.String("tls-hosts", "", "Comma-separated SAN hosts/IPs for auto-generated HTTPS certificate")
+	tlsCert := flag.String("tls-cert", "", "Optional path to custom TLS certificate PEM")
+	tlsKey := flag.String("tls-key", "", "Optional path to custom TLS key PEM")
 	agentListen := flag.String("agent-listen", "", "Optional mTLS Agent reverse tunnel listen address (e.g. 0.0.0.0:9444)")
 	publicAgentURL := flag.String("public-agent-url", "", "Public wss:// URL advertised to reverse-mode Agents")
 	panelPath := flag.String("panel-path", "", "Secret Web Console path prefix")
@@ -141,9 +146,19 @@ func main() {
 	}
 	assets, _ := web.Assets()
 
+	var sanHosts []string
+	for _, h := range strings.Split(*tlsHosts, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			sanHosts = append(sanHosts, h)
+		}
+	}
 	srv, err := controller.New(controller.Config{
 		DataDir:        *dataDir,
 		ListenAddr:     *listen,
+		TLSListen:      *tlsListen,
+		TLSHosts:       sanHosts,
+		TLSCertFile:    *tlsCert,
+		TLSKeyFile:     *tlsKey,
 		AgentListen:    *agentListen,
 		PublicAgentURL: *publicAgentURL,
 		PanelPath:      *panelPath,
@@ -159,8 +174,8 @@ func main() {
 	if err := srv.Start(ctx); err != nil {
 		log.Fatalf("controller start failed: %v", err)
 	}
-	log.Printf("r4-controller v%s listening on http://%s panel=%s agent_mtls=%s",
-		protocol.Version, srv.ListenAddr(), srv.PanelPath(), srv.AgentListenAddr())
+	log.Printf("r4-controller v%s listening on http://%s https=%s panel=%s agent_mtls=%s",
+		protocol.Version, srv.ListenAddr(), srv.TLSListenAddr(), srv.PanelPath(), srv.AgentListenAddr())
 	<-ctx.Done()
 	_ = srv.Close()
 }

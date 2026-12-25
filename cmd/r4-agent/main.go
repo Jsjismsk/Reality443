@@ -18,7 +18,7 @@ func main() {
 	endpoint := flag.String("endpoint", "", "Public management endpoint (IP or domain)")
 	listen := flag.String("listen", "0.0.0.0", "Listen address for direct mTLS HTTPS mode")
 	port := flag.Int("port", 0, "Direct management port (0 = random high port)")
-	mode := flag.String("mode", "both", "Connection mode: direct, reverse, or both")
+	mode := flag.String("mode", "", "Connection mode: direct, reverse, or both (defaults to persisted mode)")
 	ctrlURL := flag.String("controller-url", "", "Controller WSS URL for reverse mode")
 	printReg := flag.Bool("print-registration", false, "Print R4 Agent Registration block and exit")
 	newToken := flag.Bool("new-pairing-token", false, "Generate a new 10-minute single-use pairing token and print it")

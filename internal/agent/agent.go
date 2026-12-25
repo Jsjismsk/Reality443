@@ -84,9 +84,6 @@ func New(cfg Config) (*Agent, error) {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = "0.0.0.0"
 	}
-	if cfg.Mode == "" {
-		cfg.Mode = protocol.ModeDirect
-	}
 	if cfg.XrayConfigPath == "" {
 		cfg.XrayConfigPath = "/opt/reality443/xray.json"
 	}
@@ -121,21 +118,33 @@ func (a *Agent) certPath() string    { return filepath.Join(a.cfg.DataDir, "agen
 func (a *Agent) keyPath() string     { return filepath.Join(a.cfg.DataDir, "agent.key") }
 
 func (a *Agent) loadOrInitIdentity() error {
+	endpointChanged := false
 	if b, err := os.ReadFile(a.statePath()); err == nil {
 		if err := json.Unmarshal(b, &a.state); err != nil {
 			return fmt.Errorf("corrupt agent identity.json: %w", err)
 		}
-		if a.cfg.Endpoint != "" {
+		changed := false
+		if a.cfg.Endpoint != "" && a.cfg.Endpoint != a.state.Endpoint {
 			a.state.Endpoint = a.cfg.Endpoint
+			changed = true
+			endpointChanged = true
 		}
-		if a.cfg.Port > 0 {
+		if a.cfg.Port > 0 && a.cfg.Port != a.state.Port {
 			a.state.Port = a.cfg.Port
+			changed = true
 		}
-		if a.cfg.ControllerURL != "" {
+		if a.cfg.ControllerURL != "" && a.cfg.ControllerURL != a.state.ControllerURL {
 			a.state.ControllerURL = a.cfg.ControllerURL
+			changed = true
 		}
-		if a.cfg.Mode != "" {
+		if a.cfg.Mode != "" && a.cfg.Mode != a.state.Mode {
 			a.state.Mode = a.cfg.Mode
+			changed = true
+		}
+		if changed {
+			if err := a.saveState(); err != nil {
+				return err
+			}
 		}
 	} else {
 		port := a.cfg.Port
@@ -153,12 +162,16 @@ func (a *Agent) loadOrInitIdentity() error {
 		if endpoint == "" {
 			endpoint = "127.0.0.1"
 		}
+		mode := a.cfg.Mode
+		if mode == "" {
+			mode = protocol.ModeDirect
+		}
 		a.state = PersistedState{
 			NodeID:        "node-" + uuid.NewString()[:12],
 			Endpoint:      endpoint,
 			Port:          port,
 			PairingPath:   "/r4-" + pathHex,
-			Mode:          a.cfg.Mode,
+			Mode:          mode,
 			ControllerURL: a.cfg.ControllerURL,
 		}
 		if err := a.saveState(); err != nil {
@@ -168,7 +181,7 @@ func (a *Agent) loadOrInitIdentity() error {
 
 	certPEM, cerr := os.ReadFile(a.certPath())
 	keyPEM, kerr := os.ReadFile(a.keyPath())
-	if cerr == nil && kerr == nil {
+	if cerr == nil && kerr == nil && !(endpointChanged && !a.state.Paired) {
 		fp, err := protocol.CertFingerprintPEM(certPEM)
 		if err != nil {
 			return err
@@ -495,7 +508,7 @@ func (a *Agent) handlePair(w http.ResponseWriter, r *http.Request) {
 	a.state.ControllerCAPEM = req.CACertPEM
 	a.state.ControllerFingerprint = ctrlFP
 	a.state.AllowIPs = req.AllowIPs
-	if req.ControllerURL != "" {
+	if req.ControllerURL != "" && a.state.ControllerURL == "" {
 		a.state.ControllerURL = req.ControllerURL
 	}
 	a.pairing = nil

@@ -2,7 +2,7 @@
 
 R4 v2.0 upgrades Reality443 from a standalone node installer into a **centralized, distributed proxy management system** while keeping the `r4` command, multilingual colorful terminal menu (EN / ZH / RU), standalone node mode, Realm relay forwarding, firewall status, and reversible TCP tuning.
 
-[Download v2.0.1](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.1/Reality443-v2.0.1.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.1/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v2.0.1)
+[Download v2.0.2](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.2/Reality443-v2.0.2.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.2/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v2.0.2)
 
 ## Install (One-Line Script)
 
@@ -18,14 +18,14 @@ Run as `root` on an `x86_64` or `aarch64` Linux host with access to GitHub, GitH
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL, and Fedora.
 
 ```sh
-curl -fLsS --retry 3 https://raw.githubusercontent.com/Jsjismsk/Reality443/v2.0.1/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://raw.githubusercontent.com/Jsjismsk/Reality443/v2.0.2/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
 The installer verifies the SHA-256 digest of the manager, installs it at `/usr/local/bin/r443`, links the **`r4`** command, and opens the interactive menu. Use `sudo /usr/local/bin/r4` if your `sudo` `PATH` excludes `/usr/local/bin`.
 
 - **Install without opening the menu**: run `sh /root/r4-install.sh --menu-only` after downloading `install.sh`.
-- **Offline / Release ZIP install**: extract `Reality443-v2.0.1.zip` and run `sh install.sh --local` from the extracted directory. Place matching `r4-controller-linux-*` / `r4-agent-linux-*` / `r4-acme-linux-*` binaries in the same directory to skip downloading them.
+- **Offline / Release ZIP install**: extract `Reality443-v2.0.2.zip` and run `sh install.sh --local` from the extracted directory. Place matching `r4-controller-linux-*` / `r4-agent-linux-*` / `r4-acme-linux-*` binaries in the same directory to skip downloading them.
 
 ## Language
 
@@ -81,7 +81,7 @@ The Controller manages all remote nodes, inbounds, outbounds, routing rules, HK 
    - **Agent Reverse URL**: `wss://<domain>:9444`
 6. Open the Panel URL in a desktop, tablet, or phone browser (Dark/Light theme, EN / 简体中文 / Русский), sign in, and enable **TOTP 2FA** under **Settings**.
 
-> If a standalone node already occupies port 443 on the same host, R4 leaves port 443 untouched and prints the exact Caddy `handle` reverse-proxy block to add.
+> If ports `80`/`443` are already used by another web server (1Panel, OpenResty, Nginx, or a standalone R4 node), R4 automatically detects the conflict and offers **built-in HTTPS on a custom port** (default `9445`, TLS 1.3) or **loopback HTTP only** with ready-to-paste Caddy and Nginx/OpenResty reverse-proxy snippets — it never crash-loops Caddy or touches your existing sites. If `r4_guard` (nftables) is enabled, Agent and Controller ports are opened automatically.
 
 ### Offline Recovery
 Even if the Web Console is unreachable, SSH in and run:

@@ -9,6 +9,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,12 +24,16 @@ import (
 // Config controls Controller listeners and UI asset embedding.
 type Config struct {
 	DataDir        string
-	ListenAddr     string // loopback address e.g. "127.0.0.1:9443"
-	AgentListen    string // optional mTLS Agent reverse tunnel listener e.g. "0.0.0.0:9444"
-	PublicAgentURL string // advertised wss://<host>:<agent-port>
-	PanelPath      string // overrides stored panel_path if non-empty
-	DecoyHTML      string // static site served on / and unmatched routes
-	WebFS          fs.FS  // embedded Vue 3 dist/ assets
+	ListenAddr     string   // loopback address e.g. "127.0.0.1:9443"
+	TLSListen      string   // optional built-in HTTPS listener e.g. "0.0.0.0:9445" when 80/443 are busy
+	TLSHosts       []string // SAN hosts/IPs for auto-generated HTTPS cert
+	TLSCertFile    string   // optional custom TLS certificate PEM path
+	TLSKeyFile     string   // optional custom TLS private key PEM path
+	AgentListen    string   // optional mTLS Agent reverse tunnel listener e.g. "0.0.0.0:9444"
+	PublicAgentURL string   // advertised wss://<host>:<agent-port>
+	PanelPath      string   // overrides stored panel_path if non-empty
+	DecoyHTML      string   // static site served on / and unmatched routes
+	WebFS          fs.FS    // embedded Vue 3 dist/ assets
 }
 
 // Server hosts the R4 v2.0 Controller API, embedded Web Console, subscription service,
@@ -40,8 +46,10 @@ type Server struct {
 	wsClients map[*wsClient]bool
 	wsMu      sync.Mutex
 	httpSrv   *http.Server
+	tlsSrv    *http.Server
 	agentSrv  *http.Server
 	ln        net.Listener
+	tlsLn     net.Listener
 	agentLn   net.Listener
 	panelPath string
 	upgrader  websocket.Upgrader
@@ -103,6 +111,14 @@ func (s *Server) AgentListenAddr() string {
 	return ""
 }
 
+// TLSListenAddr returns the bound built-in HTTPS listener address (empty if disabled).
+func (s *Server) TLSListenAddr() string {
+	if s.tlsLn != nil {
+		return s.tlsLn.Addr().String()
+	}
+	return ""
+}
+
 // Broadcast sends a live JSON event to all authenticated WebSocket console clients.
 func (s *Server) Broadcast(eventType string, payload any) {
 	msg := map[string]any{
@@ -131,8 +147,9 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 	s.ln = ln
+	handler := s.buildHandler()
 	s.httpSrv = &http.Server{
-		Handler:           s.buildHandler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -140,6 +157,12 @@ func (s *Server) Start(ctx context.Context) error {
 			log.Printf("r4-controller HTTP error: %v", err)
 		}
 	}()
+
+	if s.cfg.TLSListen != "" {
+		if err := s.startTLSListener(handler); err != nil {
+			return err
+		}
+	}
 
 	if s.cfg.AgentListen != "" {
 		if err := s.startAgentListener(ctx); err != nil {
@@ -151,6 +174,63 @@ func (s *Server) Start(ctx context.Context) error {
 	go func() {
 		<-ctx.Done()
 		_ = s.Close()
+	}()
+	return nil
+}
+
+func (s *Server) startTLSListener(handler http.Handler) error {
+	var certPEM, keyPEM []byte
+	var err error
+	if s.cfg.TLSCertFile != "" && s.cfg.TLSKeyFile != "" {
+		certPEM, err = os.ReadFile(s.cfg.TLSCertFile)
+		if err != nil {
+			return err
+		}
+		keyPEM, err = os.ReadFile(s.cfg.TLSKeyFile)
+		if err != nil {
+			return err
+		}
+	} else {
+		certPath := filepath.Join(s.cfg.DataDir, "panel-tls.crt")
+		keyPath := filepath.Join(s.cfg.DataDir, "panel-tls.key")
+		cp, cerr := os.ReadFile(certPath)
+		kp, kerr := os.ReadFile(keyPath)
+		if cerr == nil && kerr == nil {
+			certPEM, keyPEM = cp, kp
+		} else {
+			hosts := append([]string{"localhost", "127.0.0.1"}, s.cfg.TLSHosts...)
+			pair, gerr := protocol.GenerateSelfSignedCert("r4-console", hosts, 5*365*24*time.Hour)
+			if gerr != nil {
+				return gerr
+			}
+			certPEM, keyPEM = pair.CertPEM, pair.KeyPEM
+			_ = os.WriteFile(certPath, certPEM, 0o644)
+			_ = os.WriteFile(keyPath, keyPEM, 0o600)
+		}
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return err
+	}
+	tln, err := net.Listen("tcp", s.cfg.TLSListen)
+	if err != nil {
+		return err
+	}
+	s.tlsLn = tln
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+	}
+	s.tlsSrv = &http.Server{
+		Handler:           handler,
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	wrapped := tls.NewListener(tln, tlsCfg)
+	go func() {
+		if err := s.tlsSrv.Serve(wrapped); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("r4-controller HTTPS error: %v", err)
+		}
 	}()
 	return nil
 }
@@ -338,6 +418,14 @@ func (s *Server) buildHandler() http.Handler {
 }
 
 func (s *Server) handlePanelSPA(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == s.panelPath {
+		target := s.panelPath + "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
+		return
+	}
 	if s.cfg.WebFS == nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte("<!doctype html><html><body><h1>R4 Console</h1><p>UI bundle not embedded in this build.</p></body></html>"))
@@ -403,6 +491,9 @@ func (s *Server) Close() error {
 	defer cancel()
 	if s.httpSrv != nil {
 		_ = s.httpSrv.Shutdown(ctx)
+	}
+	if s.tlsSrv != nil {
+		_ = s.tlsSrv.Shutdown(ctx)
 	}
 	if s.agentSrv != nil {
 		_ = s.agentSrv.Shutdown(ctx)

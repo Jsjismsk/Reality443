@@ -209,3 +209,26 @@ func TestTransactionalApplyRollbackAndRedaction(t *testing.T) {
 		t.Fatalf("log redaction failed: %s", redacted)
 	}
 }
+
+func TestAgentPersistsUpdatedEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	ag1, err := New(Config{DataDir: dir, Mode: protocol.ModeDirect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ag1.state.Endpoint != "127.0.0.1" {
+		t.Fatalf("expected default 127.0.0.1, got %s", ag1.state.Endpoint)
+	}
+	ag2, err := New(Config{DataDir: dir, Endpoint: "sjc.example.com", Mode: protocol.ModeBoth, ControllerURL: "wss://ctrl.example.com:9444"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reload without overrides — endpoint MUST be persisted on disk.
+	ag3, err := New(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ag3.state.Endpoint != "sjc.example.com" || ag3.state.Mode != protocol.ModeBoth || ag3.state.ControllerURL != "wss://ctrl.example.com:9444" {
+		t.Fatalf("expected persisted endpoint/mode/url, got %+v (ag2=%+v)", ag3.state, ag2.state)
+	}
+}

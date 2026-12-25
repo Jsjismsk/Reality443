@@ -33,7 +33,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -630,11 +630,14 @@ def make_pair(domain, xray, mode, port=None, source=""):
     if mode == "hy2":
         inbound["streamSettings"]["hysteriaSettings"]["udpIdleTimeout"] = 60
     if mode in ("enc", "socks5", "x25519", "mlkem", "xhttp"):
-        inbound["streamSettings"]["sockopt"] = {
+        sockopt = {
             "tcpKeepAliveIdle": 30,
             "tcpKeepAliveInterval": 10,
             "tcpNoDelay": True,
         }
+        if mode == "xhttp":
+            sockopt["trustedXForwardedFor"] = ["127.0.0.1", "::1"]
+        inbound["streamSettings"]["sockopt"] = sockopt
     return client, inbound
 
 
@@ -2519,6 +2522,40 @@ def ssh_ports():
     return ports
 
 
+def port_busy(port):
+    for ip in (bind_address(), "127.0.0.1", "::1"):
+        try:
+            check_port(ip, int(port))
+        except RuntimeError:
+            return True
+    return False
+
+
+def _v2_tcp_ports():
+    ports = set()
+    id_file = AGENT_DIR / "identity.json"
+    if id_file.is_file():
+        try:
+            ident = json.loads(id_file.read_text())
+            if ident.get("mode", "direct") in ("direct", "both"):
+                p = int(ident.get("port") or 0)
+                if 1 <= p <= 65535:
+                    ports.add(p)
+        except (OSError, ValueError, TypeError):
+            pass
+    ctrl_ports = CONTROLLER_DIR / "ports.json"
+    if ctrl_ports.is_file():
+        try:
+            cp = json.loads(ctrl_ports.read_text())
+            for k in ("agent_port", "tls_port"):
+                p = int(cp.get(k) or 0)
+                if 1 <= p <= 65535:
+                    ports.add(p)
+        except (OSError, ValueError, TypeError):
+            pass
+    return ports
+
+
 def ports_for(cs, forward=None):
     tcp, udp, allow = set(), set(), []
     if forward is not None:
@@ -2538,6 +2575,7 @@ def ports_for(cs, forward=None):
                 allow.append((port, ipaddress.ip_network(c["r4-source"])))
             elif k != "hy2":
                 tcp.add(port)
+    tcp.update(_v2_tcp_ports())
     return tcp, udp, allow
 
 
@@ -3831,6 +3869,16 @@ https://{domain} {{
     )
 
 
+def _remove_controller_web():
+    uf = system.path("r4-controller-web")
+    if system.exists("r4-controller-web"):
+        rc("r4-controller-web", "stop", True)
+        sp.run(system.boot("r4-controller-web", False), capture_output=True)
+    if uf.is_file() and "Managed by Reality443" in uf.read_text(errors="replace")[:140]:
+        uf.unlink()
+        system.reload()
+
+
 def controller_menu():
     banner("R4 v2.0 Controller")
     choice = choose(
@@ -3851,6 +3899,25 @@ def controller_menu():
         if not admin_pass:
             admin_pass = secrets.token_urlsafe(14)
         require(len(admin_pass) >= 8, "Admin password must be at least 8 characters.")
+
+        web_already_ours = system.exists("r4-controller-web") and rc("r4-controller-web", "status", True) == 0
+        ports_occupied = node_ready() or (not web_already_ours and (port_busy(80) or port_busy(443)))
+        tls_port = ""
+        use_caddy = False
+        if ports_occupied:
+            warn("Ports 80/443 are already used by another web server (e.g. OpenResty/Nginx/1Panel/node).")
+            https_mode = choose(
+                "Controller HTTPS mode",
+                {
+                    "1": "Built-in HTTPS on custom port [recommended]",
+                    "2": "Loopback HTTP only (print Nginx/OpenResty & Caddy snippets)",
+                },
+            )
+            if https_mode == "1":
+                tls_port = str(_validate_port_str(ask("Built-in HTTPS port [9445]") or "9445", "built-in HTTPS port"))
+        else:
+            use_caddy = True
+
         CONTROLLER_DIR.parent.mkdir(parents=True, exist_ok=True)
         CONTROLLER_DIR.parent.chmod(0o755)
         CONTROLLER_DIR.mkdir(parents=True, exist_ok=True)
@@ -3873,10 +3940,20 @@ def controller_menu():
             f"--agent-listen 0.0.0.0:{agent_port} "
             f"--public-agent-url wss://{domain}:{agent_port}"
         )
+        if tls_port:
+            args += f" --tls-listen 0.0.0.0:{tls_port} --tls-hosts {domain}"
         atomic(
             unit_file,
             unit("r4-controller", str(ctrl_bin), args, "root").encode("utf-8"),
             0o644 if system.systemd else 0o755,
+        )
+        atomic(
+            CONTROLLER_DIR / "ports.json",
+            json.dumps(
+                {"listen_port": int(port), "agent_port": int(agent_port), "tls_port": int(tls_port) if tls_port else 0},
+                indent=2,
+            ).encode("utf-8"),
+            0o600,
         )
         system.reload()
         sub(system.boot("r4-controller", True))
@@ -3884,25 +3961,50 @@ def controller_menu():
             rc("r4-controller", "restart", True) == 0,
             "r4-controller failed to start. Check /var/log/r4-controller.log.",
         )
-        if not node_ready():
+        time.sleep(1.5)
+        require(
+            rc("r4-controller", "status", True) == 0,
+            "r4-controller stopped unexpectedly. Check /var/log/r4-controller.log.",
+        )
+        if use_caddy:
             try:
                 ensure_controller_caddy(domain, port, panel_path)
+                time.sleep(1.5)
+                require(
+                    rc("r4-controller-web", "status", True) == 0,
+                    "r4-controller-web exited after start. Check /var/log/r4-controller-web.log.",
+                )
             except Exception as e:
                 warn(f"Controller started on 127.0.0.1:{port}, but Caddy HTTPS setup failed: {human_error(e)}")
         else:
-            warn("Standalone node already manages port 443. Add this reverse proxy block to your Caddyfile:")
-            logline(
-                f"handle /api/v1/* {{ reverse_proxy 127.0.0.1:{port} }}\n"
-                f"handle /sub/* {{ reverse_proxy 127.0.0.1:{port} }}\n"
-                f"handle /ws {{ reverse_proxy 127.0.0.1:{port} }}\n"
-                f"handle {panel_path}* {{ reverse_proxy 127.0.0.1:{port} }}"
-            )
+            _remove_controller_web()
+            if not tls_port:
+                warn("Add this reverse proxy block to your existing Caddy/OpenResty/Nginx site:")
+                logline(
+                    f"Caddy:\n"
+                    f"  handle /api/v1/* {{ reverse_proxy 127.0.0.1:{port} }}\n"
+                    f"  handle /sub/* {{ reverse_proxy 127.0.0.1:{port} }}\n"
+                    f"  handle /ws {{ reverse_proxy 127.0.0.1:{port} }}\n"
+                    f"  handle {panel_path}* {{ reverse_proxy 127.0.0.1:{port} }}\n"
+                    f"Nginx/OpenResty:\n"
+                    f"  location ~ ^(/api/v1/|/sub/|/ws|{panel_path}) {{\n"
+                    f"    proxy_pass http://127.0.0.1:{port};\n"
+                    f"    proxy_http_version 1.1;\n"
+                    f"    proxy_set_header Upgrade $http_upgrade;\n"
+                    f"    proxy_set_header Connection \"upgrade\";\n"
+                    f"    proxy_set_header Host $host;\n"
+                    f"    proxy_set_header X-Forwarded-Proto $scheme;\n"
+                    f"  }}"
+                )
+        sync_firewall()
         ok("Controller service configured and started.")
-        field("Panel URL", f"https://{domain}{panel_path}/", "cyan")
+        panel_url = f"https://{domain}:{tls_port}{panel_path}/" if tls_port else f"https://{domain}{panel_path}/"
+        field("Panel URL", panel_url, "cyan")
         field("Username", "admin")
         field("Password", admin_pass, "yellow")
         field("Agent Reverse URL", f"wss://{domain}:{agent_port}")
-        field("Tip", f"Allow TCP 80, 443 and {agent_port} in your cloud firewall.")
+        open_ports = f"TCP {agent_port}" + (f", {tls_port}" if tls_port else ", 80, 443")
+        field("Tip", f"Allow {open_ports} in your cloud firewall.")
     elif choice == "2":
         panel_info_cmd()
     elif choice == "3":
@@ -3926,18 +4028,23 @@ def agent_menu():
     )
     if choice == "1":
         ag_bin = ensure_v2_binary("r4-agent")
-        ep = ask("Public IP or domain for direct mode (leave blank for reverse-only)")
+        default_ep = domain_of(root) if (root / "domain").is_file() else ""
+        ep_prompt = f"Public IP or domain for direct mode [{default_ep}]" if default_ep else "Public IP or domain for direct mode (leave blank for reverse-only)"
+        ep = ask(ep_prompt) or default_ep
         ctrl_url = ask("Controller WSS URL for reverse mode (e.g. wss://panel.example.com:9444)")
         mode = "both" if ep and ctrl_url else ("reverse" if ctrl_url else "direct")
         AGENT_DIR.parent.mkdir(parents=True, exist_ok=True)
         AGENT_DIR.parent.chmod(0o755)
         AGENT_DIR.mkdir(parents=True, exist_ok=True)
         AGENT_DIR.chmod(0o700)
-        args = f"--data-dir {AGENT_DIR} --mode {mode}"
+        id_args = ["--data-dir", str(AGENT_DIR), "--mode", mode]
         if ep:
-            args += f" --endpoint {ep}"
+            id_args += ["--endpoint", ep]
         if ctrl_url:
-            args += f" --controller-url {ctrl_url}"
+            id_args += ["--controller-url", ctrl_url]
+        # Persist endpoint/mode/controller-url before writing unit and syncing firewall.
+        reg_out = sub([str(ag_bin), *id_args, "--print-registration"])
+        args = " ".join(id_args)
         unit_file = system.path("r4-agent")
         atomic(
             unit_file,
@@ -3950,8 +4057,14 @@ def agent_menu():
             rc("r4-agent", "restart", True) == 0,
             "r4-agent failed to start. Check /var/log/r4-agent.log.",
         )
+        time.sleep(1.0)
+        require(
+            rc("r4-agent", "status", True) == 0,
+            "r4-agent stopped unexpectedly. Check /var/log/r4-agent.log.",
+        )
+        sync_firewall()
         ok("Agent service configured and started.")
-        logline(sub([str(ag_bin), "--data-dir", str(AGENT_DIR), "--print-registration"]).rstrip())
+        logline(reg_out.rstrip())
     elif choice == "2":
         ag_bin = ensure_v2_binary("r4-agent")
         logline(sub([str(ag_bin), "--data-dir", str(AGENT_DIR), "--print-registration"]).rstrip())
