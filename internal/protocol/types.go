@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the R4 v2.0 release identifier.
-const Version = "2.0.2"
+const Version = "2.0.3"
 
 // NodeRole describes the operational role of a managed server.
 type NodeRole string
@@ -94,11 +94,12 @@ var AllowedRPCActions = map[RPCAction]bool{
 
 // AllowedServices is the strict allowlist of services an Agent may restart or inspect.
 var AllowedServices = map[string]bool{
-	"r443-xray":    true,
-	"r443-caddy":   true,
-	"r4-relay":     true,
-	"r4-agent":     true,
-	"fail2ban":     true,
+	"r443-xray":  true,
+	"r443-caddy": true,
+	"r443-web":   true,
+	"r4-relay":   true,
+	"r4-agent":   true,
+	"fail2ban":   true,
 }
 
 // AgentRPCRequest is a signed/authenticated management command envelope.

@@ -609,3 +609,98 @@ class Profiles(unittest.TestCase):
         )
         self.assertEqual(m.subscription(d), "https://other.example.org/" + token)
         self.assertEqual((d / "www/index.html").read_text(), "custom page")
+
+    def test_tty_colors_and_controller_menu_output(self):
+        import ast
+        import io
+
+        valid_tones = {
+            "cyan",
+            "green",
+            "white",
+            "amber",
+            "red",
+            "muted",
+            "purple",
+            "badge",
+        }
+        src_path = Path(__file__).resolve().parent.parent / "src" / "manager.py"
+        tree = ast.parse(src_path.read_text())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                continue
+            if node.func.id == "paint" and len(node.args) >= 2:
+                arg = node.args[1]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    self.assertIn(arg.value, valid_tones, f"Invalid paint tone at line {node.lineno}")
+            elif node.func.id == "field" and len(node.args) >= 3:
+                arg = node.args[2]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    self.assertIn(arg.value, valid_tones, f"Invalid field tone at line {node.lineno}")
+
+        buf = io.StringIO()
+        buf.isatty = lambda: True
+        with patch.object(m.sys, "stdout", buf), patch.dict(
+            m.os.environ, {"TERM": "xterm-256color"}, clear=False
+        ):
+            m.os.environ.pop("NO_COLOR", None)
+            self.assertIn("\033[1;33m", m.paint("ok", "amber"))
+            self.assertIn("\033[1;37m", m.paint("ok", "nonexistent"))
+
+        ctrl_dir = self.d / "controller"
+        ctrl_bin = self.d / "r4-controller"
+        ctrl_bin.write_text("#!/bin/sh\n")
+        unit_file = self.d / "r4-controller.service"
+        self.mock(m, "CONTROLLER_DIR", ctrl_dir)
+        self.mock(m, "CONTROLLER_BIN", ctrl_bin)
+        self.mock(m, "ensure_v2_binary", return_value=ctrl_bin)
+        self.mock(m, "ensure_controller_caddy")
+        self.mock(m, "sync_firewall")
+        self.mock(m, "node_ready", return_value=False)
+        self.mock(m, "port_busy", return_value=False)
+        self.mock(m, "choose", return_value="1")
+        self.mock(
+            m,
+            "ask",
+            side_effect=["panel.example.com", "9443", "9444", ""],
+        )
+        self.mock(m.system, "exists", return_value=False)
+        self.mock(m.system, "path", return_value=unit_file)
+        self.mock(m.system, "reload")
+        self.mock(m.system, "boot", return_value=["true"])
+        self.mock(m, "rc", return_value=0)
+        self.mock(m.time, "sleep")
+        self.mock(m.sp, "run", return_value=SimpleNamespace(returncode=0))
+        self.mock(m, "sub", return_value="Panel path:     /r4-abc123\n")
+
+        out_buf = io.StringIO()
+        out_buf.isatty = lambda: True
+        with patch.object(m.sys, "stdout", out_buf), patch.dict(
+            m.os.environ, {"TERM": "xterm-256color"}, clear=False
+        ):
+            m.os.environ.pop("NO_COLOR", None)
+            m.controller_menu()
+        out = out_buf.getvalue()
+        self.assertIn("https://panel.example.com/r4-abc123/", out)
+        self.assertIn("Username", out)
+        self.assertIn("Password", out)
+        self.assertIn("wss://panel.example.com:9444", out)
+        self.assertIn("Tip", out)
+        self.assertIn("\033[1;33m", out)
+
+        saved = json.loads((ctrl_dir / "ports.json").read_text())
+        self.assertTrue(saved["use_caddy"])
+        self.assertEqual(saved["panel_url"], "https://panel.example.com/r4-abc123/")
+        self.assertEqual(saved["agent_url"], "wss://panel.example.com:9444")
+
+    def test_v2_tcp_ports_includes_caddy_http_https(self):
+        ctrl_dir = self.d / "controller-fw"
+        agent_dir = self.d / "agent-fw"
+        ctrl_dir.mkdir()
+        (ctrl_dir / "ports.json").write_text(
+            json.dumps({"agent_port": 9444, "tls_port": 0, "use_caddy": True})
+        )
+        self.mock(m, "CONTROLLER_DIR", ctrl_dir)
+        self.mock(m, "AGENT_DIR", agent_dir)
+        self.assertEqual(m._v2_tcp_ports(), {80, 443, 9444})
+

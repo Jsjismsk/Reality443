@@ -116,8 +116,29 @@ func DefaultCaddyValidator(caddyBin string) func(string) error {
 	}
 }
 
+// resolveServiceName maps legacy "r443-caddy" to R4's actual "r443-web" service unit when present.
+func resolveServiceName(service string) string {
+	if service != "r443-caddy" {
+		return service
+	}
+	if _, err := os.Stat("/etc/systemd/system/r443-caddy.service"); err == nil {
+		return service
+	}
+	if _, err := os.Stat("/etc/init.d/r443-caddy"); err == nil {
+		return service
+	}
+	if _, err := os.Stat("/etc/systemd/system/r443-web.service"); err == nil {
+		return "r443-web"
+	}
+	if _, err := os.Stat("/etc/init.d/r443-web"); err == nil {
+		return "r443-web"
+	}
+	return service
+}
+
 // DefaultServiceControl restarts or inspects a systemd or OpenRC service.
 func DefaultServiceControl(service, action string) error {
+	service = resolveServiceName(service)
 	if action == "" {
 		action = "restart"
 	}
@@ -142,6 +163,7 @@ func DefaultServiceControl(service, action string) error {
 
 // DefaultServiceStatus returns "active", "inactive", or "unknown".
 func DefaultServiceStatus(service string) string {
+	service = resolveServiceName(service)
 	if _, err := os.Stat("/run/systemd/system"); err == nil {
 		cmd := exec.Command("systemctl", "is-active", service+".service")
 		out, err := cmd.Output()

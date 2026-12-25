@@ -4,9 +4,10 @@ set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-version='2.0.2'
-digest='d0ad3d79016104953602854ee150990c4dee232a883364ff32eda8fb48a1e2e2'
+version='2.0.3'
+digest='28e07f7ef9df30491cbab16d38dc03864c11af2b0343668f12ea912ad06f2df6'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
+fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
 target=/usr/local/bin/r443
 
 msg() {
@@ -66,8 +67,11 @@ if [ "${1:-}" = --local ]; then
   cp "$(dirname "$0")/r443" "$tmp" || die 'Place r443 next to install.sh and retry.'
 else
   msg 'Downloading the manager from GitHub...'
-  curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 90 --retry 3 "$url" -o "$tmp" ||
-    die 'Download failed. Check access to raw.githubusercontent.com.'
+  curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 90 --retry 3 "$url" -o "$tmp" || {
+    msg 'Primary download failed; retrying from GitHub Releases...'
+    curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 90 --retry 3 "$fallback_url" -o "$tmp" ||
+      die 'Download failed. Check access to GitHub.'
+  }
 fi
 printf '%s  %s\n' "$digest" "$tmp" | sha256sum -c - >/dev/null 2>&1 || die 'SHA-256 mismatch. Installation stopped.'
 [ "$(python3 -I "$tmp" version)" = "$version" ] || die 'Version mismatch. Installation stopped.'

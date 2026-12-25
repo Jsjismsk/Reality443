@@ -33,7 +33,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -136,7 +136,7 @@ def paint(s, tone):
         "purple": "1;35",
         "badge": "1;30;46",
     }
-    return "\033[" + codes[tone] + "m" + s + "\033[0m"
+    return "\033[" + codes.get(tone, "1;37") + "m" + s + "\033[0m"
 
 
 def rule():
@@ -2551,6 +2551,11 @@ def _v2_tcp_ports():
                 p = int(cp.get(k) or 0)
                 if 1 <= p <= 65535:
                     ports.add(p)
+            if cp.get("use_caddy") or (
+                int(cp.get("tls_port") or 0) == 0
+                and (CONTROLLER_DIR / "Caddyfile").is_file()
+            ):
+                ports.update((80, 443))
         except (OSError, ValueError, TypeError):
             pass
     return ports
@@ -3947,10 +3952,24 @@ def controller_menu():
             unit("r4-controller", str(ctrl_bin), args, "root").encode("utf-8"),
             0o644 if system.systemd else 0o755,
         )
+        panel_url = (
+            f"https://{domain}:{tls_port}{panel_path}/"
+            if tls_port
+            else f"https://{domain}{panel_path}/"
+        )
+        agent_url = f"wss://{domain}:{agent_port}"
         atomic(
             CONTROLLER_DIR / "ports.json",
             json.dumps(
-                {"listen_port": int(port), "agent_port": int(agent_port), "tls_port": int(tls_port) if tls_port else 0},
+                {
+                    "domain": domain,
+                    "listen_port": int(port),
+                    "agent_port": int(agent_port),
+                    "tls_port": int(tls_port) if tls_port else 0,
+                    "use_caddy": use_caddy,
+                    "panel_url": panel_url,
+                    "agent_url": agent_url,
+                },
                 indent=2,
             ).encode("utf-8"),
             0o600,
@@ -3998,11 +4017,10 @@ def controller_menu():
                 )
         sync_firewall()
         ok("Controller service configured and started.")
-        panel_url = f"https://{domain}:{tls_port}{panel_path}/" if tls_port else f"https://{domain}{panel_path}/"
         field("Panel URL", panel_url, "cyan")
         field("Username", "admin")
-        field("Password", admin_pass, "yellow")
-        field("Agent Reverse URL", f"wss://{domain}:{agent_port}")
+        field("Password", admin_pass, "amber")
+        field("Agent Reverse URL", agent_url)
         open_ports = f"TCP {agent_port}" + (f", {tls_port}" if tls_port else ", 80, 443")
         field("Tip", f"Allow {open_ports} in your cloud firewall.")
     elif choice == "2":
@@ -4131,6 +4149,16 @@ def panel_info_cmd():
     if not CONTROLLER_BIN.is_file():
         warn("Controller is not installed on this host.")
         return
+    ports_file = CONTROLLER_DIR / "ports.json"
+    if ports_file.is_file():
+        try:
+            cp = json.loads(ports_file.read_text())
+            if cp.get("panel_url"):
+                field("Panel URL", cp["panel_url"], "cyan")
+            if cp.get("agent_url"):
+                field("Agent Reverse URL", cp["agent_url"])
+        except (OSError, ValueError, TypeError):
+            pass
     logline(sub([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--show-panel-info"]).rstrip())
 
 
@@ -4142,7 +4170,28 @@ def reset_credentials_cmd():
     user = ask("Admin username [admin]") or "admin"
     choice = choose("Reset action", {"1": "Reset password", "2": "Disable 2FA (TOTP)", "0": tr("Back")})
     if choice == "1":
-        logline(sub([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--reset-admin"]).rstrip())
+        new_pw = ask("New admin password (leave blank to auto-generate)")
+        if new_pw:
+            require(len(new_pw) >= 8, "Admin password must be at least 8 characters.")
+            env = dict(os.environ, R4_ADMIN_PASSWORD=new_pw)
+            sp.run(
+                [str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--reset-admin"],
+                env=env,
+                check=True,
+                stdout=sp.DEVNULL,
+            )
+            field("Username", user)
+            field("Password", new_pw, "amber")
+        else:
+            env = {k: v for k, v in os.environ.items() if k != "R4_ADMIN_PASSWORD"}
+            out = sp.run(
+                [str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--reset-admin"],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.rstrip()
+            logline(out)
     elif choice == "2":
         logline(sub([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--disable-2fa"]).rstrip())
 
