@@ -8,3 +8,6 @@ client.*
 xray.json
 sub-*
 /dist/
+/bin/
+web/node_modules/
+web/dist/

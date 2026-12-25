@@ -398,6 +398,60 @@ class Profiles(unittest.TestCase):
             )
             self.assertEqual(urlsplit(m.link_for(c)).hostname, "other.example.org")
 
+    def test_xhttp_stability_defaults(self):
+        d = self.d / "xhttp-stable"
+        d.mkdir()
+        self.make(d, "xhttp")
+        c = m.client(d)
+        server_cfg = json.loads((d / "xray.json").read_text())
+        inbound = server_cfg["inbounds"][0]
+        caddyfile = (d / "Caddyfile").read_text()
+
+        # Server XHTTP mode is auto and TCP keepalive is tuned for mobile NAT
+        self.assertEqual(inbound["streamSettings"]["xhttpSettings"]["mode"], "auto")
+        sockopt = inbound["streamSettings"]["sockopt"]
+        self.assertEqual(sockopt["tcpKeepAliveIdle"], 30)
+        self.assertEqual(sockopt["tcpKeepAliveInterval"], 10)
+        self.assertTrue(sockopt["tcpNoDelay"])
+        self.assertEqual(server_cfg["policy"]["levels"]["0"]["connIdle"], 300)
+        self.assertEqual(server_cfg["policy"]["levels"]["0"]["handshake"], 8)
+
+        # Caddy uses h2c upstream with disabled read/write timeouts and instant flush
+        self.assertIn("h2c://127.0.0.1:18443", caddyfile)
+        self.assertIn("versions h2c 2", caddyfile)
+        self.assertIn("flush_interval -1", caddyfile)
+        self.assertIn("read_timeout 0", caddyfile)
+        self.assertIn("write_timeout 0", caddyfile)
+        self.assertIn("read_body 0", caddyfile)
+        self.assertIn("write 0", caddyfile)
+        self.assertIn("idle 5m", caddyfile)
+
+        # Client specifies alpn h2 and reuse-settings keepalive
+        self.assertEqual(c["alpn"], ["h2"])
+        self.assertEqual(c["xhttp-opts"]["mode"], "auto")
+        self.assertEqual(c["xhttp-opts"]["reuse-settings"]["h-keep-alive-period"], 30)
+        self.assertEqual(c["xhttp-opts"]["reuse-settings"]["max-concurrency"], "16-32")
+
+        # URI encodes extra.xmux JSON cleanly without breaking urlencode
+        uri = m.link_for(c)
+        query = parse_qs(urlsplit(uri).query)
+        self.assertEqual(query["mode"], ["auto"])
+        self.assertEqual(query["alpn"], ["h2"])
+        extra = json.loads(query["extra"][0])
+        self.assertEqual(extra["xmux"]["hKeepAlivePeriod"], 30)
+        self.assertEqual(extra["xmux"]["hMaxReusableSecs"], "1800-3000")
+        self.assertEqual(extra["xmux"]["cMaxReuseTimes"], "64-128")
+
+        # Outbound translates reuse-settings into Xray extra.xmux
+        out = m.outbound(c)
+        self.assertEqual(out["streamSettings"]["tlsSettings"]["alpn"], ["h2"])
+        self.assertEqual(out["streamSettings"]["xhttpSettings"]["mode"], "auto")
+        self.assertEqual(
+            out["streamSettings"]["xhttpSettings"]["extra"]["xmux"]["hKeepAlivePeriod"],
+            30,
+        )
+        self.assertNotIn("reuse-settings", out["streamSettings"]["xhttpSettings"])
+
     def test_change_domain_failed_download_and_resume(self):
         d = self.d
         m.promote(d)

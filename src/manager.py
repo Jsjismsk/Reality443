@@ -33,7 +33,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.1"
+VERSION = "2.0.0"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -296,14 +296,33 @@ def link_for(client):
             + name
         )
     if kind == "xhttp":
-        args = dict(
-            encryption="none",
-            security="tls",
-            sni=host(client["servername"]),
-            fp="chrome",
-            type="xhttp",
-            **client["xhttp-opts"],
-        )
+        xhttp = client["xhttp-opts"]
+        args = {
+            "encryption": "none",
+            "security": "tls",
+            "sni": host(client["servername"]),
+            "fp": client.get("client-fingerprint", "chrome"),
+            "alpn": ",".join(client.get("alpn") or ["h2"]),
+            "type": "xhttp",
+            "path": xhttp["path"],
+            "host": xhttp["host"],
+            "mode": xhttp.get("mode", "auto"),
+        }
+        if xhttp.get("reuse-settings"):
+            reuse = xhttp["reuse-settings"]
+            xmux = {}
+            for src_key, dst_key in (
+                ("max-concurrency", "maxConcurrency"),
+                ("max-connections", "maxConnections"),
+                ("c-max-reuse-times", "cMaxReuseTimes"),
+                ("h-max-request-times", "hMaxRequestTimes"),
+                ("h-max-reusable-secs", "hMaxReusableSecs"),
+                ("h-keep-alive-period", "hKeepAlivePeriod"),
+            ):
+                if src_key in reuse:
+                    xmux[dst_key] = reuse[src_key]
+            if xmux:
+                args["extra"] = json.dumps({"xmux": xmux}, separators=(",", ":"))
         return (
             "vless://"
             + str(uuid.UUID(client["uuid"]))
@@ -514,7 +533,20 @@ def make_pair(domain, xray, mode, port=None, source=""):
             "udp": True,
         }
     elif mode == "xhttp":
-        opts = {"path": path, "host": domain, "mode": "packet-up"}
+        server_opts = {"path": path, "host": domain, "mode": "auto"}
+        client_opts = {
+            "path": path,
+            "host": domain,
+            "mode": "auto",
+            "reuse-settings": {
+                "max-concurrency": "16-32",
+                "max-connections": 0,
+                "c-max-reuse-times": "64-128",
+                "h-max-request-times": "600-900",
+                "h-max-reusable-secs": "1800-3000",
+                "h-keep-alive-period": 30,
+            },
+        }
         inbound = {
             "tag": "xhttp",
             "listen": "127.0.0.1",
@@ -524,7 +556,7 @@ def make_pair(domain, xray, mode, port=None, source=""):
             "streamSettings": {
                 "network": "xhttp",
                 "security": "none",
-                "xhttpSettings": opts,
+                "xhttpSettings": server_opts,
             },
         }
         client = {
@@ -534,8 +566,9 @@ def make_pair(domain, xray, mode, port=None, source=""):
             "uuid": uid,
             "type": "vless",
             "network": "xhttp",
-            "xhttp-opts": opts,
+            "xhttp-opts": client_opts,
             "tls": True,
+            "alpn": ["h2"],
             "servername": domain,
             "client-fingerprint": "chrome",
             "udp": True,
@@ -597,8 +630,9 @@ def make_pair(domain, xray, mode, port=None, source=""):
         inbound["streamSettings"]["hysteriaSettings"]["udpIdleTimeout"] = 60
     if mode in ("enc", "socks5", "x25519", "mlkem", "xhttp"):
         inbound["streamSettings"]["sockopt"] = {
-            "tcpKeepAliveIdle": 60,
-            "tcpKeepAliveInterval": 20,
+            "tcpKeepAliveIdle": 30,
+            "tcpKeepAliveInterval": 10,
+            "tcpNoDelay": True,
         }
     return client, inbound
 
@@ -625,6 +659,16 @@ def render(d, domain, xray, items, isolated=True):
     require(len(ports) == len(set(ports)), tr("Two protocols use the same port."))
     cfg = {
         "log": {"loglevel": "warning", "access": "none"},
+        "policy": {
+            "levels": {
+                "0": {
+                    "handshake": 8,
+                    "connIdle": 300,
+                    "uplinkOnly": 2,
+                    "downlinkOnly": 5,
+                }
+            }
+        },
         "inbounds": [i for c, i in items],
         "outbounds": [
             {
@@ -663,9 +707,21 @@ def render(d, domain, xray, items, isolated=True):
     proxy = (
         ""
         if not path
-        else "reverse_proxy "
-        + path
-        + "* 127.0.0.1:18443 {\n        flush_interval -1\n    }"
+        else (
+            "reverse_proxy "
+            + path
+            + "* h2c://127.0.0.1:18443 {\n"
+            "        flush_interval -1\n"
+            "        transport http {\n"
+            "            versions h2c 2\n"
+            "            read_timeout 0\n"
+            "            write_timeout 0\n"
+            "            dial_timeout 10s\n"
+            "            keepalive 2m\n"
+            "            keepalive_idle_conns_per_host 64\n"
+            "        }\n"
+            "    }"
+        )
     )
     text(
         d / "Caddyfile",
@@ -674,6 +730,12 @@ def render(d, domain, xray, items, isolated=True):
     auto_https disable_redirects
     servers {
         protocols h1 h2
+        timeouts {
+            read_body 0
+            read_header 15s
+            write 0
+            idle 5m
+        }
     }
 }
 http://DOMAIN {
@@ -1082,11 +1144,35 @@ def outbound(cfg):
         }
     target.update(id=cfg["uuid"], encryption=cfg.get("encryption", "none"))
     if mode == "xhttp":
+        xhttp = cfg["xhttp-opts"]
+        xhttp_settings = {
+            "path": xhttp["path"],
+            "host": xhttp["host"],
+            "mode": xhttp.get("mode", "auto"),
+        }
+        if xhttp.get("reuse-settings"):
+            reuse = xhttp["reuse-settings"]
+            xmux = {}
+            for src_key, dst_key in (
+                ("max-concurrency", "maxConcurrency"),
+                ("max-connections", "maxConnections"),
+                ("c-max-reuse-times", "cMaxReuseTimes"),
+                ("h-max-request-times", "hMaxRequestTimes"),
+                ("h-max-reusable-secs", "hMaxReusableSecs"),
+                ("h-keep-alive-period", "hKeepAlivePeriod"),
+            ):
+                if src_key in reuse:
+                    xmux[dst_key] = reuse[src_key]
+            if xmux:
+                xhttp_settings["extra"] = {"xmux": xmux}
+        tls_settings = {"serverName": cfg["servername"]}
+        if cfg.get("alpn"):
+            tls_settings["alpn"] = cfg["alpn"]
         stream = {
             "network": "xhttp",
             "security": "tls",
-            "tlsSettings": {"serverName": cfg["servername"]},
-            "xhttpSettings": cfg["xhttp-opts"],
+            "tlsSettings": tls_settings,
+            "xhttpSettings": xhttp_settings,
         }
     else:
         target["flow"] = cfg["flow"]
@@ -3521,6 +3607,22 @@ def action(name):
     require(
         not front_active(), tr("Relay mode is active. Switch back to node mode first.")
     )
+    if name == "controller":
+        return controller_menu()
+    if name == "agent":
+        return agent_menu()
+    if name == "panel-info":
+        return panel_info_cmd()
+    if name == "reset-creds":
+        return reset_credentials_cmd()
+    if name == "backup":
+        return backup_restore_menu()
+    if name == "services":
+        return service_menu()
+    if name == "certs":
+        return site_menu()
+    if name == "standalone":
+        return standalone_menu()
     if name == "install":
         return wizard()
     require((root / "domain").is_file(), tr("Install a node first."))
@@ -3585,47 +3687,215 @@ def action(name):
         raise RuntimeError(tr("Unknown action. Run r4 help."))
 
 
+CONTROLLER_BIN = Path("/usr/local/bin/r4-controller")
+AGENT_BIN = Path("/usr/local/bin/r4-agent")
+CONTROLLER_DIR = Path("/opt/reality443/controller")
+AGENT_DIR = Path("/opt/reality443/agent")
+
+
+def controller_menu():
+    banner("R4 v2.0 Controller")
+    if not CONTROLLER_BIN.is_file():
+        warn("r4-controller binary not found at /usr/local/bin/r4-controller.")
+        say("Build with: make build-linux  (or place r4-controller in /usr/local/bin).")
+        return
+    choice = choose(
+        tr("Install Controller"),
+        {
+            "1": "Initialize / start Controller service",
+            "2": tr("Panel Information"),
+            "3": tr("Reset Credentials"),
+            "0": tr("Back"),
+        },
+    )
+    if choice == "1":
+        domain = host(ask("Domain for Controller HTTPS entry"))
+        port = ask("Loopback listen port [9443]") or "9443"
+        agent_port = ask("Reverse mTLS Agent port (blank to disable) [9444]") or "9444"
+        CONTROLLER_DIR.mkdir(parents=True, exist_ok=True)
+        CONTROLLER_DIR.chmod(0o700)
+        unit_file = system.path("r4-controller")
+        args = (
+            f"--data-dir {CONTROLLER_DIR} --listen 127.0.0.1:{port} "
+            f"--agent-listen 0.0.0.0:{agent_port} "
+            f"--public-agent-url wss://{domain}:{agent_port}"
+        )
+        text(unit_file, unit("r4-controller", str(CONTROLLER_BIN), args, "root"), 0o644 if system.systemd else 0o755)
+        system.reload()
+        sub(system.boot("r4-controller", True))
+        rc("r4-controller", "restart", True)
+        ok("Controller service configured and started.")
+        panel_info_cmd()
+    elif choice == "2":
+        panel_info_cmd()
+    elif choice == "3":
+        reset_credentials_cmd()
+
+
+def agent_menu():
+    banner("R4 Agent Registration")
+    if not AGENT_BIN.is_file():
+        warn("r4-agent binary not found at /usr/local/bin/r4-agent.")
+        say("Build with: make build-linux  (or place r4-agent in /usr/local/bin).")
+        return
+    if (AGENT_DIR / "identity.json").is_file():
+        out = sub([str(AGENT_BIN), "--data-dir", str(AGENT_DIR), "--print-registration"])
+        logline(out.rstrip())
+    choice = choose(
+        "R4 Agent Registration",
+        {
+            "1": tr("Copy registration information"),
+            "2": tr("Generate new pairing token"),
+            "3": tr("Revoke controller access"),
+            "4": "Install / start Agent service",
+            "0": tr("Back"),
+        },
+    )
+    if choice == "1":
+        logline(sub([str(AGENT_BIN), "--data-dir", str(AGENT_DIR), "--print-registration"]).rstrip())
+    elif choice == "2":
+        logline(sub([str(AGENT_BIN), "--data-dir", str(AGENT_DIR), "--new-pairing-token"]).rstrip())
+    elif choice == "3":
+        if ask("Revoke controller access? [y/N]").lower() == "y":
+            logline(sub([str(AGENT_BIN), "--data-dir", str(AGENT_DIR), "--revoke-controller"]).rstrip())
+    elif choice == "4":
+        ep = ask("Public IP or domain for direct mode (leave blank for reverse-only)")
+        ctrl_url = ask("Controller WSS URL for reverse mode (e.g. wss://panel.example.com:9444)")
+        mode = "both" if ep and ctrl_url else ("reverse" if ctrl_url else "direct")
+        AGENT_DIR.mkdir(parents=True, exist_ok=True)
+        AGENT_DIR.chmod(0o700)
+        args = f"--data-dir {AGENT_DIR} --mode {mode}"
+        if ep:
+            args += f" --endpoint {ep}"
+        if ctrl_url:
+            args += f" --controller-url {ctrl_url}"
+        unit_file = system.path("r4-agent")
+        text(unit_file, unit("r4-agent", str(AGENT_BIN), args, "root"), 0o644 if system.systemd else 0o755)
+        system.reload()
+        sub(system.boot("r4-agent", True))
+        rc("r4-agent", "restart", True)
+        ok("Agent service configured and started.")
+        logline(sub([str(AGENT_BIN), "--data-dir", str(AGENT_DIR), "--print-registration"]).rstrip())
+
+
+def service_menu():
+    choice = choose(
+        tr("Service Management"),
+        {
+            "1": "Start / repair node services",
+            "2": "Stop node services",
+            "3": "Verify proxies and website",
+            "4": "Restart Controller / Agent",
+            "0": tr("Back"),
+        },
+    )
+    if choice == "1":
+        sync_before_launch()
+        launch()
+        summary(root, True)
+    elif choice == "2":
+        action("stop")
+    elif choice == "3":
+        action("check")
+    elif choice == "4":
+        for svc in ("r4-controller", "r4-agent", "r443-xray", "r443-web", "r4-relay"):
+            if system.exists(svc):
+                rc(svc, "restart", True)
+                field(svc, "restarted", "green")
+
+
+def standalone_menu():
+    ready = (root / "domain").is_file()
+    if not ready:
+        return wizard()
+    summary(root)
+    entries = {
+        "1": ("export", tr("Show a local link")),
+        "2": ("role", tr("Change node role")),
+        "3": ("protocol", tr("Add, replace or remove protocols")),
+        "4": ("check", tr("Verify proxies and website")),
+        "5": ("domain", tr("Change domain and keep credentials")),
+        "6": ("site", tr("Website paths and homepage")),
+    }
+    if "xhttp" in modes(root):
+        entries["I"] = ("link-ip", "XHTTP test link with an IPv4 endpoint")
+    if feed(root):
+        entries["S"] = ("peers", tr("Subscription and secondary links"))
+    c = choose(tr("Standalone Node"), {**{k: v[1] for k, v in entries.items()}, "0": tr("Back")})
+    if c == "0":
+        return
+    action(entries[c][0])
+
+
+def panel_info_cmd():
+    banner(tr("Panel Information"))
+    if not CONTROLLER_BIN.is_file():
+        warn("Controller is not installed on this host.")
+        return
+    logline(sub([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--show-panel-info"]).rstrip())
+
+
+def reset_credentials_cmd():
+    banner(tr("Reset Credentials"))
+    if not CONTROLLER_BIN.is_file():
+        warn("Controller is not installed on this host.")
+        return
+    user = ask("Admin username [admin]") or "admin"
+    choice = choose("Reset action", {"1": "Reset password", "2": "Disable 2FA (TOTP)", "0": tr("Back")})
+    if choice == "1":
+        logline(sub([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--reset-admin"]).rstrip())
+    elif choice == "2":
+        logline(sub([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--disable-2fa"]).rstrip())
+
+
+def backup_restore_menu():
+    banner(tr("Backup & Restore"))
+    if not CONTROLLER_BIN.is_file():
+        warn("Controller is not installed on this host.")
+        return
+    choice = choose(tr("Backup & Restore"), {"1": "Export encrypted backup", "2": "Restore encrypted backup", "0": tr("Back")})
+    if choice == "1":
+        out_path = ask("Destination file [/root/r4-backup.enc]") or "/root/r4-backup.enc"
+        pw = ask("Backup passphrase (min 8 chars)")
+        env = dict(os.environ, R4_BACKUP_PASSPHRASE=pw)
+        sp.run([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--backup", out_path], env=env, check=True)
+    elif choice == "2":
+        in_path = ask("Backup file path")
+        pw = ask("Backup passphrase")
+        env = dict(os.environ, R4_BACKUP_PASSPHRASE=pw)
+        sp.run([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--restore", in_path], env=env, check=True)
+
+
 def menu():
     while True:
         try:
             ready = (root / "domain").is_file()
             if front_active():
-                banner(tr("Realm  ·  Relay"))
-                field(tr("Routes"), len(relay_records()))
-                entries = {
-                    "1": ("relay", tr("Manage TCP and UDP routes")),
-                    "2": ("node", tr("Switch to node mode")),
-                }
+                field(tr("Realm routes"), len(relay_records()), "cyan")
             elif ready:
                 summary(root)
-                entries = {
-                    "1": ("export", tr("Show a local link")),
-                    "2": ("role", tr("Change node role")),
-                    "3": ("protocol", tr("Add, replace or remove protocols")),
-                    "4": ("check", tr("Verify proxies and website")),
-                    "5": ("diagnose", tr("Diagnostics")),
-                    "6": ("repair", tr("Start services or resume issuance")),
-                    "7": ("network", tr("Network tuning and rollback")),
-                    "8": ("stop", tr("Stop services")),
-                    "D": ("domain", tr("Change domain and keep credentials")),
-                    "W": ("site", tr("Website paths and homepage")),
-                }
-                if "xhttp" in modes(root):
-                    entries["I"] = ("link-ip", "XHTTP test link with an IPv4 endpoint")
-                if feed(root):
-                    entries["9"] = ("peers", tr("Subscription and secondary links"))
-            else:
-                entries = {
-                    "1": ("install", tr("Install a node")),
-                    "2": ("help", tr("Requirements and commands")),
-                }
-            if not front_active():
-                entries["R"] = ("relay", tr("Realm relay mode"))
-            entries["F"] = ("security", tr("Firewall and Fail2ban"))
-            entries["L"] = ("lang", "Language  ·  EN / ZH / RU")
-            entries["U"] = ("uninstall", tr("Uninstall and restore the network"))
+            entries = {
+                "1": ("controller", tr("Install Controller")),
+                "2": ("agent", tr("Install Agent")),
+                "3": ("relay", tr("Install Relay")),
+                "4": ("standalone", tr("Standalone Node")),
+                "5": ("services", tr("Service Management")),
+                "6": ("network", tr("Network Tuning")),
+                "7": ("security", tr("Security")),
+                "8": ("certs", tr("Certificates")),
+                "9": ("diagnose", tr("System Diagnostics")),
+                "P": ("panel-info", tr("Panel Information")),
+                "K": ("reset-creds", tr("Reset Credentials")),
+                "B": ("backup", tr("Backup & Restore")),
+                "L": ("lang", "Language  ·  EN / ZH / RU"),
+                "U": ("uninstall", tr("Uninstall")),
+            }
+            if ready and feed(root):
+                entries["S"] = ("peers", tr("Subscription and secondary links"))
+            if ready and "xhttp" in modes(root):
+                entries["I"] = ("link-ip", "XHTTP test link with an IPv4 endpoint")
             choice = choose(
-                tr("Reality443  /  Main menu"),
+                tr("R4 v2.0 Management Console"),
                 {**{k: v[1] for k, v in entries.items()}, "0": tr("Exit")},
             )
             if choice == "0":
