@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.10](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.10/Reality443-v1.2.10.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.10/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.10)
+[Download v1.2.11](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.11/Reality443-v1.2.11.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.11/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.11)
 
 ## Install
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.10/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.11/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -33,9 +33,9 @@ The menu opens in English by default. Press **L** or run `r4 lang` to choose Eng
 
 ## Set up a node
 
-1. For **Primary**, **VLESS**, or **HY2** nodes: point a domain's A or AAAA records directly at the server and allow TCP ports 80 and 443. For **Secondary** nodes using only **SS2022** or **SOCKS5**, **no domain, Caddy web server, or ports 80/443 are required** — R4 detects the server's public IP automatically and runs only `r443-xray`.
-2. Run `r4 install`. Choose **Primary** to publish a subscription or **Secondary** to share individual links. Select a protocol and enter the domain (or accept the detected public IP for Secondary SS2022/SOCKS5).
-3. After the checks pass, copy the entire URI into a compatible client. `r4 status` lists the protocol numbers. `r4 link` prints the first URI and `r4 link 2` prints the second. If you later promote an IP-only node to Primary or add VLESS/HY2, R4 prompts for a domain and provisions Caddy automatically.
+1. For **Primary**, **REALITY**, or **HY2** nodes: point a domain's A or AAAA records directly at the server and allow TCP ports 80 and 443. For **Secondary** nodes using **VLESS · TCP + ENC (NAT / IX)**, **SS2022**, or **SOCKS5**, **no domain, Caddy web server, or ports 80/443 are required** — R4 uses any high port (`1024–65535`, random `20000–59999` by default), detects the server's public IP automatically, and runs only `r443-xray`.
+2. Run `r4 install`. Choose **Primary** to publish a subscription or **Secondary** to share individual links. Select a protocol and enter the domain (or accept/enter the public IP for Secondary VLESS+ENC / SS2022 / SOCKS5).
+3. After the checks pass, copy the entire URI into a compatible client. `r4 status` lists the protocol numbers. `r4 link` prints the first URI and `r4 link 2` prints the second. If you later promote an IP-only node to Primary or add REALITY/HY2, R4 prompts for a domain and provisions Caddy automatically.
 
 **Keep all links private.** A node URI contains credentials. Anyone with a subscription URL can download every URI it contains.
 
@@ -45,9 +45,10 @@ The menu opens in English by default. Press **L** or run `r4 lang` to choose Eng
 |---|---|---|
 | VLESS · TCP + REALITY + ENC | TCP 443 (auto alt HTTPS when busy) | Vision + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
 | VLESS · XHTTP + REALITY + ENC | TCP 443 (auto alt HTTPS when busy) | XHTTP (`auto` + `xmux` + padding) + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
+| VLESS · TCP + ENC (NAT / IX) | Random high TCP (20000–59999), no domain | VLESS Encryption (X25519) over TCP without TLS/REALITY, ideal for NAT / IX hosts behind Realm |
 | Hysteria 2 | Random high UDP (20000–59999) + port hopping | QUIC, 60-second UDP idle timeout, persistent `nftables` hop redirect (`&mport=` / `ports:`) |
-| Shadowsocks 2022 | Random high TCP and UDP (20000–59999) | `2022-blake3-aes-128-gcm` with a random 16-byte key |
-| SOCKS5 | Random high TCP (20000–59999) | Random username and password, optional source IP or CIDR |
+| Shadowsocks 2022 | Random high TCP and UDP (20000–59999), no domain | `2022-blake3-aes-128-gcm` with a random 16-byte key |
+| SOCKS5 | Random high TCP (20000–59999), no domain | Random username and password, optional source IP or CIDR |
 
 Use `r4 protocol` to add, replace or remove protocols. All VLESS protocols enable REALITY (stealing your local Caddy camouflage website certificate) and VLESS Encryption by default without separate TLS or WS options. Multiple instances of the same protocol are supported: when port 443 is already used by a VLESS protocol, new VLESS entries automatically default to the next free common HTTPS port (`2053`, `2083`, `2087`, `2096`, `4443`, `8444`, `9443`, `10443`). HY2, SS2022 and SOCKS5 never compete for port 443 and default to random available high ports (`20000–59999`). Keep internal ports `8443` and `18443–18499` private.
 

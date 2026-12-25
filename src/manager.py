@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.10"
+VERSION = "1.2.11"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -337,13 +337,16 @@ def node_units(d=None):
     return ["r443-web", "r443-xray"] if web_enabled(d) else ["r443-xray"]
 
 
+DOMAINLESS_MODES = ("enc", "ss2022", "socks5")
+
+
 def needs_caddy_for(mode, primary):
-    return bool(primary) or mode not in ("ss2022", "socks5")
+    return bool(primary) or mode not in DOMAINLESS_MODES
 
 
 def need_web_for(cs, is_primary):
     return bool(is_primary) or any(
-        profile(c) not in ("ss2022", "socks5") for c in cs
+        profile(c) not in DOMAINLESS_MODES for c in cs
     )
 
 
@@ -595,12 +598,16 @@ HIGH_PORT_MAX = 59999
 HOP_SPAN = 200
 
 
-def _valid_public_port(port, allow_443=False):
+def _valid_public_port(port, allow_443=False, reserve_internal=False):
     if not isinstance(port, int) or isinstance(port, bool):
         return False
     if allow_443 and port == 443:
         return True
-    return 1024 <= port <= 65535 and port != 8443 and not (18443 <= port <= 18499)
+    if not (1024 <= port <= 65535):
+        return False
+    if reserve_internal and (port == 8443 or 18443 <= port <= 18499):
+        return False
+    return True
 
 
 def port_is_free(port, tcp=True, udp=False):
@@ -812,16 +819,12 @@ def make_pair(
     )
     if mode in ("enc", "ss2022", "socks5"):
         if port is None:
-            port = (
-                pick_https_port(used_tcp={443}, allow_443=False)
-                if mode == "enc"
-                else random_high_port(tcp=True, udp=(mode == "ss2022"))
-            )
+            port = random_high_port(tcp=True, udp=(mode == "ss2022"))
         else:
             port = int(port)
         require(
-            _valid_public_port(port, allow_443=False),
-            tr("Choose a port from 1024 to 65535, excluding 8443 and 18443–18499."),
+            _valid_public_port(port, allow_443=False, reserve_internal=False),
+            tr("Choose a port from 1024 to 65535."),
         )
         client = dict(
             name=domain + " · " + LABELS[mode],
@@ -1178,6 +1181,10 @@ def render(d, domain, xray, items, isolated=True, web=True):
         www.chmod(0o751)
         text(www / "index.html", SITE, 0o644)
     cs = [c for c, i in items]
+    r443 = has_reality_443(cs)
+    has_legacy_xhttp_443 = any(
+        profile(c) == "xhttp" and int(c["port"]) == 443 for c in cs
+    )
     tcp_seen, udp_seen, hop_ranges = set(), set(), []
     reality_443 = 0
     xhttp_paths = set()
@@ -1185,8 +1192,10 @@ def render(d, domain, xray, items, isolated=True, web=True):
         k = profile(c)
         p = int(c["port"])
         require(
-            p != 80 and p != 8443 and not (18443 <= p <= 18499),
-            tr("Ports 80, 8443 and 18443–18499 are reserved."),
+            not (web and p == 80)
+            and not (r443 and p == 8443)
+            and not (has_legacy_xhttp_443 and 18443 <= p <= 18499),
+            tr("Selected port conflicts with an internal listener port."),
         )
         if k in REALITY_MODES:
             if k in ("xhttp-x25519", "xhttp-mlkem"):
@@ -1240,7 +1249,6 @@ def render(d, domain, xray, items, isolated=True, web=True):
                     tr("Two protocols use the same UDP port or hopping range."),
                 )
                 hop_ranges.append(bounds)
-    r443 = has_reality_443(cs)
     used_tags = set()
     xhttp_internal = 18443
     proxy_entries = []
@@ -1538,7 +1546,7 @@ def available(mode, port=None, hop_range="", need_web=True):
         else:
             check_port(address, int(port))
     elif mode in ("enc", "ss2022", "socks5"):
-        target = int(port or pick_https_port(used_tcp={443}, allow_443=False))
+        target = int(port or random_high_port(tcp=True, udp=(mode == "ss2022")))
         check_port(address, target)
         if mode == "ss2022":
             check_port(address, target, socket.SOCK_DGRAM)
@@ -2345,12 +2353,10 @@ def install(
     need_web = needs_caddy_for(mode, primary)
     domain = host(domain) if need_web else endpoint_host(domain)
     if port is None:
-        if mode in ("hy2", "ss2022", "socks5"):
+        if mode in ("hy2", "enc", "ss2022", "socks5"):
             port = random_high_port(
                 tcp=(mode != "hy2"), udp=(mode in ("hy2", "ss2022"))
             )
-        elif mode == "enc":
-            port = pick_https_port(used_tcp={443}, allow_443=False)
         else:
             port = 443
     available(mode, port, hop_range or "", need_web=need_web)
@@ -3502,8 +3508,6 @@ def change_protocol(
                     if (not vless_443 and 443 not in used_tcp)
                     else pick_https_port(used_tcp | {443}, allow_443=False)
                 )
-            elif mode == "enc":
-                port = pick_https_port(used_tcp | {443}, allow_443=False)
             else:
                 excl = (
                     (used_tcp if mode != "hy2" else set())
@@ -3814,9 +3818,10 @@ def select_protocol():
         {
             "1": tr("VLESS · TCP + REALITY + ENC    ·  443 / auto HTTPS port"),
             "2": tr("VLESS · XHTTP + REALITY + ENC  ·  443 / auto HTTPS port"),
-            "3": tr("HY2                            ·  Random high UDP + port hopping"),
-            "4": tr("SS2022                         ·  Random high TCP/UDP port"),
-            "5": tr("SOCKS5                         ·  Random high TCP port"),
+            "3": tr("VLESS · TCP + ENC (NAT / IX)   ·  Random high TCP, no domain"),
+            "4": tr("HY2                            ·  Random high UDP + port hopping"),
+            "5": tr("SS2022                         ·  Random high TCP/UDP, no domain"),
+            "6": tr("SOCKS5                         ·  Random high TCP, no domain"),
             "0": tr("Back"),
         },
     )
@@ -3832,7 +3837,7 @@ def select_protocol():
         if v == "1":
             return {"1": "x25519", "2": "mlkem"}.get(auth)
         return {"1": "xhttp-x25519", "2": "xhttp-mlkem"}.get(auth)
-    return {"3": "hy2", "4": "ss2022", "5": "socks5"}.get(v)
+    return {"3": "enc", "4": "hy2", "5": "ss2022", "6": "socks5"}.get(v)
 
 
 def wizard():
@@ -4046,8 +4051,6 @@ def protocol_options(mode, existing=None):
             if (not vless_443 and 443 not in used_tcp)
             else pick_https_port(used_tcp | {443}, allow_443=False)
         )
-    elif mode == "enc":
-        default_port = pick_https_port(used_tcp | {443}, allow_443=False)
     else:
         excl = (
             (used_tcp if mode != "hy2" else set())
@@ -4061,15 +4064,16 @@ def protocol_options(mode, existing=None):
             exclude_ranges=used_ranges if mode in ("hy2", "ss2022") else (),
         )
     allow_443 = mode in (*REALITY_MODES, "xhttp")
+    reserve_internal = mode not in DOMAINLESS_MODES
     port = int(
         ask(tr("Listen port, default {port}").format(port=default_port))
         or default_port
     )
     require(
-        _valid_public_port(port, allow_443=allow_443),
+        _valid_public_port(port, allow_443=allow_443, reserve_internal=reserve_internal),
         tr("Choose port 443 or 1024–65535, excluding 8443 and 18443–18499.")
         if allow_443
-        else tr("Choose a port from 1024 to 65535, excluding 8443 and 18443–18499."),
+        else tr("Choose a port from 1024 to 65535."),
     )
     opts["port"] = port
     if mode == "hy2":
@@ -4249,6 +4253,7 @@ def protocol_menu():
         for name, details in [
             ("TCP + REALITY", tr("Vision + ENC + own-site REALITY, auto HTTPS port")),
             ("XHTTP + REALITY", tr("XHTTP + xmux + ENC + own-site REALITY, auto HTTPS port")),
+            ("VLESS + ENC", tr("X25519, random high TCP port, no domain (NAT / IX)")),
             ("HY2", tr("QUIC, 60 s UDP idle timeout, high random port + port hopping")),
             ("SS2022", tr("AES-128-GCM, random high TCP and UDP port")),
             ("SOCKS5", tr("Random high TCP port, optional source filter")),
@@ -4304,10 +4309,10 @@ def protocol_menu():
         mode = select_protocol()
         if not mode:
             return
-        if mode not in ("ss2022", "socks5") and (
+        if mode not in DOMAINLESS_MODES and (
             not web_enabled(root) or not is_domain(domain_of(root))
         ):
-            say(tr("VLESS and HY2 require a domain pointing to this server."))
+            say(tr("REALITY and HY2 require a domain pointing to this server."))
             raw_dom = ask(tr("Full domain name"))
             if not raw_dom:
                 return
@@ -4369,7 +4374,7 @@ def ports_for(cs, forward=None, web=None):
                 udp.add(f["port"])
     elif cs is not None:
         if web is None:
-            web = any(profile(c) not in ("ss2022", "socks5") for c in cs)
+            web = any(profile(c) not in DOMAINLESS_MODES for c in cs)
         if web:
             tcp.update([80, 443])
         for c in cs:
@@ -5413,7 +5418,7 @@ def uninstall():
 def site_info():
     require(
         node_ready() and web_enabled(root),
-        tr("This node does not serve a website. Only VLESS, HY2, or Primary nodes use Caddy."),
+        tr("This node does not serve a website. Only REALITY, HY2, or Primary nodes use Caddy."),
     )
     banner(tr("Website locations"))
     field(tr("Public URL"), "https://" + domain_of(root) + "/", "cyan")

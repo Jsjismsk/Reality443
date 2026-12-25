@@ -69,12 +69,9 @@ class Profiles(unittest.TestCase):
                 out = m.outbound(c)
                 server = json.loads((d / "xray.json").read_text())["inbounds"][0]
                 self.assertEqual(out["protocol"], server["protocol"])
-                if mode in ("hy2", "ss2022", "socks5"):
+                if mode in ("hy2", "enc", "ss2022", "socks5"):
                     self.assertGreaterEqual(u.port, m.HIGH_PORT_MIN)
                     self.assertLessEqual(u.port, m.HIGH_PORT_MAX)
-                    self.assertNotEqual(u.port, 443)
-                elif mode == "enc":
-                    self.assertIn(u.port, m.HTTPS_PORTS)
                     self.assertNotEqual(u.port, 443)
                 else:
                     self.assertEqual(u.port, 443)
@@ -207,7 +204,7 @@ class Profiles(unittest.TestCase):
     def test_wizard(self):
         self.mock(m, "root", self.d / "missing")
         install = self.mock(m, "install")
-        choose = self.mock(m, "choose", side_effect=["1", "1", "1", "2", "3"])
+        choose = self.mock(m, "choose", side_effect=["1", "1", "1", "2", "4"])
         self.mock(
             m,
             "ask",
@@ -711,8 +708,9 @@ rules:
             relay_host="198.51.100.45",
             relay_port=18443,
         )
-        self.assertEqual(ib_enc["port"], 2053)
-        self.assertEqual(m.outbound(c_enc)["settings"]["port"], 2053)
+        self.assertGreaterEqual(ib_enc["port"], m.HIGH_PORT_MIN)
+        self.assertLessEqual(ib_enc["port"], m.HIGH_PORT_MAX)
+        self.assertEqual(m.outbound(c_enc)["settings"]["port"], ib_enc["port"])
         self.assertIn("@198.51.100.45:18443?", m.link_for(c_enc))
         ym_enc = m.render_mihomo_yaml([m.mihomo_proxy_from_client(c_enc)])
         self.assertIn('server: "198.51.100.45"', ym_enc)
@@ -1033,21 +1031,23 @@ rules:
         )
         self.assertNotIn("https://site.example.org:8443", (d3 / "Caddyfile").read_text())
 
-        # 4. select_protocol offers ONLY VLESS TCP+REALITY+ENC, VLESS XHTTP+REALITY+ENC, HY2, SS2022, SOCKS5 (no WS / TLS VLESS).
+        # 4. select_protocol offers VLESS TCP+REALITY+ENC, VLESS XHTTP+REALITY+ENC, VLESS TCP+ENC (NAT/IX), HY2, SS2022, SOCKS5 (no WS / TLS VLESS).
         with patch.object(m, "choose", side_effect=["2", "1"]) as ch:
             self.assertEqual(m.select_protocol(), "xhttp-x25519")
             menu_opts = ch.call_args_list[0].args[1]
             joined = " ".join(menu_opts.values()).lower()
             self.assertNotIn("ws", joined)
             self.assertNotIn("+ tls", joined)
-            self.assertEqual(set(menu_opts), {"1", "2", "3", "4", "5", "0"})
+            self.assertEqual(set(menu_opts), {"1", "2", "3", "4", "5", "6", "0"})
         with patch.object(m, "choose", side_effect=["2", "2"]):
             self.assertEqual(m.select_protocol(), "xhttp-mlkem")
         with patch.object(m, "choose", side_effect=["3"]):
-            self.assertEqual(m.select_protocol(), "hy2")
+            self.assertEqual(m.select_protocol(), "enc")
         with patch.object(m, "choose", side_effect=["4"]):
-            self.assertEqual(m.select_protocol(), "ss2022")
+            self.assertEqual(m.select_protocol(), "hy2")
         with patch.object(m, "choose", side_effect=["5"]):
+            self.assertEqual(m.select_protocol(), "ss2022")
+        with patch.object(m, "choose", side_effect=["6"]):
             self.assertEqual(m.select_protocol(), "socks5")
 
     def test_domainless_secondary_ss2022_and_socks5(self):
@@ -1101,11 +1101,33 @@ rules:
         self.assertIn("203.0.113.10", buf.getvalue())
         self.assertNotIn("https://203.0.113.10", buf.getvalue())
 
+        # Secondary NAT/IX VLESS + TCP + ENC also runs domainless and allows NAT ports like 18443/18445.
+        d_nat = self.d / "nat-enc"
+        d_nat.mkdir()
+        p_nat1 = m.make_pair(
+            "203.0.113.88",
+            "xray",
+            "enc",
+            port=18443,
+            relay_host="198.51.100.45",
+            relay_port=18443,
+            exit_ss="ss://2022-blake3-aes-128-gcm:c2VjcmV0@203.0.113.99:35000",
+        )
+        p_nat2 = m.make_pair("203.0.113.88", "xray", "enc", port=18445)
+        m.render(d_nat, "203.0.113.88", "xray", [p_nat1, p_nat2], web=False)
+        self.assertFalse(m.web_enabled(d_nat))
+        self.assertEqual(m.node_units(d_nat), ["r443-xray"])
+        self.assertIn("@198.51.100.45:18443?", m.local_links(d_nat)[0])
+        nat_rules = m.ruleset({2222}, m.clients(d_nat))
+        self.assertIn("tcp dport { 2222, 18443, 18445 }", nat_rules)
+        self.assertNotIn(" 80,", nat_rules)
+        self.assertNotIn(" 443,", nat_rules)
+
         # 3. Secondary wizard auto-detects public IP and skips domain + port 80/443 warnings.
         self.mock(m, "root", self.d / "missing-ip")
         install = self.mock(m, "install")
         self.mock(m, "detect_public_ip", return_value="203.0.113.77")
-        choose = self.mock(m, "choose", side_effect=["2", "4"])  # Secondary, SS2022
+        choose = self.mock(m, "choose", side_effect=["2", "5"])  # Secondary, SS2022
         self.mock(
             m,
             "ask",
@@ -1127,8 +1149,35 @@ rules:
             "203.0.113.77", "ss2022", False, port=38888, name="JP-SS"
         )
 
+        # Secondary + VLESS TCP+ENC (NAT / IX) skips domain & 80/443 too.
+        self.mock(m, "choose", side_effect=["2", "3"])
+        self.mock(
+            m,
+            "ask",
+            side_effect=[
+                "",  # accept auto-detected IP
+                "18445",  # NAT high port
+                "HK-IX",
+                "198.51.100.45",
+                "18445",
+                "",
+                "",
+            ],
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.wizard()
+        install.assert_called_with(
+            "203.0.113.77",
+            "enc",
+            False,
+            port=18445,
+            name="HK-IX",
+            relay_host="198.51.100.45",
+            relay_port=18445,
+        )
+
         # Primary + SS2022 still requires a domain (for HTTPS subscription URL).
-        self.mock(m, "choose", side_effect=["1", "4"])
+        self.mock(m, "choose", side_effect=["1", "5"])
         self.mock(
             m,
             "ask",
