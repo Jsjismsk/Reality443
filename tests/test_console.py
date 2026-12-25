@@ -74,8 +74,7 @@ class Console(unittest.TestCase):
                 m.language = lang
                 m.menu()
                 self.assertIn(m.tr("Language  ·  EN / ZH / RU"), self.output.getvalue())
-                self.assertIn(m.tr("Install Controller"), self.output.getvalue())
-                self.assertIn(m.tr("Install Agent"), self.output.getvalue())
+                self.assertIn(m.tr("Install a node"), self.output.getvalue())
                 self.output.seek(0)
                 self.output.truncate()
 

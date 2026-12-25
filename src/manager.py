@@ -33,12 +33,11 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "2.0.4"
+VERSION = "1.2.2"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
 ACME_HASHES = json.loads(Path(__file__).with_name("acme-sha256.json").read_text())
-V2_HASHES = json.loads(Path(__file__).with_name("v2-sha256.json").read_text())
 cmd = "menu"
 root = Path("/opt/reality443")
 units = ["r443-web", "r443-xray"]
@@ -902,12 +901,11 @@ def setupuser(name):
 
 
 def unit(name, program, args, user):
-    exe = str(program) if str(program).startswith("/") else str(root / program)
     if system.systemd:
-        return system.process(name, exe, args, user)
+        return system.process(name, str(root / program), args, user)
     return f'''#!/sbin/openrc-run
 description="Reality443 {program}"
-command="{exe}"
+command="/opt/reality443/{program}"
 command_args="{args}"
 command_user="{user}:{user}"
 command_background="yes"
@@ -2522,45 +2520,6 @@ def ssh_ports():
     return ports
 
 
-def port_busy(port):
-    for ip in (bind_address(), "127.0.0.1", "::1"):
-        try:
-            check_port(ip, int(port))
-        except RuntimeError:
-            return True
-    return False
-
-
-def _v2_tcp_ports():
-    ports = set()
-    id_file = AGENT_DIR / "identity.json"
-    if id_file.is_file():
-        try:
-            ident = json.loads(id_file.read_text())
-            if ident.get("mode", "direct") in ("direct", "both"):
-                p = int(ident.get("port") or 0)
-                if 1 <= p <= 65535:
-                    ports.add(p)
-        except (OSError, ValueError, TypeError):
-            pass
-    ctrl_ports = CONTROLLER_DIR / "ports.json"
-    if ctrl_ports.is_file():
-        try:
-            cp = json.loads(ctrl_ports.read_text())
-            for k in ("agent_port", "tls_port"):
-                p = int(cp.get(k) or 0)
-                if 1 <= p <= 65535:
-                    ports.add(p)
-            if cp.get("use_caddy") or (
-                int(cp.get("tls_port") or 0) == 0
-                and (CONTROLLER_DIR / "Caddyfile").is_file()
-            ):
-                ports.update((80, 443))
-        except (OSError, ValueError, TypeError):
-            pass
-    return ports
-
-
 def ports_for(cs, forward=None):
     tcp, udp, allow = set(), set(), []
     if forward is not None:
@@ -2580,7 +2539,6 @@ def ports_for(cs, forward=None):
                 allow.append((port, ipaddress.ip_network(c["r4-source"])))
             elif k != "hy2":
                 tcp.add(port)
-    tcp.update(_v2_tcp_ports())
     return tcp, udp, allow
 
 
@@ -3648,8 +3606,6 @@ def action(name):
         return confirm_guard()
     if name == "uninstall":
         return uninstall()
-    if name == "update-v2":
-        return update_v2_cmd()
     if name == "security":
         return security_menu()
     require(
@@ -3665,22 +3621,6 @@ def action(name):
     require(
         not front_active(), tr("Relay mode is active. Switch back to node mode first.")
     )
-    if name == "controller":
-        return controller_menu()
-    if name == "agent":
-        return agent_menu()
-    if name == "panel-info":
-        return panel_info_cmd()
-    if name == "reset-creds":
-        return reset_credentials_cmd()
-    if name == "backup":
-        return backup_restore_menu()
-    if name == "services":
-        return service_menu()
-    if name == "certs":
-        return site_menu()
-    if name == "standalone":
-        return standalone_menu()
     if name == "install":
         return wizard()
     require((root / "domain").is_file(), tr("Install a node first."))
@@ -3745,540 +3685,47 @@ def action(name):
         raise RuntimeError(tr("Unknown action. Run r4 help."))
 
 
-CONTROLLER_BIN = Path("/usr/local/bin/r4-controller")
-AGENT_BIN = Path("/usr/local/bin/r4-agent")
-CONTROLLER_DIR = Path("/opt/reality443/controller")
-AGENT_DIR = Path("/opt/reality443/agent")
-
-
-def ensure_v2_binary(kind):
-    require(kind in ("r4-controller", "r4-agent"), "Unsupported R4 v2 binary.")
-    arch = platform.machine()
-    require(arch in artifacts, "Unsupported CPU architecture.")
-    name = f"{kind}-linux-{artifacts[arch][2]}"
-    expected = V2_HASHES[name]
-    target = Path("/usr/local/bin") / kind
-    if (
-        target.is_file()
-        and not target.is_symlink()
-        and hashlib.sha256(target.read_bytes()).hexdigest() == expected
-    ):
-        return target
-    local = Path(__file__).resolve().parent / name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as td:
-        tmp = Path(td) / name
-        if (
-            local.is_file()
-            and hashlib.sha256(local.read_bytes()).hexdigest() == expected
-        ):
-            shutil.copyfile(local, tmp)
-        else:
-            say(f"Downloading and verifying {name}...")
-            download(
-                f"https://github.com/Jsjismsk/Reality443/releases/download/v{VERSION}/{name}",
-                expected,
-                tmp,
-            )
-        tmp.chmod(0o755)
-        os.replace(tmp, target)
-    system.restore_labels(target)
-    return target
-
-
-def _validate_port_str(val, label):
-    require(val.isdigit() and 1 <= int(val) <= 65535, f"Invalid {label}: {val}")
-    return int(val)
-
-
-def ensure_controller_caddy(domain, port, panel_path):
-    arch = platform.machine()
-    _, _, c_arch, c_hash = artifacts[arch]
-    caddy_bin = CONTROLLER_DIR / "caddy"
-    if not caddy_bin.is_file():
-        say("Downloading and verifying Caddy 2.11.9 for Controller HTTPS...")
-        with tempfile.TemporaryDirectory(dir=CONTROLLER_DIR) as td:
-            tg = Path(td) / "caddy.tar.gz"
-            download(
-                f"https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_{c_arch}.tar.gz",
-                c_hash,
-                tg,
-            )
-            with tarfile.open(tg) as a:
-                member = next(m for m in a if m.name in ("caddy", "./caddy") and m.isfile())
-                with a.extractfile(member) as src, caddy_bin.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-        caddy_bin.chmod(0o755)
-        system.restore_labels(caddy_bin)
-    www = CONTROLLER_DIR / "www"
-    state = CONTROLLER_DIR / "state"
-    www.mkdir(parents=True, exist_ok=True)
-    state.mkdir(parents=True, exist_ok=True)
-    www.chmod(0o755)
-    atomic(www / "index.html", SITE.encode("utf-8"), 0o644)
-    pp = "/" + panel_path.strip("/")
-    caddyfile = f"""{{
-    admin off
-    auto_https disable_redirects
-    storage file_system {{
-        root {state}
-    }}
-    servers {{
-        protocols h1 h2
-    }}
-}}
-http://{domain} {{
-    redir https://{domain}{{uri}} permanent
-}}
-https://{domain} {{
-    tls {{
-        issuer acme {{
-            disable_tlsalpn_challenge
-        }}
-    }}
-    handle /api/v1/* {{
-        reverse_proxy 127.0.0.1:{port}
-    }}
-    handle /sub/* {{
-        reverse_proxy 127.0.0.1:{port}
-    }}
-    handle /ws {{
-        reverse_proxy 127.0.0.1:{port}
-    }}
-    handle {pp}* {{
-        reverse_proxy 127.0.0.1:{port}
-    }}
-    root * {www}
-    file_server
-}}
-"""
-    cfg_path = CONTROLLER_DIR / "Caddyfile"
-    atomic(cfg_path, caddyfile.encode("utf-8"), 0o644)
-    env = dict(os.environ, XDG_CONFIG_HOME=str(state), XDG_DATA_HOME=str(state))
-    vr = sp.run(
-        [str(caddy_bin), "validate", "--config", str(cfg_path), "--adapter", "caddyfile"],
-        capture_output=True,
-        timeout=30,
-        env=env,
-    )
-    require(vr.returncode == 0, "Caddyfile validation failed.")
-    unit_file = system.path("r4-controller-web")
-    atomic(
-        unit_file,
-        unit("r4-controller-web", str(caddy_bin), f"run --config {cfg_path} --adapter caddyfile", "root").encode("utf-8"),
-        0o644 if system.systemd else 0o755,
-    )
-    system.reload()
-    sub(system.boot("r4-controller-web", True))
-    require(
-        rc("r4-controller-web", "restart", True) == 0,
-        "r4-controller-web failed to start. Check /var/log/r4-controller-web.log.",
-    )
-
-
-def _remove_controller_web():
-    uf = system.path("r4-controller-web")
-    if system.exists("r4-controller-web"):
-        rc("r4-controller-web", "stop", True)
-        sp.run(system.boot("r4-controller-web", False), capture_output=True)
-    if uf.is_file() and "Managed by Reality443" in uf.read_text(errors="replace")[:140]:
-        uf.unlink()
-        system.reload()
-
-
-def controller_menu():
-    banner("R4 v2.0 Controller")
-    choice = choose(
-        tr("Install Controller"),
-        {
-            "1": "Install / start Controller service",
-            "2": tr("Panel Information"),
-            "3": tr("Reset Credentials"),
-            "0": tr("Back"),
-        },
-    )
-    if choice == "1":
-        ctrl_bin = ensure_v2_binary("r4-controller")
-        domain = host(ask("Domain for Controller HTTPS entry (e.g. panel.example.com)"))
-        port = str(_validate_port_str(ask("Loopback listen port [9443]") or "9443", "loopback listen port"))
-        agent_port = str(_validate_port_str(ask("Reverse mTLS Agent port [9444]") or "9444", "reverse mTLS Agent port"))
-        admin_pass = ask("Initial admin password (leave blank to auto-generate)")
-        if not admin_pass:
-            admin_pass = secrets.token_urlsafe(14)
-        require(len(admin_pass) >= 8, "Admin password must be at least 8 characters.")
-
-        web_already_ours = system.exists("r4-controller-web") and rc("r4-controller-web", "status", True) == 0
-        ports_occupied = node_ready() or (not web_already_ours and (port_busy(80) or port_busy(443)))
-        tls_port = ""
-        use_caddy = False
-        if ports_occupied:
-            warn("Ports 80/443 are already used by another web server (e.g. OpenResty/Nginx/1Panel/node).")
-            https_mode = choose(
-                "Controller HTTPS mode",
-                {
-                    "1": "Built-in HTTPS on custom port [recommended]",
-                    "2": "Loopback HTTP only (print Nginx/OpenResty & Caddy snippets)",
-                },
-            )
-            if https_mode == "1":
-                tls_port = str(_validate_port_str(ask("Built-in HTTPS port [9445]") or "9445", "built-in HTTPS port"))
-        else:
-            use_caddy = True
-
-        CONTROLLER_DIR.parent.mkdir(parents=True, exist_ok=True)
-        CONTROLLER_DIR.parent.chmod(0o755)
-        CONTROLLER_DIR.mkdir(parents=True, exist_ok=True)
-        CONTROLLER_DIR.chmod(0o700)
-        env = dict(os.environ, R4_ADMIN_PASSWORD=admin_pass)
-        sp.run(
-            [str(ctrl_bin), "--data-dir", str(CONTROLLER_DIR), "--init-admin", "admin", "--reset-admin"],
-            env=env,
-            check=True,
-            stdout=sp.DEVNULL,
-        )
-        info_out = sub([str(ctrl_bin), "--data-dir", str(CONTROLLER_DIR), "--show-panel-info"])
-        panel_path = "/r4-console"
-        for line in info_out.splitlines():
-            if line.lower().startswith("panel path:"):
-                panel_path = line.split(":", 1)[1].strip()
-        unit_file = system.path("r4-controller")
-        args = (
-            f"--data-dir {CONTROLLER_DIR} --listen 127.0.0.1:{port} "
-            f"--agent-listen 0.0.0.0:{agent_port} "
-            f"--public-agent-url wss://{domain}:{agent_port}"
-        )
-        if tls_port:
-            args += f" --tls-listen 0.0.0.0:{tls_port} --tls-hosts {domain}"
-        atomic(
-            unit_file,
-            unit("r4-controller", str(ctrl_bin), args, "root").encode("utf-8"),
-            0o644 if system.systemd else 0o755,
-        )
-        panel_url = (
-            f"https://{domain}:{tls_port}{panel_path}/"
-            if tls_port
-            else f"https://{domain}{panel_path}/"
-        )
-        agent_url = f"wss://{domain}:{agent_port}"
-        atomic(
-            CONTROLLER_DIR / "ports.json",
-            json.dumps(
-                {
-                    "domain": domain,
-                    "listen_port": int(port),
-                    "agent_port": int(agent_port),
-                    "tls_port": int(tls_port) if tls_port else 0,
-                    "use_caddy": use_caddy,
-                    "panel_url": panel_url,
-                    "agent_url": agent_url,
-                },
-                indent=2,
-            ).encode("utf-8"),
-            0o600,
-        )
-        system.reload()
-        sub(system.boot("r4-controller", True))
-        require(
-            rc("r4-controller", "restart", True) == 0,
-            "r4-controller failed to start. Check /var/log/r4-controller.log.",
-        )
-        time.sleep(1.5)
-        require(
-            rc("r4-controller", "status", True) == 0,
-            "r4-controller stopped unexpectedly. Check /var/log/r4-controller.log.",
-        )
-        if use_caddy:
-            try:
-                ensure_controller_caddy(domain, port, panel_path)
-                time.sleep(1.5)
-                require(
-                    rc("r4-controller-web", "status", True) == 0,
-                    "r4-controller-web exited after start. Check /var/log/r4-controller-web.log.",
-                )
-            except Exception as e:
-                warn(f"Controller started on 127.0.0.1:{port}, but Caddy HTTPS setup failed: {human_error(e)}")
-        else:
-            _remove_controller_web()
-            if not tls_port:
-                warn("Add this reverse proxy block to your existing Caddy/OpenResty/Nginx site:")
-                logline(
-                    f"Caddy:\n"
-                    f"  handle /api/v1/* {{ reverse_proxy 127.0.0.1:{port} }}\n"
-                    f"  handle /sub/* {{ reverse_proxy 127.0.0.1:{port} }}\n"
-                    f"  handle /ws {{ reverse_proxy 127.0.0.1:{port} }}\n"
-                    f"  handle {panel_path}* {{ reverse_proxy 127.0.0.1:{port} }}\n"
-                    f"Nginx/OpenResty:\n"
-                    f"  location ~ ^(/api/v1/|/sub/|/ws|{panel_path}) {{\n"
-                    f"    proxy_pass http://127.0.0.1:{port};\n"
-                    f"    proxy_http_version 1.1;\n"
-                    f"    proxy_set_header Upgrade $http_upgrade;\n"
-                    f"    proxy_set_header Connection \"upgrade\";\n"
-                    f"    proxy_set_header Host $host;\n"
-                    f"    proxy_set_header X-Forwarded-Proto $scheme;\n"
-                    f"  }}"
-                )
-        sync_firewall()
-        ok("Controller service configured and started.")
-        field("Panel URL", panel_url, "cyan")
-        field("Username", "admin")
-        field("Password", admin_pass, "amber")
-        field("Agent Reverse URL", agent_url)
-        open_ports = f"TCP {agent_port}" + (f", {tls_port}" if tls_port else ", 80, 443")
-        field("Tip", f"Allow {open_ports} in your cloud firewall.")
-    elif choice == "2":
-        panel_info_cmd()
-    elif choice == "3":
-        reset_credentials_cmd()
-
-
-def agent_menu():
-    banner("R4 Agent Registration")
-    if AGENT_BIN.is_file() and (AGENT_DIR / "identity.json").is_file():
-        out = sub([str(AGENT_BIN), "--data-dir", str(AGENT_DIR), "--print-registration"])
-        logline(out.rstrip())
-    choice = choose(
-        "R4 Agent Registration",
-        {
-            "1": "Install / start Agent service",
-            "2": tr("Copy registration information"),
-            "3": tr("Generate new pairing token"),
-            "4": tr("Revoke controller access"),
-            "0": tr("Back"),
-        },
-    )
-    if choice == "1":
-        ag_bin = ensure_v2_binary("r4-agent")
-        default_ep = domain_of(root) if (root / "domain").is_file() else ""
-        ep_prompt = f"Public IP or domain for direct mode [{default_ep}]" if default_ep else "Public IP or domain for direct mode (leave blank for reverse-only)"
-        ep = ask(ep_prompt) or default_ep
-        ctrl_url = ask("Controller WSS URL for reverse mode (e.g. wss://panel.example.com:9444)")
-        mode = "both" if ep and ctrl_url else ("reverse" if ctrl_url else "direct")
-        AGENT_DIR.parent.mkdir(parents=True, exist_ok=True)
-        AGENT_DIR.parent.chmod(0o755)
-        AGENT_DIR.mkdir(parents=True, exist_ok=True)
-        AGENT_DIR.chmod(0o700)
-        id_args = ["--data-dir", str(AGENT_DIR), "--mode", mode]
-        if ep:
-            id_args += ["--endpoint", ep]
-        if ctrl_url:
-            id_args += ["--controller-url", ctrl_url]
-        # Persist endpoint/mode/controller-url before writing unit and syncing firewall.
-        reg_out = sub([str(ag_bin), *id_args, "--print-registration"])
-        args = " ".join(id_args)
-        unit_file = system.path("r4-agent")
-        atomic(
-            unit_file,
-            unit("r4-agent", str(ag_bin), args, "root").encode("utf-8"),
-            0o644 if system.systemd else 0o755,
-        )
-        system.reload()
-        sub(system.boot("r4-agent", True))
-        require(
-            rc("r4-agent", "restart", True) == 0,
-            "r4-agent failed to start. Check /var/log/r4-agent.log.",
-        )
-        time.sleep(1.0)
-        require(
-            rc("r4-agent", "status", True) == 0,
-            "r4-agent stopped unexpectedly. Check /var/log/r4-agent.log.",
-        )
-        sync_firewall()
-        ok("Agent service configured and started.")
-        logline(reg_out.rstrip())
-    elif choice == "2":
-        ag_bin = ensure_v2_binary("r4-agent")
-        logline(sub([str(ag_bin), "--data-dir", str(AGENT_DIR), "--print-registration"]).rstrip())
-    elif choice == "3":
-        ag_bin = ensure_v2_binary("r4-agent")
-        logline(sub([str(ag_bin), "--data-dir", str(AGENT_DIR), "--new-pairing-token"]).rstrip())
-    elif choice == "4":
-        ag_bin = ensure_v2_binary("r4-agent")
-        if ask("Revoke controller access? [y/N]").lower() == "y":
-            logline(sub([str(ag_bin), "--data-dir", str(AGENT_DIR), "--revoke-controller"]).rstrip())
-
-
-def update_v2_cmd():
-    banner("Update R4 v2.0")
-    targets = []
-    if CONTROLLER_BIN.is_file():
-        targets.append(("r4-controller", "r4-controller"))
-    if AGENT_BIN.is_file():
-        targets.append(("r4-agent", "r4-agent"))
-    if not targets:
-        warn("Neither Controller nor Agent is installed on this host.")
-        return
-    for kind, svc in targets:
-        path = ensure_v2_binary(kind)
-        if system.exists(svc):
-            require(
-                rc(svc, "restart", True) == 0,
-                f"{svc} failed to restart. Check /var/log/{svc}.log.",
-            )
-            time.sleep(1.0)
-            require(
-                rc(svc, "status", True) == 0,
-                f"{svc} stopped unexpectedly after update. Check /var/log/{svc}.log.",
-            )
-        ver = ""
-        try:
-            ver = sub([str(path), "--version"]).strip()
-        except Exception:
-            pass
-        ok(f"Updated {kind}" + (f" to v{ver}" if ver else "") + " (configuration preserved).")
-
-
-def service_menu():
-    choice = choose(
-        tr("Service Management"),
-        {
-            "1": "Start / repair node services",
-            "2": "Stop node services",
-            "3": "Verify proxies and website",
-            "4": "Restart Controller / Agent",
-            "5": "Update Controller / Agent binaries",
-            "0": tr("Back"),
-        },
-    )
-    if choice == "1":
-        sync_before_launch()
-        launch()
-        summary(root, True)
-    elif choice == "2":
-        action("stop")
-    elif choice == "3":
-        action("check")
-    elif choice == "4":
-        for svc in ("r4-controller", "r4-controller-web", "r4-agent", "r443-xray", "r443-web", "r4-relay"):
-            if system.exists(svc):
-                rc(svc, "restart", True)
-                field(svc, "restarted", "green")
-    elif choice == "5":
-        update_v2_cmd()
-
-
-def standalone_menu():
-    ready = (root / "domain").is_file()
-    if not ready:
-        return wizard()
-    summary(root)
-    entries = {
-        "1": ("export", tr("Show a local link")),
-        "2": ("role", tr("Change node role")),
-        "3": ("protocol", tr("Add, replace or remove protocols")),
-        "4": ("check", tr("Verify proxies and website")),
-        "5": ("domain", tr("Change domain and keep credentials")),
-        "6": ("site", tr("Website paths and homepage")),
-    }
-    if "xhttp" in modes(root):
-        entries["I"] = ("link-ip", "XHTTP test link with an IPv4 endpoint")
-    if feed(root):
-        entries["S"] = ("peers", tr("Subscription and secondary links"))
-    c = choose(tr("Standalone Node"), {**{k: v[1] for k, v in entries.items()}, "0": tr("Back")})
-    if c == "0":
-        return
-    action(entries[c][0])
-
-
-def panel_info_cmd():
-    banner(tr("Panel Information"))
-    if not CONTROLLER_BIN.is_file():
-        warn("Controller is not installed on this host.")
-        return
-    ports_file = CONTROLLER_DIR / "ports.json"
-    if ports_file.is_file():
-        try:
-            cp = json.loads(ports_file.read_text())
-            if cp.get("panel_url"):
-                field("Panel URL", cp["panel_url"], "cyan")
-            if cp.get("agent_url"):
-                field("Agent Reverse URL", cp["agent_url"])
-        except (OSError, ValueError, TypeError):
-            pass
-    logline(sub([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--show-panel-info"]).rstrip())
-
-
-def reset_credentials_cmd():
-    banner(tr("Reset Credentials"))
-    if not CONTROLLER_BIN.is_file():
-        warn("Controller is not installed on this host.")
-        return
-    user = ask("Admin username [admin]") or "admin"
-    choice = choose("Reset action", {"1": "Reset password", "2": "Disable 2FA (TOTP)", "0": tr("Back")})
-    if choice == "1":
-        new_pw = ask("New admin password (leave blank to auto-generate)")
-        if new_pw:
-            require(len(new_pw) >= 8, "Admin password must be at least 8 characters.")
-            env = dict(os.environ, R4_ADMIN_PASSWORD=new_pw)
-            sp.run(
-                [str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--reset-admin"],
-                env=env,
-                check=True,
-                stdout=sp.DEVNULL,
-            )
-            field("Username", user)
-            field("Password", new_pw, "amber")
-        else:
-            env = {k: v for k, v in os.environ.items() if k != "R4_ADMIN_PASSWORD"}
-            out = sp.run(
-                [str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--reset-admin"],
-                env=env,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.rstrip()
-            logline(out)
-    elif choice == "2":
-        logline(sub([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--init-admin", user, "--disable-2fa"]).rstrip())
-
-
-def backup_restore_menu():
-    banner(tr("Backup & Restore"))
-    if not CONTROLLER_BIN.is_file():
-        warn("Controller is not installed on this host.")
-        return
-    choice = choose(tr("Backup & Restore"), {"1": "Export encrypted backup", "2": "Restore encrypted backup", "0": tr("Back")})
-    if choice == "1":
-        out_path = ask("Destination file [/root/r4-backup.enc]") or "/root/r4-backup.enc"
-        pw = ask("Backup passphrase (min 8 chars)")
-        env = dict(os.environ, R4_BACKUP_PASSPHRASE=pw)
-        sp.run([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--backup", out_path], env=env, check=True)
-    elif choice == "2":
-        in_path = ask("Backup file path")
-        pw = ask("Backup passphrase")
-        env = dict(os.environ, R4_BACKUP_PASSPHRASE=pw)
-        sp.run([str(CONTROLLER_BIN), "--data-dir", str(CONTROLLER_DIR), "--restore", in_path], env=env, check=True)
-
-
 def menu():
     while True:
         try:
             ready = (root / "domain").is_file()
             if front_active():
-                field(tr("Realm routes"), len(relay_records()), "cyan")
+                banner(tr("Realm  ·  Relay"))
+                field(tr("Routes"), len(relay_records()))
+                entries = {
+                    "1": ("relay", tr("Manage TCP and UDP routes")),
+                    "2": ("node", tr("Switch to node mode")),
+                }
             elif ready:
                 summary(root)
-            entries = {
-                "1": ("controller", tr("Install Controller")),
-                "2": ("agent", tr("Install Agent")),
-                "3": ("relay", tr("Install Relay")),
-                "4": ("standalone", tr("Standalone Node")),
-                "5": ("services", tr("Service Management")),
-                "6": ("network", tr("Network Tuning")),
-                "7": ("security", tr("Security")),
-                "8": ("certs", tr("Certificates")),
-                "9": ("diagnose", tr("System Diagnostics")),
-                "P": ("panel-info", tr("Panel Information")),
-                "K": ("reset-creds", tr("Reset Credentials")),
-                "B": ("backup", tr("Backup & Restore")),
-                "L": ("lang", "Language  ·  EN / ZH / RU"),
-                "U": ("uninstall", tr("Uninstall")),
-            }
-            if ready and feed(root):
-                entries["S"] = ("peers", tr("Subscription and secondary links"))
-            if ready and "xhttp" in modes(root):
-                entries["I"] = ("link-ip", "XHTTP test link with an IPv4 endpoint")
+                entries = {
+                    "1": ("export", tr("Show a local link")),
+                    "2": ("role", tr("Change node role")),
+                    "3": ("protocol", tr("Add, replace or remove protocols")),
+                    "4": ("check", tr("Verify proxies and website")),
+                    "5": ("diagnose", tr("Diagnostics")),
+                    "6": ("repair", tr("Start services or resume issuance")),
+                    "7": ("network", tr("Network tuning and rollback")),
+                    "8": ("stop", tr("Stop services")),
+                    "D": ("domain", tr("Change domain and keep credentials")),
+                    "W": ("site", tr("Website paths and homepage")),
+                }
+                if "xhttp" in modes(root):
+                    entries["I"] = ("link-ip", "XHTTP test link with an IPv4 endpoint")
+                if feed(root):
+                    entries["9"] = ("peers", tr("Subscription and secondary links"))
+            else:
+                entries = {
+                    "1": ("install", tr("Install a node")),
+                    "2": ("help", tr("Requirements and commands")),
+                }
+            if not front_active():
+                entries["R"] = ("relay", tr("Realm relay mode"))
+            entries["F"] = ("security", tr("Firewall and Fail2ban"))
+            entries["L"] = ("lang", "Language  ·  EN / ZH / RU")
+            entries["U"] = ("uninstall", tr("Uninstall and restore the network"))
             choice = choose(
-                tr("R4 v2.0 Management Console"),
+                tr("Reality443  /  Main menu"),
                 {**{k: v[1] for k, v in entries.items()}, "0": tr("Exit")},
             )
             if choice == "0":
@@ -4348,12 +3795,6 @@ def help_text():
         ("Command", "Purpose"),
         [
             ("r4", tr("Interactive menu")),
-            ("r4 controller", tr("Install Controller")),
-            ("r4 agent", tr("Install Agent")),
-            ("r4 update-v2", "Update Controller / Agent binaries"),
-            ("r4 panel-info", tr("Panel Information")),
-            ("r4 reset-creds", tr("Reset Credentials")),
-            ("r4 backup", tr("Backup & Restore")),
             ("r4 lang", "Language  ·  EN / ZH / RU"),
             ("r4 relay", tr("Realm relay")),
             ("r4 node", tr("Return to node mode")),

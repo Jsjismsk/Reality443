@@ -398,179 +398,6 @@ class Profiles(unittest.TestCase):
             )
             self.assertEqual(urlsplit(m.link_for(c)).hostname, "other.example.org")
 
-    def test_xhttp_stability_defaults(self):
-        d = self.d / "xhttp-stable"
-        d.mkdir()
-        self.make(d, "xhttp")
-        c = m.client(d)
-        server_cfg = json.loads((d / "xray.json").read_text())
-        inbound = server_cfg["inbounds"][0]
-        caddyfile = (d / "Caddyfile").read_text()
-
-        # Server XHTTP mode is auto and TCP keepalive is tuned for mobile NAT
-        self.assertEqual(inbound["streamSettings"]["xhttpSettings"]["mode"], "auto")
-        sockopt = inbound["streamSettings"]["sockopt"]
-        self.assertEqual(sockopt["tcpKeepAliveIdle"], 30)
-        self.assertEqual(sockopt["tcpKeepAliveInterval"], 10)
-        self.assertTrue(sockopt["tcpNoDelay"])
-        self.assertEqual(sockopt["trustedXForwardedFor"], ["127.0.0.1", "::1"])
-        self.assertEqual(server_cfg["policy"]["levels"]["0"]["connIdle"], 300)
-        self.assertEqual(server_cfg["policy"]["levels"]["0"]["handshake"], 8)
-
-        # Caddy uses h2c upstream with disabled read/write timeouts and instant flush
-        self.assertIn("h2c://127.0.0.1:18443", caddyfile)
-        self.assertIn("versions h2c 2", caddyfile)
-        self.assertIn("flush_interval -1", caddyfile)
-        self.assertIn("read_timeout 0", caddyfile)
-        self.assertIn("write_timeout 0", caddyfile)
-        self.assertIn("read_body 0", caddyfile)
-        self.assertIn("write 0", caddyfile)
-        self.assertIn("idle 5m", caddyfile)
-
-        # Client specifies alpn h2 and reuse-settings keepalive
-        self.assertEqual(c["alpn"], ["h2"])
-        self.assertEqual(c["xhttp-opts"]["mode"], "auto")
-        self.assertEqual(c["xhttp-opts"]["reuse-settings"]["h-keep-alive-period"], 30)
-        self.assertEqual(c["xhttp-opts"]["reuse-settings"]["max-concurrency"], "16-32")
-
-        # URI encodes extra.xmux JSON cleanly without breaking urlencode
-        uri = m.link_for(c)
-        query = parse_qs(urlsplit(uri).query)
-        self.assertEqual(query["mode"], ["auto"])
-        self.assertEqual(query["alpn"], ["h2"])
-        extra = json.loads(query["extra"][0])
-        self.assertEqual(extra["xmux"]["hKeepAlivePeriod"], 30)
-        self.assertEqual(extra["xmux"]["hMaxReusableSecs"], "1800-3000")
-        self.assertEqual(extra["xmux"]["cMaxReuseTimes"], "64-128")
-
-        # Outbound translates reuse-settings into Xray extra.xmux
-        out = m.outbound(c)
-        self.assertEqual(out["streamSettings"]["tlsSettings"]["alpn"], ["h2"])
-        self.assertEqual(out["streamSettings"]["xhttpSettings"]["mode"], "auto")
-        self.assertEqual(
-            out["streamSettings"]["xhttpSettings"]["extra"]["xmux"]["hKeepAlivePeriod"],
-            30,
-        )
-        self.assertNotIn("reuse-settings", out["streamSettings"]["xhttpSettings"])
-
-    def test_v2_hashes_and_binary_verification(self):
-        expected_keys = {
-            "r4-controller-linux-amd64",
-            "r4-controller-linux-arm64",
-            "r4-agent-linux-amd64",
-            "r4-agent-linux-arm64",
-        }
-        self.assertEqual(set(m.V2_HASHES.keys()), expected_keys)
-        for name, digest in m.V2_HASHES.items():
-            self.assertEqual(len(digest), 64, name)
-            self.assertTrue(all(ch in "0123456789abcdef" for ch in digest), name)
-
-        fake_bin = b"fake-r4-agent-binary"
-        fake_sha = hashlib.sha256(fake_bin).hexdigest()
-        target_dir = self.d / "bin"
-        target_dir.mkdir()
-        target_file = target_dir / "r4-agent"
-        target_file.write_bytes(fake_bin)
-        with (
-            patch.dict(m.V2_HASHES, {"r4-agent-linux-amd64": fake_sha}),
-            patch.object(m.platform, "machine", return_value="x86_64"),
-            patch.object(m, "Path", return_value=target_dir),
-            patch.object(m, "download") as dl,
-        ):
-            # When the existing binary matches the pinned SHA-256, no download occurs.
-            got = m.ensure_v2_binary("r4-agent")
-            self.assertEqual(got, target_file)
-            dl.assert_not_called()
-
-    def test_v2_unit_absolute_paths_openrc_and_systemd(self):
-        from src.linux import Linux
-
-        with patch.object(m, "system", Linux("alpine")):
-            u = m.unit("r4-controller", "/usr/local/bin/r4-controller", "--data-dir /opt/reality443/controller", "root")
-            self.assertIn('command="/usr/local/bin/r4-controller"', u)
-            self.assertNotIn("/opt/reality443//usr/local/bin", u)
-
-        with patch.object(m, "system", Linux("ubuntu")):
-            ctrl_u = m.unit("r4-controller", "/usr/local/bin/r4-controller", "--data-dir /opt/reality443/controller", "root")
-            self.assertIn("ExecStart=/usr/local/bin/r4-controller", ctrl_u)
-            self.assertIn("CapabilityBoundingSet=CAP_NET_BIND_SERVICE", ctrl_u)
-            ag_u = m.unit("r4-agent", "/usr/local/bin/r4-agent", "--data-dir /opt/reality443/agent", "root")
-            self.assertIn("ExecStart=/usr/local/bin/r4-agent", ag_u)
-            self.assertNotIn("CapabilityBoundingSet", ag_u)
-            self.assertNotIn("NoNewPrivileges", ag_u)
-
-    def test_controller_and_agent_idempotent_install(self):
-        from src.linux import Linux
-
-        ctrl_dir = self.d / "controller"
-        ag_dir = self.d / "agent"
-        unit_dir = self.d / "units"
-        unit_dir.mkdir()
-        ctrl_bin = self.d / "r4-controller"
-        ag_bin = self.d / "r4-agent"
-        ctrl_bin.write_text("#!/bin/sh\n")
-        ag_bin.write_text("#!/bin/sh\n")
-        fake_caddy = ctrl_dir / "caddy"
-        ctrl_dir.mkdir()
-        fake_caddy.write_text("#!/bin/sh\n")
-
-        sys_mock = Linux("ubuntu")
-        with (
-            patch.object(m, "system", sys_mock),
-            patch.object(sys_mock, "path", side_effect=lambda name: unit_dir / f"{name}.service"),
-            patch.object(sys_mock, "reload"),
-            patch.object(sys_mock, "boot", return_value=["true"]),
-            patch.object(m, "CONTROLLER_DIR", ctrl_dir),
-            patch.object(m, "AGENT_DIR", ag_dir),
-            patch.object(m, "CONTROLLER_BIN", ctrl_bin),
-            patch.object(m, "AGENT_BIN", ag_bin),
-            patch.object(m.platform, "machine", return_value="x86_64"),
-            patch.object(m, "ensure_v2_binary", side_effect=lambda k: ctrl_bin if k == "r4-controller" else ag_bin),
-            patch.object(m, "node_ready", return_value=False),
-            patch.object(m, "port_busy", return_value=False),
-            patch.object(m, "sync_firewall"),
-            patch.object(m.time, "sleep"),
-            patch.object(m, "sub", return_value="Panel path: /r4-abc123\n"),
-            patch.object(m.sp, "run", return_value=SimpleNamespace(returncode=0)),
-            patch.object(m, "choose", side_effect=["1", "1", "1", "1"]),
-            patch.object(
-                m,
-                "ask",
-                side_effect=[
-                    "lax2.example.com", "9443", "9444", "",
-                    "lax2.example.com", "9443", "9444", "ValidPass!1",
-                    "203.0.113.5", "",
-                    "", "wss://lax2.example.com:9444",
-                ],
-            ),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            # Running both installers twice in a row must overwrite idempotently without FileExistsError.
-            m.controller_menu()
-            m.controller_menu()
-            self.assertIn("lax2.example.com", (ctrl_dir / "Caddyfile").read_text())
-            self.assertIn("/r4-abc123*", (ctrl_dir / "Caddyfile").read_text())
-            self.assertTrue((unit_dir / "r4-controller.service").is_file())
-            self.assertTrue((unit_dir / "r4-controller-web.service").is_file())
-
-            m.agent_menu()
-            m.agent_menu()
-            self.assertIn("--mode both --endpoint local.example.org", (unit_dir / "r4-agent.service").read_text())
-
-    def test_firewall_includes_v2_agent_and_controller_ports(self):
-        ctrl_dir = self.d / "ctrl"
-        ag_dir = self.d / "ag"
-        ctrl_dir.mkdir()
-        ag_dir.mkdir()
-        (ctrl_dir / "ports.json").write_text(json.dumps({"listen_port": 9443, "agent_port": 9444, "tls_port": 9445}))
-        (ag_dir / "identity.json").write_text(json.dumps({"mode": "both", "port": 59446}))
-        with patch.object(m, "CONTROLLER_DIR", ctrl_dir), patch.object(m, "AGENT_DIR", ag_dir):
-            rules = m.ruleset({22}, None)
-            self.assertIn("9444", rules)
-            self.assertIn("9445", rules)
-            self.assertIn("59446", rules)
-            self.assertNotIn("9443", rules)
-
     def test_change_domain_failed_download_and_resume(self):
         d = self.d
         m.promote(d)
@@ -610,33 +437,31 @@ class Profiles(unittest.TestCase):
         self.assertEqual(m.subscription(d), "https://other.example.org/" + token)
         self.assertEqual((d / "www/index.html").read_text(), "custom page")
 
-    def test_tty_colors_and_controller_menu_output(self):
-        import ast
-        import io
+    def test_xhttp_stability_defaults(self):
+        c, ib = m.make_pair("node.example.org", "xray", "xhttp")
+        self.assertEqual(ib["streamSettings"]["xhttpSettings"]["mode"], "auto")
+        self.assertEqual(c["xhttp-opts"]["mode"], "auto")
+        self.assertEqual(c["alpn"], ["h2"])
+        self.assertEqual(c["xhttp-opts"]["reuse-settings"]["h-keep-alive-period"], 30)
+        sock = ib["streamSettings"]["sockopt"]
+        self.assertEqual(sock["trustedXForwardedFor"], ["127.0.0.1", "::1"])
+        self.assertTrue(sock["tcpNoDelay"])
 
-        valid_tones = {
-            "cyan",
-            "green",
-            "white",
-            "amber",
-            "red",
-            "muted",
-            "purple",
-            "badge",
-        }
-        src_path = Path(__file__).resolve().parent.parent / "src" / "manager.py"
-        tree = ast.parse(src_path.read_text())
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
-                continue
-            if node.func.id == "paint" and len(node.args) >= 2:
-                arg = node.args[1]
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    self.assertIn(arg.value, valid_tones, f"Invalid paint tone at line {node.lineno}")
-            elif node.func.id == "field" and len(node.args) >= 3:
-                arg = node.args[2]
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    self.assertIn(arg.value, valid_tones, f"Invalid field tone at line {node.lineno}")
+        link = m.link_for(c)
+        q = parse_qs(urlsplit(link).query)
+        self.assertEqual(q["alpn"], ["h2"])
+        self.assertEqual(q["mode"], ["auto"])
+        self.assertEqual(json.loads(q["extra"][0])["xmux"]["hKeepAlivePeriod"], 30)
+
+        out = self.d / "render"
+        out.mkdir()
+        m.render(out, "node.example.org", "xray", [(c, ib)])
+        caddy = (out / "Caddyfile").read_text()
+        self.assertIn("h2c://127.0.0.1:18443", caddy)
+        self.assertIn("versions h2c 2", caddy)
+        self.assertIn("flush_interval -1", caddy)
+        xray_cfg = json.loads((out / "xray.json").read_text())
+        self.assertEqual(xray_cfg["policy"]["levels"]["0"]["connIdle"], 300)
 
         buf = io.StringIO()
         buf.isatty = lambda: True
@@ -644,99 +469,5 @@ class Profiles(unittest.TestCase):
             m.os.environ, {"TERM": "xterm-256color"}, clear=False
         ):
             m.os.environ.pop("NO_COLOR", None)
-            self.assertIn("\033[1;33m", m.paint("ok", "amber"))
             self.assertIn("\033[1;37m", m.paint("ok", "nonexistent"))
-
-        ctrl_dir = self.d / "controller"
-        ctrl_bin = self.d / "r4-controller"
-        ctrl_bin.write_text("#!/bin/sh\n")
-        unit_file = self.d / "r4-controller.service"
-        self.mock(m, "CONTROLLER_DIR", ctrl_dir)
-        self.mock(m, "CONTROLLER_BIN", ctrl_bin)
-        self.mock(m, "ensure_v2_binary", return_value=ctrl_bin)
-        self.mock(m, "ensure_controller_caddy")
-        self.mock(m, "sync_firewall")
-        self.mock(m, "node_ready", return_value=False)
-        self.mock(m, "port_busy", return_value=False)
-        self.mock(m, "choose", return_value="1")
-        self.mock(
-            m,
-            "ask",
-            side_effect=["panel.example.com", "9443", "9444", ""],
-        )
-        self.mock(m.system, "exists", return_value=False)
-        self.mock(m.system, "path", return_value=unit_file)
-        self.mock(m.system, "reload")
-        self.mock(m.system, "boot", return_value=["true"])
-        self.mock(m, "rc", return_value=0)
-        self.mock(m.time, "sleep")
-        self.mock(m.sp, "run", return_value=SimpleNamespace(returncode=0))
-        self.mock(m, "sub", return_value="Panel path:     /r4-abc123\n")
-
-        out_buf = io.StringIO()
-        out_buf.isatty = lambda: True
-        with patch.object(m.sys, "stdout", out_buf), patch.dict(
-            m.os.environ, {"TERM": "xterm-256color"}, clear=False
-        ):
-            m.os.environ.pop("NO_COLOR", None)
-            m.controller_menu()
-        out = out_buf.getvalue()
-        self.assertIn("https://panel.example.com/r4-abc123/", out)
-        self.assertIn("Username", out)
-        self.assertIn("Password", out)
-        self.assertIn("wss://panel.example.com:9444", out)
-        self.assertIn("Tip", out)
-        self.assertIn("\033[1;33m", out)
-
-        saved = json.loads((ctrl_dir / "ports.json").read_text())
-        self.assertTrue(saved["use_caddy"])
-        self.assertEqual(saved["panel_url"], "https://panel.example.com/r4-abc123/")
-        self.assertEqual(saved["agent_url"], "wss://panel.example.com:9444")
-
-    def test_v2_tcp_ports_includes_caddy_http_https(self):
-        ctrl_dir = self.d / "controller-fw"
-        agent_dir = self.d / "agent-fw"
-        ctrl_dir.mkdir()
-        (ctrl_dir / "ports.json").write_text(
-            json.dumps({"agent_port": 9444, "tls_port": 0, "use_caddy": True})
-        )
-        self.mock(m, "CONTROLLER_DIR", ctrl_dir)
-        self.mock(m, "AGENT_DIR", agent_dir)
-        self.assertEqual(m._v2_tcp_ports(), {80, 443, 9444})
-
-    def test_update_v2_cmd_updates_and_restarts_installed_binaries(self):
-        ctrl_bin = self.d / "r4-controller"
-        agent_bin = self.d / "r4-agent"
-        ctrl_bin.write_text("#!/bin/sh\n")
-        agent_bin.write_text("#!/bin/sh\n")
-        self.mock(m, "CONTROLLER_BIN", ctrl_bin)
-        self.mock(m, "AGENT_BIN", agent_bin)
-        ensure_mock = self.mock(
-            m,
-            "ensure_v2_binary",
-            side_effect=lambda k: ctrl_bin if k == "r4-controller" else agent_bin,
-        )
-        self.mock(m.system, "exists", return_value=True)
-        rc_mock = self.mock(m, "rc", return_value=0)
-        self.mock(m.time, "sleep")
-        self.mock(m, "sub", return_value="2.0.4\n")
-        ok_mock = self.mock(m, "ok")
-
-        m.update_v2_cmd()
-
-        self.assertEqual(
-            [c.args[0] for c in ensure_mock.call_args_list],
-            ["r4-controller", "r4-agent"],
-        )
-        self.assertEqual(
-            [c.args[:2] for c in rc_mock.call_args_list],
-            [
-                ("r4-controller", "restart"),
-                ("r4-controller", "status"),
-                ("r4-agent", "restart"),
-                ("r4-agent", "status"),
-            ],
-        )
-        self.assertEqual(ok_mock.call_count, 2)
-
 

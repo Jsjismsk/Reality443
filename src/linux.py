@@ -238,11 +238,6 @@ class Linux:
             if node
             else ""
         )
-        caps = (
-            ""
-            if name == "r4-agent"
-            else "AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\nNoNewPrivileges=yes\n"
-        )
         return f"""# Managed by Reality443
 [Unit]
 Description=Reality443 {name}
@@ -254,7 +249,10 @@ Type=simple
 User={user}
 Group={user}
 {variables}ExecStart={exe} {args}
-{caps}PrivateTmp=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
 UMask=0077
 Restart=on-failure
 RestartSec=4
