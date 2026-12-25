@@ -65,6 +65,7 @@ TEXT = {
     "Custom egress queue detected. Settings preserved.": ["\u68c0\u6d4b\u5230\u81ea\u5b9a\u4e49\u51fa\u53e3\u961f\u5217\uff0c\u5df2\u4fdd\u7559\u539f\u914d\u7f6e\u3002", "\u041e\u0431\u043d\u0430\u0440\u0443\u0436\u0435\u043d\u0430 \u043d\u0435\u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u0430\u044f \u043e\u0447\u0435\u0440\u0435\u0434\u044c. \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u044b."],
     "The requested network settings did not take effect.": ["\u7f51\u7edc\u8bbe\u7f6e\u672a\u751f\u6548\u3002", "\u0421\u0435\u0442\u0435\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043d\u0435 \u0432\u0441\u0442\u0443\u043f\u0438\u043b\u0438 \u0432 \u0441\u0438\u043b\u0443."],
     "Start the website and proxy before tuning.": ["\u8bf7\u5728\u7f51\u7ad9\u548c\u4ee3\u7406\u670d\u52a1\u542f\u52a8\u540e\u6267\u884c\u8c03\u4f18\u3002", "\u041f\u0435\u0440\u0435\u0434 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u043e\u0439 \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0441\u0430\u0439\u0442 \u0438 \u043f\u0440\u043e\u043a\u0441\u0438."],
+    "Start the proxy service before tuning.": ["\u8bf7\u5728\u4ee3\u7406\u670d\u52a1\u542f\u52a8\u540e\u6267\u884c\u8c03\u4f18\u3002", "\u041f\u0435\u0440\u0435\u0434 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u043e\u0439 \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u043f\u0440\u043e\u043a\u0441\u0438-\u0441\u043b\u0443\u0436\u0431\u0443."],
     "Expected status, apply, apply-fq, boot or undo.": ["\u9700\u8981 status\u3001apply\u3001apply-fq\u3001boot \u6216 undo\u3002", "\u0414\u043e\u043f\u0443\u0441\u0442\u0438\u043c\u044b status, apply, apply-fq, boot \u0438\u043b\u0438 undo."],
     "Pass one network action.": ["\u8bf7\u6307\u5b9a\u4e00\u4e2a\u7f51\u7edc\u64cd\u4f5c\u3002", "\u0423\u043a\u0430\u0436\u0438\u0442\u0435 \u043e\u0434\u043d\u043e \u0441\u0435\u0442\u0435\u0432\u043e\u0435 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435."],
     "Network setup failed: {}": ["\u7f51\u7edc\u8bbe\u7f6e\u5931\u8d25\uff1a{}", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0438\u0442\u044c \u0441\u0435\u0442\u044c: {}"],
@@ -434,8 +435,16 @@ def main(action):
             ],
         )
     elif action in ("apply", "apply-fq", "boot"):
-        if not all(running(n) for n in ("r443-web", "r443-xray")):
-            raise RuntimeError(t("Start the website and proxy before tuning."))
+        web = (state.parent / "caddy.json").is_file() or (
+            state.parent / "Caddyfile"
+        ).is_file()
+        required = ("r443-web", "r443-xray") if web else ("r443-xray",)
+        if not all(running(n) for n in required):
+            raise RuntimeError(
+                t("Start the website and proxy before tuning.")
+                if web
+                else t("Start the proxy service before tuning.")
+            )
         if not tune(action):
             sys.exit(3)
     else:

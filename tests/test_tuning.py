@@ -310,3 +310,14 @@ class QueueTuning(TuningFixtures):
         self.assertEqual(self.live, {net.CC: "cubic", net.QD: "fq_codel"})
         self.assertEqual(self.queue["kind"], "fq_codel")
         self.assertFalse(net.state.exists())
+
+    def test_domainless_tuning_skips_web_service(self):
+        # Without caddy.json / Caddyfile, only r443-xray needs to be running.
+        self.patch(net, "running", side_effect=lambda name: name == "r443-xray")
+        net.main("apply-fq")
+        self.assertEqual(self.queue["kind"], "fq")
+        net.main("undo")
+        # With caddy.json present, r443-web is required.
+        (self.temp / "caddy.json").write_text("{}")
+        with self.assertRaisesRegex(RuntimeError, "website and proxy"):
+            net.main("apply-fq")
