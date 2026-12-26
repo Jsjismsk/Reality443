@@ -2,7 +2,7 @@
 
 Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains. Secondary nodes can report to the primary through an authenticated Komari Agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[Download v1.6.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.6.0/Reality443-v1.6.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.6.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.6.0)
+[Download v1.7.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.7.0/Reality443-v1.7.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.7.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.7.0)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.6.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.7.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -91,8 +91,8 @@ Monitoring exchanges machine and performance data with the designated dashboard.
 | Protocol | Default public ports | Configuration |
 |---|---|---|
 | VLESS · TCP + REALITY + ENC | TCP 443 or an additional HTTPS port | Vision + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
-| VLESS · XHTTP + REALITY + ENC | TCP 443 or an additional HTTPS port | XHTTP (`auto` + `xmux` + padding) + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
-| VLESS · TCP + ENC (NAT / IX) | Random high TCP (20000–59999), no domain | VLESS Encryption (X25519) over TCP without TLS/REALITY, ideal for NAT / IX hosts behind Realm |
+| VLESS · XHTTP + REALITY + ENC | TCP 443 or an additional HTTPS port | Vision + XHTTP (`auto` + `xmux` + padding) + REALITY + X25519 or ML-KEM-768 ENC |
+| VLESS · TCP + ENC (NAT / IX) | Random high TCP (20000–59999), no domain | Vision + VLESS Encryption (X25519) over TCP without TLS/REALITY |
 | Hysteria 2 | Random high UDP (20000–59999) + port hopping | QUIC, 60-second UDP idle timeout, persistent `nftables` hop redirect (`&mport=` / `ports:`) |
 | Shadowsocks 2022 | Random high port (20000–59999), TCP and UDP for direct use, TCP only with an SS exit | `2022-blake3-aes-128-gcm` with a random 16-byte key |
 | SOCKS5 | Random high TCP (20000–59999), no domain | Random username and password, optional source IP or CIDR |
@@ -102,6 +102,12 @@ Use `r4 protocol` to add, replace or remove protocols. REALITY uses your own dom
 - A web node needs TCP 80 for HTTP-01 and TCP 443 for the site. If REALITY owns 443, Caddy uses loopback 8443. Other REALITY inbounds share this site. R4 tries additional HTTPS ports in order (`2053`, `2083`, `2087`, `2096`, `4443`, `8444`, `9443`, `10443`). A separate program occupying 443 still conflicts with a new web installation.
 - Automatic high ports skip kernel reservations and prefer space outside the ephemeral range. TCP and UDP are checked separately. Allow the selected ports in any external firewall. Keep active loopback listeners private. IP-only NAT installations can use an explicitly mapped port if it is free.
 - The HY2 wizard suggests a free 200-port UDP range when possible. Enter `-` if you can forward only one port. R4 omits hopping from exports through a single front-end relay. A new manual range may cover at most 10,000 ports. Existing 10,001-port ranges can still be read.
+
+### Automatic XTLS Vision
+
+New, added or replaced VLESS profiles use `flow: xtls-rprx-vision` automatically for all five supported combinations in the table above. R4 uses the same flow in Xray, local checks, client links and Mihomo exports. The legacy XHTTP + TLS profile lacks VLESS Encryption and retains its original settings. See [Xray's flow requirements](https://xtls.github.io/en/config/outbounds/vless.html) and [Mihomo VLESS settings](https://wiki.metacubex.one/config/proxies/vless/).
+
+An installer-only update preserves the active configuration. On an existing running node, run `r4 refresh` to enable Vision on eligible local listeners. This briefly restarts services and preserves the UUIDs, keys, ports, paths, relay and exit settings. Check the affected numbers in the output. Refresh client subscriptions or reimport links afterwards. If a primary stores an upgraded secondary's old URI, use **9 → 9** on the primary to replace that entry. R4 preserves imported peers and manual YAML. Use **9 → Y** for Miaomiaowu imports with XHTTP options.
 
 ### Edit an existing protocol
 
@@ -338,5 +344,7 @@ python3 -m unittest discover -s tests
 ```
 
 With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. The test also exercises a SOCKS5 inbound with an SS2022 landing exit. Pass a Mihomo executable as the third argument to check local and imported YAML in an offline template. For the production Rust service path, run `python3 tools/check-local.py CADDY XRAY MIHOMO SSSERVER SSLOCAL` with paths to all five executables. This also tests SS2022 through another SS2022 endpoint and checks that the chained listener leaves UDP closed. This test does not exercise service managers, public ACME or live nftables.
+
+With Mihomo supplied, the offline checks additionally use curl to transfer the local HTTPS page through each Vision profile. They verify that omitting the required flow on a TCP + ENC client fails. Tested with [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36).
 
 Release dependencies include [Xray 26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22), [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9), [Realm 2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) and [acmez 3.1.7](https://github.com/mholt/acmez/tree/v3.1.7). The ACME helper directory includes the Go and acmez licenses.

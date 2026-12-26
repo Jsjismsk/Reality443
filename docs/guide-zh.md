@@ -1,19 +1,20 @@
 # R4 个人节点使用指南
 
-[返回项目首页](../README.md) · [下载 v1.6.0](https://github.com/Jsjismsk/Reality443/releases/tag/v1.6.0)
+[返回项目首页](../README.md) · [下载 v1.7.0](https://github.com/Jsjismsk/Reality443/releases/tag/v1.7.0)
 
 ## 安装与升级
 
 主要支持 **Debian（systemd）** 和 **Alpine Linux（OpenRC）**，适用 x86_64、aarch64 架构。其他发行版保留原有兼容入口，不在本版保障范围内。请以 root 身份运行。安装器会校验管理器的 SHA-256，以下命令只更新管理器和依赖，不替换现有节点配置。
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.6.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.7.0/install.sh -o /root/r4-install.sh &&
 R4_LANG=zh sh /root/r4-install.sh --menu-only &&
 r4 version &&
 r4 lang zh
 ```
 
 - **新服务器**运行 `r4 install`。只给自己用、无需聚合订阅时，选从节点即可。需要统一订阅时，选主节点。
+- **升级到 v1.7.0** 后，按 **S** 查看 Vision 状态。若显示「执行 r4 refresh 补齐 Vision」，请先确认客户端支持相应组合，执行 `r4 refresh` 后更新这些节点的客户端配置。
 - **已有节点**先备份手工改过的托管配置。运行中的节点可执行 `r4 refresh`，按新版模板重建配置并短暂重启服务。保留凭据、主页、订阅地址和自定义模板。此命令沿用已安装的 Xray 和 Caddy。涉及 SS 时可能下载指定版本的 Rust 程序。不要为升级卸载节点。
 - **从 v1.4 升级**后，按 **P → 4 → 3** 为两个旧面板启用随机入口。按 **F → W → 2** 启用网站防刷。这两项都可直接操作，无需先执行 `r4 refresh`。
 - **首次签发中断**时，保留原目录，运行 `r4 repair`。如果提示限流，请等到提示的 UTC 时间再操作。切换域名失败后，在 `r4 domain` 输入同一目标域名可继续。
@@ -152,6 +153,23 @@ Caddy 自动办理 HTTPS 证书。每次修改先校验配置，再应用并验�
 | 准备使用 SS2022 或 SOCKS5 | SS2022 直出需要同一端口的 TCP 和 UDP。经 SS 落地时只开放 TCP。SOCKS5 的认证和数据是明文，建议只在受保护网络中使用并限制来源。 |
 
 高端口建议会检查监听冲突，跳过内核保留范围，优先避开系统临时端口。云安全组、路由器端口映射和其他防火墙需要另外核对。开启 R4 防火墙前先看预览，未列出的其他入站服务可能中断。
+
+### VLESS 自动启用 XTLS Vision
+
+新装、新增或替换 VLESS 时，R4 自动给下列组合启用 `xtls-rprx-vision`，无需选择开关。服务端、客户端自检、分享链接和订阅使用相同的流控设置。
+
+| 本机协议 | Vision |
+|---|---|
+| TCP + REALITY + ENC，X25519 或 ML-KEM-768 | 自动启用，原已开启的节点保持不变 |
+| XHTTP + REALITY + ENC，X25519 或 ML-KEM-768 | 自动启用 |
+| TCP + ENC，X25519，适用于 NAT / IX | 自动启用，仍可仅用 IP 和高位端口 |
+| 旧版 XHTTP + TLS，无 VLESS Encryption | 保留原配置 |
+
+根据 [Xray 的流控说明](https://xtls.github.io/config/inbounds/vless.html)，直接使用 TCP + TLS / REALITY 或启用 VLESS Encryption 时可以使用 Vision。XHTTP 下依赖 VLESS Encryption。以上五种自动启用的组合使用 Xray 26.12.22 和 Mihomo v1.19.36 做过实际连接测试。
+
+1. 只更新管理器时，旧节点仍按实际配置导出。执行 **A** 或 `r4 refresh` 可一次补齐本机符合条件的节点。操作会短暂重启服务，保留 UUID、密钥、端口、前置、落地、路径和订阅地址。
+2. 升级成功后，刷新客户端订阅或重新导入受影响的链接。使用旧链接可能无法连接。若使用妙妙屋，建议在 R4 的 **9 → Y** 复制节点 YAML，核对 `flow` 和 XHTTP 参数。
+3. 从节点升级后，在从节点用 `r4 link 编号` 获取新链接，再到主节点用 **9 → 9** 替换旧记录。R4 不会擅自改写已收录的远端链接或手工 YAML 节点。
 
 ### 新装 Shadowsocks
 

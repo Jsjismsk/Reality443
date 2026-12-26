@@ -94,6 +94,57 @@ class Profiles(unittest.TestCase):
         for cmd in ([sys.executable, "-I", BASE / "r443"], ["sh", BASE / "install.sh"]):
             self.assertEqual(subprocess.check_output([*cmd, "--VeRsIoN"], text=True).strip(), m.VERSION)
 
+    def test_vision_matches_every_generated_export_and_health_client(self):
+        allowed = {"x25519", "mlkem", "xhttp-x25519", "xhttp-mlkem", "enc"}
+        self.assertEqual(set(m.VISION_MODES), allowed)
+        for mode in m.LABELS:
+            with self.subTest(mode=mode):
+                c, inbound = m.make_pair(
+                    "site.example.org", "xray", mode, port=31123, hop_range="",
+                    relay_host="edge.example.org", relay_port=30555,
+                )
+                url = m.link_for(c)
+                self.assertIn("@edge.example.org:30555", url)
+                query = parse_qs(urlsplit(url).query)
+                expected = "xtls-rprx-vision" if mode in allowed else None
+                self.assertEqual(query.get("flow"), [expected] if expected else None)
+                self.assertEqual(m.vision_enabled(c), mode in allowed)
+                self.assertEqual("Vision" in m.protocol_label(c), mode in allowed)
+                self.assertEqual(inbound["settings"].get("clients", [{}])[0].get("flow"), expected)
+                self.assertEqual(m.outbound(c)["settings"].get("flow"), expected)
+                self.assertEqual(m.uri_to_mihomo(url).get("flow"), expected)
+                self.assertEqual(m.mihomo_proxy_from_client(c).get("flow"), expected)
+                self.assertEqual(m.node_export([c], []), url)
+                self.assertEqual("flow: xtls-rprx-vision" in m.node_export([c], [], True), bool(expected))
+
+    def test_legacy_xhttp_rejects_vision_and_peer_state_is_preserved(self):
+        c, ib = m.make_pair("site.example.org", "xray", "xhttp", port=443)
+        self.assertFalse(m.enable_vision(c, ib))
+        c["flow"] = "xtls-rprx-vision"
+        for fn in (m.link_for, m.mihomo_proxy_from_client, m.outbound):
+            with self.assertRaisesRegex(RuntimeError, "Vision"):
+                fn(c)
+        peer = self.own.replace("local.example.org", "peer.example.org")
+        self.assertEqual(m.node_export([], [peer]), peer)
+        self.assertNotIn("flow:", m.node_export([], [peer], True))
+
+    def test_vision_rejects_incomplete_or_mismatched_pairs(self):
+        c, ib = m.make_pair("site.example.org", "xray", "xhttp-mlkem")
+        ib["settings"]["decryption"] = "none"
+        with self.assertRaisesRegex(RuntimeError, "Encryption"):
+            m.check_vision_pair(c, ib)
+        for client_side in (False, True):
+            d = self.d / f"broken-{client_side}"
+            d.mkdir()
+            m.generate(d, "node.example.org", "xray", "enc", port=21110, web=False)
+            path = d / ("client.yaml" if client_side else "xray.json")
+            data = json.loads(path.read_text())
+            slot = data["proxies"][0] if client_side else data["inbounds"][0]["settings"]["clients"][0]
+            slot.pop("flow")
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(RuntimeError, "different Vision settings"):
+                m.pairs(d)
+
     def test_protocols(self):
         for mode in m.LABELS:
             with self.subTest(mode=mode):
@@ -121,6 +172,9 @@ class Profiles(unittest.TestCase):
                         {"enc": "vless", "ss2022": "ss", "socks5": "socks5"}[mode],
                     )
                     self.assertEqual(out["settings"]["port"], u.port)
+                    if mode == "enc":
+                        self.assertEqual(query["flow"], ["xtls-rprx-vision"])
+                        self.assertEqual(out["settings"]["flow"], "xtls-rprx-vision")
                     continue
                 if mode == "hy2":
                     self.assertEqual(u.scheme, "hysteria2")
@@ -145,7 +199,7 @@ class Profiles(unittest.TestCase):
                         self.assertEqual(query["security"], ["reality"])
                         self.assertEqual(query["type"], ["xhttp"])
                         self.assertEqual(out["streamSettings"]["network"], "xhttp")
-                        self.assertNotIn("flow", out["settings"])
+                        self.assertEqual(out["settings"]["flow"], "xtls-rprx-vision")
                         self.assertIn("x-padding-bytes", c["xhttp-opts"])
                         self.assertNotIn("reverse_proxy", (d / "Caddyfile").read_text())
                     else:
@@ -1048,7 +1102,7 @@ rules:
             cfg1["inbounds"][0]["streamSettings"]["realitySettings"]["target"],
             "127.0.0.1:8443",
         )
-        self.assertNotIn("flow", cfg1["inbounds"][0]["settings"]["clients"][0])
+        self.assertEqual(cfg1["inbounds"][0]["settings"]["clients"][0]["flow"], "xtls-rprx-vision")
 
         # URI round-trip to Mihomo preserves XHTTP + REALITY + ENC fields.
         uri = m.link_for(p_xr443[0])

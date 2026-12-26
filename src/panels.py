@@ -875,6 +875,8 @@ umask 077
                 label = "VLESS + REALITY"
             else:
                 label = {"hy2": "HY2", "xhttp": "XHTTP · TLS"}.get(kind, m.LABELS[kind])
+            if m.vision_enabled(client):
+                label += " · Vision"
             rows.append((f"{i:>{number_width}}  {label}", m._format_netloc(*m._export_endpoint(client))))
         return rows
 

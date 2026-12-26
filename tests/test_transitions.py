@@ -121,6 +121,70 @@ class Transitions(unittest.TestCase):
             m.protocol_menu()
             self.assertEqual(prompt.call_count, len(answers))
 
+    def legacy_vision_node(self, web):
+        def build(d, domain, xray, *args, **kwargs):
+            modes = ["enc", "xhttp-x25519", "xhttp-mlkem", "x25519", "xhttp"] if web else ["enc"]
+            items = []
+            for i, mode in enumerate(modes):
+                c, ib = m.make_pair(domain, xray, mode, port=443 if mode == "xhttp" else 31000+i,
+                                    relay_host="edge.example.org", relay_port=32000+i,
+                                    exit_ss="ss://aes-128-gcm:fixture@exit.example.org:40000")
+                if mode in ("enc", "xhttp-x25519", "xhttp-mlkem"):
+                    c.pop("flow")
+                    ib["settings"]["clients"][0].pop("flow")
+                items.append((c, ib))
+            m.render(d, domain, xray, items, web=web)
+
+        with patch.object(m, "generate", side_effect=build), \
+                patch.object(m, "reality_keys", return_value=("a"*43, "b"*43, "0123456789abcdef")), \
+                patch.object(m, "enc_pair", side_effect=lambda _, k: (
+                    "test", "mlkem768x25519plus." + "a"*(1500 if k.endswith("mlkem") else 50))):
+            self.setup_node(web)
+        self.mock(m, "enc_pair", side_effect=AssertionError("unexpected key change"))
+        self.mock(m, "reality_keys", side_effect=AssertionError("unexpected key change"))
+        if web:
+            m.promote(self.d)
+            m.add_peer(self.d, "socks5://a:b@peer.example.org:2222")
+
+    def test_refresh_upgrades_only_supported_local_flows_and_preserves_identity(self):
+        self.legacy_vision_node(True)
+        before = m.pairs(self.d)
+        links = m.local_links(self.d)
+        feed, peers = m.feed(self.d), m.peers_of(self.d)
+        self.assertNotIn("flow=", links[1])
+        self.assertEqual(feed.read_text().count("flow: xtls-rprx-vision"), 1)
+        m.action("refresh")
+        updated = m.pairs(self.d)
+        for c, ib in before[:3]:
+            c["flow"] = ib["settings"]["clients"][0]["flow"] = "xtls-rprx-vision"
+        self.assertEqual(updated, before)
+        self.assertEqual(m.feed(self.d), feed)
+        self.assertEqual(m.peers_of(self.d), peers)
+        self.assertEqual(feed.read_text().count("flow: xtls-rprx-vision"), 4)
+        self.assertEqual(m.local_links(self.d)[3:], links[3:])
+        self.assertNotIn("exit.example.org", feed.read_text())
+        self.assertEqual((self.d / "client.txt").read_text().splitlines(), m.local_links(self.d))
+        m.action("refresh")
+        self.assertEqual(m.pairs(self.d), updated)
+
+    def test_refresh_ip_only_vision_does_not_install_a_website(self):
+        self.legacy_vision_node(False)
+        old = m.client(self.d)
+        self.assertNotIn("flow", old)
+        m.action("refresh")
+        self.assertEqual(m.client(self.d), dict(old, flow="xtls-rprx-vision"))
+        self.assertFalse(m.web_enabled())
+        m.ensure_certificate.assert_not_called()
+
+    def test_vision_upgrade_rollback_restores_old_flow_and_subscription(self):
+        self.legacy_vision_node(True)
+        before = self.snapshot()
+        m.verify_feed.side_effect = RuntimeError("subscription unavailable")
+        with self.assertRaisesRegex(RuntimeError, "subscription unavailable"):
+            m.action("refresh")
+        self.assertEqual(before, self.snapshot())
+        self.assertNotIn("flow", m.client(self.d))
+
     def test_relay_port_and_listener_can_change_independently(self):
         self.setup_node(True)
         m.promote(self.d)

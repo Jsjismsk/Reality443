@@ -96,6 +96,45 @@ rules:
         print("Mihomo", label, "OK")
 
 
+def check_vision(d, program, c, web, cert):
+    """Test actual Vision streams with Mihomo, including the URI import path."""
+    profiles = [m.mihomo_proxy_from_client(c), m.uri_to_mihomo(m.link_for(c))]
+    for proxy in profiles:
+        assert proxy["flow"] == "xtls-rprx-vision"
+    # Avoid launching two clients when the two exports are identical.
+    for proxy in profiles[:1] if profiles[0] == profiles[1] else profiles:
+        check_mihomo_request(d, program, proxy, web, cert)
+    if m.profile(c) == "enc":
+        # Negative control: a direct connection would pass this check too.
+        # Without the flow the server must reject the old client.
+        stale = profiles[0].copy()
+        del stale["flow"]
+        check_mihomo_request(d, program, stale, web, cert, reject=True)
+
+
+def check_mihomo_request(d, program, proxy, web, cert, *, reject=False):
+    port = loopback_port({web, proxy["port"]})
+    login = "test:" + os.urandom(16).hex()
+    config = {
+        "socks-port": port, "allow-lan": False, "bind-address": LOCAL,
+        "authentication": [login], "log-level": "error", "mode": "rule",
+        "proxies": [dict(proxy, name="Verify", server=LOCAL)], "rules": ["MATCH,Verify"],
+    }
+    cfg = d / "vision.yaml"
+    cfg.write_text(json.dumps(config))
+    with running([program, "-d", d, "-f", cfg], port):
+        result = subprocess.run([
+            "curl", "--disable", "-fsS", "--noproxy", "", "--max-time", "10",
+            "--socks5", f"{LOCAL}:{port}", "--proxy-user", login,
+            "--cacert", cert, "--resolve", f"{HOST}:{web}:{LOCAL}", f"https://{HOST}:{web}/",
+        ], capture_output=True, timeout=15)
+        if reject:
+            if result.returncode == 0:
+                raise RuntimeError("Mihomo reached the test site without Vision")
+        elif result.returncode or result.stdout != (d / "www/index.html").read_bytes():
+            raise RuntimeError(f"Mihomo failed the Vision transfer (curl {result.returncode})")
+
+
 def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
     cert, key = d / "site.crt", d / "site.key"
     subprocess.run([
@@ -207,6 +246,9 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
                     tls["certificates"] = [{"certificateFile": str(cert), "usage": "verify"}]
                 with patch.object(m, "outbound", return_value=outbound), patch.object(m, "say"):
                     m.verify_proxy(c, [(LOCAL, web, HOST, "/", 200)])
+                if mihomo and mode in m.VISION_MODES:
+                    check_vision(d, mihomo, c, web, cert)
+                    print("Mihomo Vision", mode, "OK")
                 if c["type"] == "ss" and c.get("r4-exit-ss"):
                     # The Rust SS-to-SS route must not expose a direct UDP path.
                     assert m.mihomo_proxy_from_client(c)["udp"] is False
@@ -221,9 +263,10 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 6) or not shutil.which("openssl"):
+    if (len(sys.argv) not in (3, 4, 6) or not shutil.which("openssl")
+            or len(sys.argv) >= 4 and not shutil.which("curl")):
         raise SystemExit(
-            "Usage: python3 tools/check-local.py CADDY XRAY [MIHOMO [SSSERVER SSLOCAL]] (requires openssl)"
+            "Usage: python3 tools/check-local.py CADDY XRAY [MIHOMO [SSSERVER SSLOCAL]] (requires openssl, curl with Mihomo)"
         )
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp, patch.object(m, "root", Path(tmp)):

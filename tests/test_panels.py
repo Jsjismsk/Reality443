@@ -136,7 +136,7 @@ class Panels(unittest.TestCase):
             d = self.base / str(port)
             d.mkdir()
             c = {"type": "vless", "port": port, "tls": True}
-            ib = {"streamSettings": {"realitySettings": {}}}
+            ib = {"settings": {"clients": [{}]}, "streamSettings": {"realitySettings": {}}}
             with patch.object(m, "link_for", return_value="test"):
                 m.render(d, "www.example.org", "x", [(c, ib)], panels=cfg)
             body = (d / "Caddyfile").read_text()

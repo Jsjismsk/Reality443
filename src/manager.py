@@ -43,7 +43,7 @@ else:
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 apps = PanelServices(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
 shield = SiteGuard(sys.modules[__name__])
@@ -589,6 +589,8 @@ def link_for(client):
     name = "#" + urllib.parse.quote(client["name"], safe="")
     if kind == "enc":
         args = dict(type="tcp", security="none", encryption=client["encryption"])
+        if vision_enabled(client):
+            args["flow"] = VISION_FLOW
         return (
             "vless://"
             + str(uuid.UUID(client["uuid"]))
@@ -663,6 +665,8 @@ def link_for(client):
                 "host": xhttp["host"],
                 "mode": xhttp.get("mode", "auto"),
             }
+        if vision_enabled(client):
+            args["flow"] = VISION_FLOW
         extra = xhttp_extra(xhttp)
         if extra:
             args["extra"] = json.dumps(extra, separators=(",", ":"))
@@ -697,9 +701,10 @@ def vless_uri(client):
         "pbk": reality["public-key"],
         "sid": reality["short-id"],
         "type": client["network"],
-        "flow": client["flow"],
-        "support-x25519mlkem768": "1",
     }
+    if vision_enabled(client):
+        args["flow"] = VISION_FLOW
+    args["support-x25519mlkem768"] = "1"
     require(
         all(
             isinstance(v, str) and v and not any(ord(c) < 32 for c in v)
@@ -713,12 +718,8 @@ def vless_uri(client):
         tr("Invalid REALITY public key or short ID."),
     )
     require(
-        (
-            args["encryption"] == "none"
-            or args["encryption"].startswith("mlkem768x25519plus.")
-        )
-        and args["flow"] == "xtls-rprx-vision",
-        tr("Missing ENC or Vision settings."),
+        args["encryption"] == "none" or args["encryption"].startswith("mlkem768x25519plus."),
+        tr("Invalid ENC option."),
     )
     return (
         "vless://"
@@ -798,6 +799,7 @@ def pairs(d):
             settings = ib["settings"]
             if protocol == "vless":
                 require(settings["clients"][0]["id"] == c["uuid"], msg)
+                check_vision_pair(c, ib)
                 if c.get("network") == "xhttp":
                     require(ib["streamSettings"]["xhttpSettings"]["path"] == c["xhttp-opts"]["path"], msg)
             elif protocol == "shadowsocks":
@@ -1175,6 +1177,55 @@ def parse_exit_ss(raw):
 
 
 REALITY_MODES = ("x25519", "mlkem", "xhttp-x25519", "xhttp-mlkem")
+VISION_FLOW = "xtls-rprx-vision"
+VISION_MODES = (*REALITY_MODES, "enc")
+
+
+def supports_vision(c):
+    if c.get("type") != "vless":
+        return False
+    # A direct TCP + REALITY session supports Vision. Other managed
+    # transports require a VLESS Encryption session, including XHTTP.
+    if c.get("network") == "tcp" and c.get("tls") and c.get("reality-opts"):
+        return True
+    return (profile(c) in ("enc", "xhttp-x25519", "xhttp-mlkem")
+            and c.get("network") in ("tcp", "xhttp")
+            and c.get("encryption") not in (None, "", "none"))
+
+
+def vision_enabled(c):
+    # Read the actual state. A manager-only update must keep exporting
+    # working pre-Vision links until the server has been refreshed.
+    flow = c.get("flow", "")
+    require(flow == "" or (flow == VISION_FLOW and supports_vision(c)),
+            tr("Unsupported Vision settings for this protocol."))
+    return flow == VISION_FLOW
+
+
+def check_vision_pair(c, ib):
+    settings = ib["settings"]
+    user = settings["clients"][0]
+    expected = VISION_FLOW if vision_enabled(c) else ""
+    require(user.get("flow", settings.get("flow", "")) == expected,
+            tr("The server and client have different Vision settings."))
+    if expected:
+        stream = ib["streamSettings"]
+        direct = (stream.get("network") in ("tcp", "raw")
+                  and stream.get("security") in ("tls", "reality"))
+        require(direct or settings.get("decryption") not in (None, "", "none"),
+                tr("This transport requires VLESS Encryption for Vision."))
+
+
+def enable_vision(c, ib):
+    """Apply the same flow on both sides, without changing credentials."""
+    if not supports_vision(c) or vision_enabled(c):
+        return False
+    settings = ib["settings"]
+    require(len(settings["clients"]) == 1 and not settings.get("flow"),
+            tr("Local protocol settings are inconsistent."))
+    c["flow"] = settings["clients"][0]["flow"] = VISION_FLOW
+    check_vision_pair(c, ib)
+    return True
 
 
 def has_reality_443(cs):
@@ -1432,7 +1483,6 @@ def make_pair(
         )
         private, public, sid = reality_keys(xray)
         dec, enc = enc_pair(xray, mode)
-        flow = "xtls-rprx-vision"
         reality = {
             "show": False,
             "target": "127.0.0.1:8443",
@@ -1446,7 +1496,7 @@ def make_pair(
             "listen": bind_address(),
             "port": port,
             "protocol": "vless",
-            "settings": {"clients": [{"id": uid, "flow": flow}], "decryption": dec},
+            "settings": {"clients": [{"id": uid}], "decryption": dec},
             "streamSettings": {
                 "network": "tcp",
                 "security": "reality",
@@ -1462,7 +1512,6 @@ def make_pair(
             "network": "tcp",
             "tls": True,
             "udp": True,
-            "flow": flow,
             "encryption": enc,
             "servername": domain,
             "client-fingerprint": "chrome",
@@ -1472,6 +1521,7 @@ def make_pair(
                 "support-x25519mlkem768": True,
             },
         }
+    enable_vision(client, inbound)
     if mode != "xhttp":
         inbound["listen"] = bind_address()
     inbound["tag"] = mode if client["port"] == 443 else f"{mode}-{client['port']}"
@@ -1571,6 +1621,8 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
     for c, ib in items:
         k = profile(c)
         p = int(c["port"])
+        if c["type"] == "vless":
+            check_vision_pair(c, ib)
         require(
             not (web and p == 80)
             and not (r443 and p == 8443)
@@ -2394,6 +2446,8 @@ def outbound(cfg):
             "protocol": "socks",
             "settings": {**target, "user": cfg["username"], "pass": cfg["password"]},
         }
+    if cfg["type"] == "vless" and vision_enabled(cfg):
+        target["flow"] = VISION_FLOW
     if mode == "enc":
         return {
             "protocol": "vless",
@@ -2447,7 +2501,6 @@ def outbound(cfg):
                 "xhttpSettings": xhttp_settings,
             }
     else:
-        target["flow"] = cfg["flow"]
         real = cfg["reality-opts"]
         stream = {
             "network": "tcp",
@@ -2467,7 +2520,7 @@ def check_proxy():
     local = clients(root)
     failures = []
     for i, c in enumerate(local, 1):
-        label = f"#{i}/{len(local)} · {LABELS[profile(c)]}"
+        label = f"#{i}/{len(local)} · {protocol_label(c)}"
         if c.get("r4-exit-ss"):
             label += " → SS"
         say(tr("Checking ") + label)
@@ -3504,6 +3557,8 @@ def mihomo_proxy_from_client(c):
     # The entire r4-* namespace is local metadata, including exit credentials.
     p = {k: copy.deepcopy(v) for k, v in c.items() if not k.startswith("r4-")}
     p["server"], p["port"] = _export_endpoint(c)
+    if c["type"] == "vless" and not vision_enabled(c):
+        p.pop("flow", None)
     if c.get("r4-relay-host") and p.get("type") == "hysteria2":
         p.pop("ports", None)
     if p.get("encryption") in ("", "none"):
@@ -4841,6 +4896,7 @@ def change_protocol(
     force_web=False,
     *,
     edit=None,
+    refresh=False,
 ):
     require(
         not (root / ".stopped").exists(),
@@ -4849,6 +4905,16 @@ def change_protocol(
     with phase(1, 4, "Check the requested change and port assignments"):
         domain = domain_of(root)
         current = pairs(root)
+        upgraded = []
+        if refresh:
+            require(mode is None and index is None and edit is None and not new_domain,
+                    tr("Invalid selection."))
+            for i, (c, ib) in enumerate(current, 1):
+                if enable_vision(c, ib):
+                    upgraded.append(i)
+            if upgraded:
+                field("Enable XTLS Vision", ", ".join(f"#{i}" for i in upgraded))
+                say("Update the affected client links after the checks pass.")
         if new_domain:
             new_domain = endpoint_host(new_domain)
             retarget(current, domain, new_domain)
@@ -5149,6 +5215,10 @@ def change_protocol(
             raise
     ok("Changes applied and checked.")
     summary(root, bool(new_domain))
+    if upgraded:
+        ok("XTLS Vision enabled. Refresh subscriptions or reimport the affected links.")
+        if not primary:
+            say("If a primary stores this node, replace its old link with 9 → 9 there.")
 
 
 DEFAULT = {"enc": 2053, "ss2022": 0, "socks5": 0}
@@ -5163,6 +5233,11 @@ LABELS = {
     "xhttp": "VLESS + XHTTP · TLS",
     "enc": "VLESS + ENC",
 }
+
+
+def protocol_label(c):
+    label = LABELS[profile(c)]
+    return label + " · Vision" if vision_enabled(c) else label
 
 
 def transport_label(c):
@@ -5219,7 +5294,7 @@ def facts(d):
                 (
                     n,
                     c["name"],
-                    LABELS[profile(c)],
+                    protocol_label(c),
                     transport_label(c),
                     c["port"],
                 )
@@ -5229,6 +5304,8 @@ def facts(d):
         # Keep long IPv6 endpoints and hop ranges out of the main table.
         extras = []
         for i, c in enumerate(items, 1):
+            if supports_vision(c) and not vision_enabled(c):
+                extras.append((i, "XTLS Vision", "Run r4 refresh to enable Vision"))
             if c.get("r4-source"):
                 extras.append((i, "Allowed source", c["r4-source"]))
             if c.get("ports") and profile(c) == "hy2":
@@ -5408,9 +5485,9 @@ def select_protocol():
         v = choose(
             "Select a protocol",
             {
-                "1": "VLESS · TCP + REALITY + ENC",
-                "2": "VLESS · XHTTP + REALITY + ENC",
-                "3": "VLESS · TCP + ENC (NAT / IX)",
+                "1": "VLESS · TCP + REALITY + ENC + Vision",
+                "2": "VLESS · XHTTP + REALITY + ENC + Vision",
+                "3": "VLESS · TCP + ENC + Vision (NAT / IX)",
                 "4": "HY2 · UDP, optional port hopping",
                 "5": "SS2022 · Rust · TCP/UDP",
                 "6": "SOCKS5 · TCP, no transport encryption",
@@ -5490,6 +5567,8 @@ def wizard():
     banner(tr("Setup summary"))
     field(tr("Role"), tr("Primary") if role == "1" else tr("Secondary"), "purple")
     field(tr("Protocol"), LABELS[mode])
+    if mode in VISION_MODES:
+        field("XTLS Vision", "Enabled")
     field(tr("Listen port"), options["port"])
     if options.get("source"):
         field("Allowed source", options["source"])
@@ -5799,7 +5878,7 @@ def pick_index(items=None, title="Select a local protocol", *, always=False, eli
         tr(title),
         {
             **{
-                str(i): c["name"] + "  ·  " + LABELS[profile(c)] + " · " + str(c["port"])
+                str(i): c["name"] + "  ·  " + protocol_label(c) + " · " + str(c["port"])
                 for i, c in enumerate(items, 1) if i - 1 in eligible
             },
             "0": tr("Back"),
@@ -5909,8 +5988,8 @@ def protocol_menu():
         banner(tr("Protocol settings"))
         for name, details in [
             ("TCP + REALITY", tr("Vision + ENC + own-site REALITY, auto HTTPS port")),
-            ("XHTTP + REALITY", tr("XHTTP + xmux + ENC + own-site REALITY, auto HTTPS port")),
-            ("VLESS + ENC", tr("X25519, random high TCP port, no domain (NAT / IX)")),
+            ("XHTTP + REALITY", tr("Vision + ENC + XHTTP, auto HTTPS port")),
+            ("VLESS + ENC", tr("Vision + X25519, high TCP port, no domain (NAT / IX)")),
             ("HY2", tr("QUIC, 60 s UDP idle timeout, high random port + port hopping")),
             ("SS2022", f"shadowsocks-rust {SS_VERSION} · " + tr("AES-128-GCM, random high TCP and UDP port")),
             ("SOCKS5", tr("Random high TCP port, optional source filter")),
@@ -5944,7 +6023,7 @@ def protocol_menu():
             return
         current = initial[idx]
         field("Name", current["name"])
-        field("Protocol", LABELS[profile(current)])
+        field("Protocol", protocol_label(current))
         field("Listen port", str(current["port"]) + " · " + transport_label(current))
     if op in ("8", "H"):
         others = [c for i, c in enumerate(initial) if i != idx]
@@ -8102,7 +8181,7 @@ def action(name):
     if name == "domain":
         return change_domain()
     if name == "refresh":
-        return change_protocol(None, None, force_web=web_enabled(root))
+        return change_protocol(None, None, force_web=web_enabled(root), refresh=True)
     if name == "site":
         return site_menu()
     if name == "role":
