@@ -50,6 +50,8 @@ class Issuance(unittest.TestCase):
 
     def test_blocked_domain_does_not_start_caddy(self):
         with (
+            tempfile.TemporaryDirectory() as private_root,
+            patch.object(m, "root", Path(private_root)),
             patch.object(m, "existing_cert", return_value=False),
             patch.object(m, "prior_limit", return_value="HTTP 429"),
             patch.object(m, "acme_helper") as helper,

@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import pwd
 import re
+import secrets
 import shutil
 import socket
 import ssl
@@ -158,7 +159,7 @@ class PanelServices:
                 port = m.random_high_port(exclude_ports=reserved)
                 m.check_port("127.0.0.1", port)
                 reserved.add(port)
-                info.update(domain=domains[key], port=port)
+                info.update(domain=domains[key], port=port, **self.new_entry())
                 m.field(label, "127.0.0.1:" + str(port))
             else:
                 info["endpoint"] = target[0]
@@ -186,6 +187,11 @@ class PanelServices:
                     self.require(self.m.host(domain) == domain and type(port) is int
                                  and self.m.HIGH_PORT_MIN <= port <= self.m.HIGH_PORT_MAX
                                  and port not in seen and domain not in seen)
+                    if "entry" in row or "ticket" in row:
+                        self.require(re.fullmatch("[0-9a-f]{48}", row["entry"])
+                                     and re.fullmatch("[0-9a-f]{64}", row["ticket"])
+                                     and row["entry"] not in seen and row["ticket"] not in seen)
+                        seen.update([row["entry"], row["ticket"]])
                     seen.update([port, domain])
                 else:
                     self.require(self.parse_target(row["endpoint"]) == (row["endpoint"], ""))
@@ -314,6 +320,124 @@ umask 077
             self.require(data == json.loads(expected))
 
     @staticmethod
+    def new_entry():
+        # The public entry and the host-only browser capability are distinct.
+        # Both are rotated together. Neither grants an application login.
+        return {"entry": secrets.token_hex(24), "ticket": secrets.token_hex(32)}
+
+    @staticmethod
+    def panel_url(info, private=True):
+        suffix = "/p/" + info["entry"] if private and info.get("entry") else ""
+        return "https://" + info["domain"] + suffix
+
+    @staticmethod
+    def panel_proxy(key, info):
+        def backend(subscription=False):
+            result = """reverse_proxy 127.0.0.1:%d {
+            header_up X-Real-IP {http.request.remote.host}
+            header_up -CF-Connecting-IP
+            header_up -True-Client-IP
+            header_up -Forwarded
+""" % info["port"]
+            if info.get("entry"):
+                # The browser pass belongs to the Caddy admission route.
+                # Forward application cookies without exposing that pass.
+                result += '            header_up Cookie "(^|;[ ]*)__Host-R4Gate=[^;]*(;[ ]*|$)" "$1"\n'
+            if subscription:
+                # Unknown MMW short codes can fall back to the SPA. Do not
+                # expose the panel HTML through this compatibility route.
+                result += """            @frontend header Content-Type text/html*
+            handle_response @frontend {
+                respond 404
+            }
+"""
+            return result + "        }"
+
+        if not info.get("entry"):
+            return "    " + backend()
+        entry = "/p/" + info["entry"]
+        cookie = "__Host-R4Gate=" + info["ticket"]
+        if key == "mmw":
+            public = """        @subscriber {
+            method GET HEAD
+            path_regexp subscriber ^/(api/clash/subscribe|t/[A-Za-z0-9]{8}|[A-Za-z0-9]{2,})/?$
+            not path /login /nodes /settings /users /rules /generator /probe /subscription /templates /404
+        }
+        handle @subscriber {
+            """ + backend(True) + """
+        }
+"""
+        else:
+            # Preserve the official token-gated Agent endpoint. The token
+            # is checked by Komari. Agent pairing never carries the UI key.
+            public = """        @agent {
+            method GET POST
+            path /api/clients/v2/rpc
+            query token=*
+        }
+        handle @agent {
+            """ + backend() + """
+        }
+"""
+        return f"""    route {{
+        @enter {{
+            method GET HEAD
+            path {entry} {entry}/
+        }}
+        handle @enter {{
+            header Cache-Control "private, no-store"
+            header Set-Cookie "{cookie}; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Lax"
+            redir * / 303
+        }}
+        @session header_regexp gate Cookie "(^|;[ ]*){cookie}(;|$)"
+        handle @session {{
+            {backend()}
+        }}
+{public}        handle {{
+            header Cache-Control "no-store"
+            respond 404
+        }}
+    }}"""
+
+    def rotate(self, selected):
+        m = self.m
+        config = self.check_ownership("panels")
+        self.require(config and m.feed(m.root) and selected and set(selected) <= set(config))
+        for key in selected:
+            config[key].update(self.new_entry())
+        path = m.root / "panels/managed.json"
+        files = (path, m.root / "Caddyfile", m.root / "caddy.json")
+        with contextlib.ExitStack() as stack:
+            saved = m._stage_node_backups(files, stack)
+            work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=m.root)))
+            base, marker, _ = files[1].read_text().partition(PANEL_MARKER)
+            self.require(marker)
+            routes = self.render_sites("", config, m.webport() == 8443)
+            m.text(work / "Caddyfile", base + routes)
+            m.prepare_caddy(work, m.root / "caddy")
+            changed = False
+            try:
+                m.atomic(path, (json.dumps(config, indent=2) + "\n").encode())
+                for dest in files[1:]:
+                    m.atomic(dest, (work / dest.name).read_bytes(), 0o640, "r443web")
+                changed = True
+                m.projects.reload(False)
+                m.projects.check_live(m.root)
+                self.check_panels()
+                m.page(m.domain_of(m.root), 443)
+                m.verify_feed(m.root)
+            except BaseException:
+                for dest in files:
+                    os.replace(saved[dest], dest)
+                if changed:
+                    m.projects.reload(False)
+                    m.projects.check_live(m.root)
+                raise
+        m.ok("Private entry updated. The previous link and browser pass for each selected panel have expired.")
+        for key in selected:
+            m.field(PANEL_LABEL[key], self.panel_url(config[key]))
+
+    @staticmethod
     def render_sites(body, config, shared):
         if not config and not shared:
             return body
@@ -334,10 +458,18 @@ umask 077
             return body
         body += PANEL_MARKER
         for key in PANEL_GROUPS["panels"]:
-            name, port = config[key]["domain"], config[key]["port"]
+            info = config[key]
+            name = info["domain"]
+            http_action = "respond 404" if info.get("entry") else f"redir https://{name}{{uri}} permanent"
+            privacy = ""
+            if key == "mmw" and info.get("entry"):
+                # Prevent third-party analytics scripts in the admin UI.
+                # Preserve the optional Cloudflare Turnstile login widget.
+                privacy = """        Content-Security-Policy "script-src-elem 'self' 'unsafe-inline' blob: https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'"
+"""
             site = f"https://{name}:8443 {{\n    bind 127.0.0.1" if shared else f"https://{name} {{"
             body += f"""http://{name} {{
-    redir https://{name}{{uri}} permanent
+    {http_action}
 }}
 {site}
     tls {{
@@ -348,13 +480,8 @@ umask 077
     header {{
         Referrer-Policy no-referrer
         X-Content-Type-Options nosniff
-    }}
-    reverse_proxy 127.0.0.1:{port} {{
-        header_up X-Real-IP {{http.request.remote.host}}
-        header_up -CF-Connecting-IP
-        header_up -True-Client-IP
-        header_up -Forwarded
-    }}
+{privacy}    }}
+{PanelServices.panel_proxy(key, info)}
 }}
 """
         return body
@@ -370,7 +497,8 @@ umask 077
         try:
             parsed = urllib.parse.urlsplit(raw if "://" in raw else "https://" + raw)
             self.require(parsed.scheme == "https" and parsed.hostname and parsed.username is None
-                         and not parsed.query and parsed.path in ("", "/", "/admin", "/admin/"), MONITOR_INVALID)
+                         and not parsed.query and (parsed.path in ("", "/", "/admin", "/admin/")
+                         or re.fullmatch("/p/[0-9a-f]{48}/?", parsed.path)), MONITOR_INVALID)
             hostname = parsed.hostname
             try:
                 addr = ipaddress.ip_address(hostname)
@@ -444,25 +572,37 @@ umask 077
         return listeners == [("0100007F", uid)]
 
     def check_site(self, key, info, public):
-        # Test the actual 443 path with the right SNI, including a shared
-        # REALITY listener. Never replace certificate verification with -k.
         host, port = info["domain"], info["port"]
-        if public:
-            connection = http.client.HTTPSConnection(host, 443, timeout=5)
-            connection._create_connection = lambda *a, **kw: socket.create_connection(("127.0.0.1", 443), 5)
-        else:
-            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
-        try:
-            connection.request("GET", "/", headers={"Host": host, "Connection": "close"})
-            response = connection.getresponse()
-            if response.status in (301, 302, 303, 307, 308):
-                location = response.getheader("Location", "")
-                return location.startswith("/") and not location.startswith("//")
-            # MMW can intentionally return 404 after its owner enables silent mode.
-            return ((response.status == 200 and bool(response.read(1)))
-                    or (key == "mmw" and response.status == 404))
-        finally:
-            connection.close()
+
+        def fetch(path, cookie=""):
+            if public:
+                connection = http.client.HTTPSConnection(host, 443, timeout=5)
+                connection._create_connection = lambda *a, **kw: socket.create_connection(("127.0.0.1", 443), 5)
+            else:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+            try:
+                headers = {"Host": host, "Connection": "close"}
+                if cookie:
+                    headers["Cookie"] = cookie
+                connection.request("GET", path, headers=headers)
+                r = connection.getresponse()
+                return r.status, r.getheader("Location", ""), r.getheader("Set-Cookie", ""), bool(r.read(1))
+            finally:
+                connection.close()
+
+        ticket = ""
+        if public and info.get("entry"):
+            if fetch("/")[0] != 404:
+                return False
+            status, location, grant, _ = fetch("/p/" + info["entry"])
+            ticket = "__Host-R4Gate=" + info["ticket"]
+            if (status != 303 or location != "/" or grant.split(";", 1)[0] != ticket
+                    or not all(x in grant for x in ("Secure", "HttpOnly", "Path=/", "SameSite=Lax"))):
+                return False
+        status, location, _, body = fetch("/", ticket)
+        if status in (301, 302, 303, 307, 308):
+            return location.startswith("/") and not location.startswith("//")
+        return (status == 200 and body) or (key == "mmw" and status == 404)
 
     def wait_site(self, key, info, *, public=False):
         m = self.m
@@ -495,9 +635,10 @@ umask 077
     def check_panels(self):
         m = self.m
         for key, info in self.active(m.root).items():
-            m.check_redirect(info["domain"])
+            if not info.get("entry"):
+                m.check_redirect(info["domain"])
             self.wait_site(key, info, public=True)
-            m.ok(m.tr(PANEL_LABEL[key]) + " · https://" + info["domain"])
+            m.ok(m.tr(PANEL_LABEL[key]) + " · " + m.tr("Private entry verified" if info.get("entry") else "HTTPS verified"))
 
     def agent_state(self):
         m = self.m
@@ -692,6 +833,10 @@ umask 077
         self.first_run_note()
 
     def first_run_note(self):
+        if all(info.get("entry") for info in self.active(self.m.root).values()):
+            self.m.say("Use the complete private links in P. A new browser visiting only the domain receives 404.")
+        else:
+            self.m.warn("Some panels still allow the bare domain. Choose 4 to issue private entry links.")
         self.m.say("Open each panel to complete its own setup. For private monitoring, turn on Private Site in Komari.")
 
     def details(self, d):
@@ -704,7 +849,7 @@ umask 077
         if (d / "monitor").is_dir():
             m.field("Komari Agent", self.agent_state())
 
-    def address_rows(self, d):
+    def address_rows(self, d, private=True):
         m = self.m
         rows = []
         if not m.node_ready() or m.front_active():
@@ -713,7 +858,8 @@ umask 077
         if m.web_enabled(d):
             rows.append((m.tr("Website URL"), "https://" + m.domain_of(d)))
         for key, entry in self.active(d).items():
-            rows.append((m.tr(PANEL_LABEL[key]), "https://" + entry["domain"]))
+            address = self.panel_url(entry, private) if private or not entry.get("entry") else entry["domain"] + " · P"
+            rows.append((m.tr(PANEL_LABEL[key]), address))
         if (d / "monitor").is_dir() and not (d / "monitor/paused").exists():
             rows.append((m.tr("Primary Komari"), self.load(d, "monitor")["komari-agent"]["endpoint"]))
         for item in m.projects.active():
@@ -730,9 +876,11 @@ umask 077
             rows.append((f"{i}  {label}", m._format_netloc(*m._export_endpoint(client))))
         return rows
 
-    def address_box(self, d):
+    def address_box(self, d, private=None):
         m = self.m
-        rows = self.address_rows(d)
+        if private is None:
+            private = m.sys.stdout.isatty()
+        rows = self.address_rows(d, private)
         if not rows:
             return 0
         w = m.screen_width()
@@ -751,9 +899,10 @@ umask 077
         count = 2
         for label, address in rows:
             width = m.cell_width(label)
-            if label_width + 6 + len(address) <= w:
+            size = m.cell_width(address)
+            if label_width + 6 + size <= w:
                 text = m.paint(label, "white") + " " * (label_width + 2 - width)
-                text += m.paint(address, "cyan") + " " * (w - label_width - 6 - len(address))
+                text += m.paint(address, "cyan") + " " * (w - label_width - 6 - size)
                 m.logline(line("│ ") + text + line(" │"))
                 count += 1
             else:
@@ -762,17 +911,17 @@ umask 077
                     count += 1
                 # Long addresses remain one copyable string, even on a
                 # narrow terminal. Let the terminal itself soft-wrap them.
-                if len(address) > w - 4:
+                if size > w - 4:
                     m.logline(m.paint(address, "cyan"))
                 else:
-                    m.logline(line("│ ") + m.paint(address.ljust(w - 4), "cyan") + line(" │"))
+                    m.logline(line("│ ") + m.paint(address + " " * (w - 4 - size), "cyan") + line(" │"))
                 count += 1
         m.logline(line("╰" + "─" * (w - 2) + "╯"))
         return count
 
     def links(self):
         m = self.m
-        self.address_box(m.root)
+        self.address_box(m.root, private=True)
         m.warn("Copy these links privately. They include credentials.")
         if m.feed(m.root):
             m.logline(m.tr("Subscription"))
@@ -784,14 +933,20 @@ umask 077
     def menu(self):
         m = self.m
         primary = bool(m.feed(m.root))
-        self.address_box(m.root)
+        self.address_box(m.root, private=True)
         self.details(m.root)
         options = {"1": "Show full links for copying"}
+        if primary and self.active(m.root):
+            if all(info.get("entry") for info in self.active(m.root).values()):
+                m.say("Use the complete link to enter. The browser pass lasts up to 8 hours. Keep the link private.")
+            else:
+                m.warn("Some panels still allow the bare domain. Choose 4 to issue private entry links.")
         if not (m.root / ".stopped").exists():
             if primary:
                 if self.active(m.root):
                     options["2"] = "Create a Komari pairing link from a node token"
                     options["3"] = "Change the two panel domains"
+                    options["4"] = "Enable or rotate private panel links"
                 else:
                     options["3"] = "Install Miaomiaowu and Komari"
             else:
@@ -807,6 +962,13 @@ umask 077
             target = self.prompt_agent()
             if target:
                 return self.connect(target)
+        if op == "4":
+            m.warn("Only selected entry links and browser passes will change. Keep the new URLs private.")
+            which = m.choose("Enable or rotate private panel links",
+                             {"1": "Miaomiaowu", "2": "Komari", "3": "Both panels", "0": "Back"})
+            if which == "0":
+                return m.BACK
+            return self.rotate({"1": ["mmw"], "2": ["komari"], "3": ["mmw", "komari"]}[which])
         if op == "3":
             if primary:
                 return self.configure_primary()

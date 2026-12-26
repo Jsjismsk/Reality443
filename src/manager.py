@@ -29,21 +29,24 @@ from pathlib import Path
 
 if __package__:
     from .linux import Linux
+    from .siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from .projects import CaddyProjects, SITES_MARKER, SITES_UNIT
     from .panels import PANEL_MARKER, PANEL_USER, PanelServices
     from .website import create_gallery, site_brand, site_documents
     from .terminal import cell_width, plain_text, screen_width, wrap_cells
 else:
     from linux import Linux
+    from siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from projects import CaddyProjects, SITES_MARKER, SITES_UNIT
     from panels import PANEL_MARKER, PANEL_USER, PanelServices
     from website import create_gallery, site_brand, site_documents
     from terminal import cell_width, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 apps = PanelServices(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
+shield = SiteGuard(sys.modules[__name__])
 
 # Embedded at build time. Dev runs read adjacent assets.
 ACME_HASHES = json.loads(Path(__file__).with_name("acme-sha256.json").read_text())
@@ -482,7 +485,11 @@ def core_units(d=None):
 
 
 def node_units(d=None):
-    return core_units(d) + apps.units(d or root)
+    d = d or root
+    units = core_units(d) + apps.units(d)
+    if d == root and web_enabled(d) and shield.enabled():
+        units.append(SITEGUARD_UNIT)
+    return units
 
 
 DOMAINLESS_MODES = ("enc", "ss2022", "socks5")
@@ -1618,7 +1625,7 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
         if k in REALITY_MODES:
             settings = ib["streamSettings"]["realitySettings"]
             settings["target"] = "127.0.0.1:8443" if r443 else "127.0.0.1:443"
-            settings["xver"] = 1 if r443 else 0
+            settings["xver"] = 1 if r443 or shield.enabled() else 0
         if k == "xhttp" and p == 443:
             require(xhttp_internal <= 18499, tr("No internal XHTTP ports available."))
             ib["port"] = xhttp_internal
@@ -1940,7 +1947,7 @@ def fetch(d, need_web=True):
 def prepare_caddy(d, bin):
     source = d / "Caddyfile"
     original = source.read_text()
-    routed = projects.routes(original)
+    routed = projects.routes(shield.route(original))
     if routed != original:
         atomic(source, routed.encode(), 0o644)
     env = dict(
@@ -1954,15 +1961,23 @@ def prepare_caddy(d, bin):
     )
     require(r.returncode == 0, tr("Caddyfile validation failed"))
     cfg = json.loads(r.stdout)
-    if PANEL_MARKER in routed or SITES_MARKER in routed:
+    limited = SITEGUARD_BLOCK in routed
+    if limited or PANEL_MARKER in routed or SITES_MARKER in routed:
         # Upstream connection errors can contain a Komari Agent token in
         # the request URI. Keep ACME diagnostics, exclude HTTP request logs.
         cfg.setdefault("logging", {}).setdefault("logs", {})["default"] = {
             "exclude": ["http.log.access", "http.log.error", "http.handlers.reverse_proxy"],
         }
-    # Only the dedicated loopback TLS socket may use PROXY protocol.
+    # A high-port REALITY listener forwards ordinary web traffic to
+    # Caddy on 443. Accept PROXY only from local Xray and never trust
+    # client-provided forwarding headers for byte accounting.
     for server in cfg["apps"]["http"]["servers"].values():
-        if server.get("listen") != ["127.0.0.1:8443"]:
+        if limited and server.get("listen") == [":443"]:
+            server["listener_wrappers"] = [
+                {"wrapper": "proxy_protocol", "allow": ["127.0.0.1/32"], "fallback_policy": "REJECT"},
+                {"wrapper": "tls"},
+            ]
+        elif server.get("listen") != ["127.0.0.1:8443"]:
             server.pop("listener_wrappers", None)
     # The HTTPS listener is local only. The ACME HTTP-01 listener must be public.
     for p in cfg["apps"]["tls"]["automation"]["policies"]:
@@ -2072,7 +2087,7 @@ depend() {{
 
 
 OPENRC_CRASHED = 32
-R4_DAEMONS = frozenset((*units, SITES_UNIT, "r4-relay", *("r4-" + k for k in PANEL_USER)))
+R4_DAEMONS = frozenset((*units, SITES_UNIT, SITEGUARD_UNIT, "r4-relay", *("r4-" + k for k in PANEL_USER)))
 
 
 def must_stop(name):
@@ -2975,6 +2990,7 @@ def launch():
     has_web = web_enabled(root)
     config = apps.active(root)
     if has_web:
+        shield.start()
         projects.transfer_certificates()
         if "issuer acme {" in (root / "Caddyfile").read_text():
             ensure_certificate(domain)
@@ -4769,7 +4785,7 @@ def change_protocol(
             check_subscription_size(len(current), len(peers))
         was_web = web_enabled(root)
         need_web = (force_web or need_web_for([c for c, _ in current], bool(primary))
-                    or (was_web and bool(projects.active())))
+                    or (was_web and (bool(projects.active()) or shield.enabled())))
         adding_web = need_web and not was_web
         removing_web = was_web and not need_web
         web_unit = system.path("r443-web")
@@ -5388,8 +5404,9 @@ def wizard():
         )
     field(tr("Domain" if need_web else "Address"), domain, "cyan")
     if panels:
-        field("Miaomiaowu", "https://" + panels["mmw"])
-        field("Komari", "https://" + panels["komari"])
+        field("Miaomiaowu", panels["mmw"])
+        field("Komari", panels["komari"])
+        say("Each panel will get its own random entry link after installation.")
     elif options.get("monitor"):
         field("Primary Komari", options["monitor"][0])
     field(
@@ -6080,10 +6097,12 @@ def ruleset(ssh, cs, forward=None, web=None, manual=()):
         )
         return ", ".join(map(str, sorted(ports)))
 
+    sets, blocked = shield.network_rules(ssh, cs, web, forward)
     lines = [
         "add table inet r4_guard",
         "delete table inet r4_guard",
         "table inet r4_guard {",
+        *sets,
         " chain input {",
         "  type filter hook input priority 0; policy drop;",
         '  iifname "lo" accept',
@@ -6092,6 +6111,7 @@ def ruleset(ssh, cs, forward=None, web=None, manual=()):
         "  ip protocol udp udp sport 67 udp dport 68 accept",
         "  ip6 nexthdr udp udp sport 547 udp dport 546 accept",
         "  ct state invalid drop",
+        *blocked,
     ]
     if tcp:
         lines.append("  tcp dport { " + numbers(tcp) + " } accept")
@@ -6111,12 +6131,17 @@ def desired_rules(ssh=None):
 
 
 def nft_apply(data, save=None):
-    payload = data.encode()
+    with shield.replay(data) as live:
+        _nft_apply(data, live, save)
+
+
+def _nft_apply(data, live, save):
+    payload = live.encode()
     sub(["nft", "-c", "-f", "-"], payload)
     with contextlib.ExitStack() as stack:
         if save is not None:
             backups = _stage_node_backups([save], stack)
-            atomic(save, payload)
+            atomic(save, data.encode())
         try:
             sub(["nft", "-f", "-"], payload)
         except BaseException:
@@ -6479,7 +6504,7 @@ def inbound_rows(data, ssh):
     rows, unknown = [], False
     for line in data.splitlines():
         line = " ".join(line.split()).rstrip(";")
-        if "dport" not in line:
+        if "dport" not in line or (line.endswith(" drop") and ("@web4 " in line or "@web6 " in line)):
             continue
         if "udp sport 67 udp dport 68" in line or "udp sport 547 udp dport 546" in line:
             continue
@@ -6676,7 +6701,7 @@ def security_dir():
         and not guard.stat().st_mode & 0o022
         and marker.is_file() and not marker.is_symlink()
         and marker.read_text() == "r4"
-        and all(not (guard / f).is_symlink() for f in ("enabled", "input.nft", "ban.json", "manual.json")),
+        and all(not (guard / f).is_symlink() for f in ("enabled", "input.nft", "ban.json", "manual.json", "website.json", "site-action.py")),
         "The security directory is not managed by R4.",
     )
 
@@ -6904,8 +6929,6 @@ def protect(allowlist=None):
         require(jail.is_file() and "jail_sha256" in previous, tr(BAN_ERROR))
     ports = ssh_ports()
     require(shutil.which("sshd"), tr("OpenSSH server was not found."))
-    if not system.systemd:
-        require(Path("/var/log/messages").exists(), tr("Enable syslog before continuing."))
     if previous is None:
         existing = system.exists("fail2ban")
         state = {
@@ -6924,6 +6947,16 @@ def protect(allowlist=None):
             ["grep", "-P", "r4"], input=b"r4\n", capture_output=True, timeout=5
         ).returncode:
             system.install("ban")
+    if not system.systemd and not Path("/var/log/messages").exists():
+        if not Path("/dev/log").exists() and system.exists("syslog"):
+            require(rc("syslog", "start") == 0, tr("Enable syslog before continuing."))
+        if Path("/dev/log").is_socket() and shutil.which("logger"):
+            sub(["logger", "-t", "r4", "Checking SSH log availability"])
+            for _ in range(10):
+                if Path("/var/log/messages").exists():
+                    break
+                time.sleep(0.1)
+        require(Path("/var/log/messages").exists(), tr("Enable syslog before continuing."))
     # Configure the distro SSH jail in a reversible drop-in. A second copy
     # would still ban allowlisted users under the distribution's defaults.
     state["section"] = "sshd"
@@ -6988,6 +7021,7 @@ def protect(allowlist=None):
                     require(rc("fail2ban", "stop") == 0, tr("Could not stop Fail2ban."))
             raise
     ok("SSH login protection is active.")
+    shield.follow_ssh(True)
     # Unbanning is deliberately after the rollback boundary. A removed ban
     # cannot be recreated with its original history by reverting a file.
     try:
@@ -7050,6 +7084,7 @@ def unprotect():
                 os.replace(backups[jail], jail)
             raise
         (guard / "ban.json").unlink()
+    shield.follow_ssh(state["running"])
     table(
         ("SSH protection", "Previous service", "On boot"),
         [
@@ -7162,7 +7197,7 @@ def security_menu():
     v = choose(
         "Security",
         {
-            "1": "Firewall and SSH ban status",
+            "1": "Firewall, SSH and website status",
             "2": "Enable the IPv4 / IPv6 firewall immediately",
             "3": "Enable or update permanent SSH bans",
             "4": "Remove the R4 firewall",
@@ -7171,6 +7206,7 @@ def security_menu():
             "7": "Remove manual ports only",
             "8": "SSH allowlist",
             "9": "Unban one SSH address",
+            "W": "Website traffic protection",
             **({"R": "Resync active service ports"} if (guard / "enabled").exists() else {}),
             "0": "Back",
         },
@@ -7180,6 +7216,9 @@ def security_menu():
     if v == "1":
         firewall_status()
         ban_status()
+        shield.status(False)
+    elif v == "W":
+        return shield.menu()
     elif v == "2":
         start_guard()
     elif v == "3":
@@ -7701,6 +7740,7 @@ def _check_uninstall():
         )
     if os.path.lexists(relay):
         _require_relay()
+    shield.uninstall_check()
     if os.path.lexists(guard):
         security_dir()
         _ban_state()
@@ -7709,7 +7749,7 @@ def _check_uninstall():
             tr("Unrecognized firewall service. Existing rules were preserved."),
         )
         require(
-            all(p.name in ("managed", "enabled", "input.nft", "ban.json", "manual.json") and p.is_file()
+            all(p.name in ("managed", "enabled", "input.nft", "ban.json", "manual.json", "website.json", "site-action.py") and p.is_file()
                 for p in guard.iterdir()),
             tr("The security directory is not managed by R4."),
         )
@@ -7735,6 +7775,8 @@ def uninstall():
         if relay.exists():
             forget("r4-relay")
         if guard.exists():
+            if shield.enabled():
+                shield.reconfigure(None, uninstall=True)
             unprotect()
             clear_guard()
             (guard / "manual.json").unlink(missing_ok=True)
@@ -7918,6 +7960,8 @@ def action(name):
         return projects.menu()
     if name == "security":
         return security_menu()
+    if name == "web-guard":
+        return shield.menu()
     if name == "relay":
         return relay_menu()
     if name == "stop" and front_active():
@@ -8064,7 +8108,7 @@ def main_choices():
     if not node_ready() or front_active():
         sections["M"] = "System"
     entries["M"] = ("misc", "Miscellaneous · Caddy projects")
-    entries["F"] = ("security", "Firewall and Fail2ban")
+    entries["F"] = ("security", "Firewall, Fail2ban and website limits")
     if "2" not in entries or entries["2"][0] != "help":
         entries["H"] = ("help", "Requirements and commands")
     entries["L"] = ("lang", "Language  ·  EN / ZH / RU")
@@ -8191,7 +8235,7 @@ def menu():
                 help_text()
             elif name == "status":
                 summary(root)
-            elif name in ("security", "peers", "relay", "protocol", "misc"):
+            elif name in ("security", "peers", "relay", "protocol", "misc", "web-guard"):
                 result = action(name)
             else:
                 with locked():
@@ -8225,7 +8269,8 @@ def help_text():
             ("r4 lang", "Language  ·  EN / ZH / RU"),
             ("r4 relay", tr("Realm relay")),
             ("r4 node", tr("Return to node mode")),
-            ("r4 security", tr("Inbound firewall and SSH bans")),
+            ("r4 security", tr("Firewall, Fail2ban and website limits")),
+            ("r4 web-guard", "Website traffic protection"),
             ("r4 misc", "Miscellaneous · Caddy projects"),
             ("r4 uninstall", tr("Uninstall")),
             ("r4 install", tr("Setup wizard")),
@@ -8289,7 +8334,7 @@ def main(args):
     os.environ["R4_LANG"] = language
     name = args[0].lower() if args else "menu"
     if name in ("menu", "lang", "install", "node", "role", "domain", "site",
-                "security", "relay", "protocol", "peers", "export", "panels", "pair", "misc"):
+                "security", "relay", "protocol", "peers", "export", "panels", "pair", "misc", "web-guard"):
         _enable_line_editing()
     if name == "lang":
         require(len(args) <= 2, "Use r4 lang en, zh or ru.")
@@ -8364,7 +8409,7 @@ def main(args):
                 return field("Caddy", service_state(SITES_UNIT))
             return say("No node configuration found.")
         return summary(root)
-    if name in ("security", "peers", "relay", "protocol", "misc"):
+    if name in ("security", "peers", "relay", "protocol", "misc", "web-guard"):
         return action(name)
     with locked():
         action(name)

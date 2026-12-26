@@ -2,7 +2,7 @@
 
 Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains. Secondary nodes can report to the primary through an authenticated Komari Agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[Download v1.4.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.4.0/Reality443-v1.4.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.4.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.4.0)
+[Download v1.5.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.5.0/Reality443-v1.5.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.5.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.5.0)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.4.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.5.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -60,6 +60,14 @@ Prepare **three distinct hostnames**. Direct each A or AAAA record to this serve
 3. Open both HTTPS links and complete each application's own first-run setup. Use strong, different passwords. Enable **Private Site** in Komari before connecting an agent if monitoring data should be restricted to signed-in users. R4 does not create panel administrators or save their passwords.
 
 The panel services are `r4-mmw` and `r4-komari`. Their working directories are `/opt/reality443/panels/mmw/work` and `/opt/reality443/panels/komari/work`. Back up the application data before uninstalling. Demotion stops both services and removes their public routes while keeping their data. Re-promotion reuses it. On a primary without panels, open **P → 3** to install them. On a primary with panels, the same option changes their domains. Updating the R4 manager alone does not replace running applications.
+
+### Private panel links
+
+New panels receive independent HTTPS links with `/p/` followed by 48 random hexadecimal characters. Copy the full links from the interactive address box or **P** in a private terminal. **Upgrading the manager preserves existing public panel routes.** Choose **P → 4 → 3** to enable private links on both existing panels. Choose **1** or **2** in the same submenu to enable or rotate just one link. No node refresh is needed.
+
+In a fresh browser session the bare hostname returns 404. A valid link sets a host-only Secure, HttpOnly cookie and redirects to the application root. The browser retains the pass for up to eight hours. Each application still requires its own setup and login. Use an independent browser session to check anonymous access, or run `r4 check`. Treat both the link and cookie as sensitive. Rotating a link invalidates its previous URL and browser pass while preserving application accounts, agent tokens and subscriptions.
+
+Miaomiaowu subscription downloads and Komari Agent reporting retain their native authorization. Pairing links omit the private UI path. A secondary can accept a full Komari entry URL and extracts the base address for the agent. Caddy reloads may briefly reconnect existing agents.
 
 At installation, R4 requests the latest stable release for each application from its official GitHub repository. It verifies the asset name, download origin and SHA-256 digest. If the API is unavailable, it announces a fallback to the verified [Miaomiaowu v0.10.1](https://github.com/iluobei/miaomiaowu/releases/tag/v0.10.1), [Komari 1.7.0](https://github.com/komari-monitor/komari/releases/tag/1.7.0) or [Komari Agent 1.7.0](https://github.com/komari-monitor/komari-agent/releases/tag/1.7.0) build. A mismatched digest stops installation.
 
@@ -208,7 +216,7 @@ Run `r4 relay` to manage forwarding rules interactively. Adding a route only ask
 
 Switching to relay mode stops the node services and reverses node tuning. A successful switch also revokes a primary's feed and removes its peer list. R4 keeps the local node credentials. Use `r4 stop` or Realm menu **4** to stop forwarding and keep saved routes. Use `r4 relay` → **3** to reactivate those routes. Run `r4 node` to return to node mode. Check the destination from a client after activating the relay.
 
-## Firewall and SSH protection
+## Firewall, website limits and SSH protection
 
 Open **F** or run `r4 security`. The firewall and Fail2ban can be enabled independently. Keep an SSH session open while testing a new connection. Leave a working console or recovery path available.
 
@@ -223,11 +231,29 @@ Open **F** or run `r4 security`. The firewall and Fail2ban can be enabled indepe
 | **7** | Remove only numbered manual rules. TCP and UDP are separate entries. |
 | **8** | Add the current SSH source, individual IPv4/IPv6 addresses or CIDR networks to the SSH allowlist, or remove an entry. |
 | **9** | Lift a single SSH ban without granting an exemption. |
+| **W** | Manage website traffic budgets, temporary bans and optional firewall enforcement. |
 | **R** | Resync active ports and HY2 redirects when the firewall is enabled. |
 
 **Before enabling the firewall**, use **6** for any unrelated services you need to keep reachable. Changes are saved while the firewall is off and take effect immediately while it is on. Check cloud security groups, UFW, firewalld and NAT separately.
 
 R4 derives automatic rules from detected SSH ports, local listeners, HTTP/HTTPS and active Realm routes. It keeps the source restriction on SOCKS5. A shared port lists all owners and stays open until the last service releases it. A protocol taking over a manual port also takes ownership of the rule. Removing or moving that protocol closes the old port unless another service still needs it. Only the matching transport is affected. HY2 hopping ranges are redirected before input filtering, so R4 protects the range and allows the destination listener. Front-end addresses and remote exits do not create local exceptions.
+
+### Rolling website traffic limits
+
+Open **F → W** or run `r4 web-guard`. Limits are opt-in. **2** enables the defaults. R4 verifies the matching `r4-siteguard` release binary and runs it as an unprivileged service over a local Unix socket. Enabling or disabling the feature briefly restarts the node. No new public listener is needed.
+
+| Default | Behavior |
+|---|---|
+| 16 MiB per IP in the last 10 seconds | An average of 1.6 MiB/s. Ongoing transfers wait for capacity. New requests receive an empty HTTP 429 with Retry-After. |
+| 128 MiB across visitors in the last 10 seconds | The shared cap limits total output. Hitting it alone never generates an individual ban. Use 0 to disable the shared cap. |
+| Three full per-IP windows within 40 seconds | With Fail2ban active, the independent `r4-website` jail temporarily blocks this IP for 30 minutes. Each event must be at least one window apart. One response can contribute at most once. |
+
+The service measures static response bodies written to Caddy for the main website. Multiple files, parallel requests, single byte ranges and alternate website listener ports share the same accounting. A slow download can exceed the window budget over time. The file's stated size, request count and lifetime total never trigger a ban. Proxy sessions, subscriptions, panels, separate Caddy projects, loopback checks and allowlisted sources are excluded. The event log retains only timestamps, a fixed event label and source IPs, with size-based truncation. This does not measure TLS handshakes, request data or network overhead. Upstream volume protection is still needed for network floods.
+
+- **1** displays recent usage, limits, refusals and active bans. **3** sets the window in seconds, per-IP and site budgets in MiB, repeat count and ban duration in minutes. The observation period is the window length times the repeat count plus one extra window. Adjust for normal page loads and shared IPs. Divide the site budget by the window length to estimate its average MiB/s ceiling.
+- **4** replaces the website-only IP/CIDR list. Enter keeps it and `-` clears it. R4 also inherits addresses from its managed SSH allowlist. Website-only entries grant no SSH exemptions. **5** lifts an individual website ban.
+- **6** defaults to website responses only. With both Fail2ban and the R4 firewall enabled, **6 → 2** also drops new TCP connections from banned IPs to ports 80, 443 and additional REALITY ports, excluding SSH ports. This can affect legitimate new proxy and panel connections behind the same IP. Existing connections remain established. **7** disables protection.
+- Throttling works independently. A running Fail2ban is linked when enabling limits. **8** resynchronizes the firewall and connects to Fail2ban if started later. **F → 3** additionally enables the SSH policy below.
 
 ### SSH allowlist and permanent bans
 
@@ -292,11 +318,13 @@ Back up panel databases, custom pages and credentials before uninstalling. The *
 
 ## Development
 
-The editable sources are in `src/` and `tools/acme-recovery/`. The site is compiled from `src/index.html`, `src/site_build.py` and the resources in `src/site/`. Build the optional static preview with `python3 tools/preview-site.py www.pineatlas.example dist/preview`. Build the ACME helpers with Go 1.26.4, then regenerate the manager and installer. The test CA runs locally.
+The editable sources are in `src/`, `tools/acme-recovery/` and `tools/siteguard/`. The site is compiled from `src/index.html`, `src/site_build.py` and the resources in `src/site/`. Build the optional static preview with `python3 tools/preview-site.py www.pineatlas.example dist/preview`. Build the helpers with Go 1.26.4, then regenerate the manager and installer. The test CA runs locally.
 
 ```sh
 (cd tools/acme-recovery && go test ./...)
+(cd tools/siteguard && go test -race ./...)
 sh tools/build-acme.sh
+sh tools/build-siteguard.sh
 python3 tools/build.py
 python3 -m unittest discover -s tests
 ```

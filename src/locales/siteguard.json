@@ -1,0 +1,310 @@
+{
+  "A full window slows ongoing transfers and returns empty 429 responses to new requests.": [
+    "额度用满后，正在传输的内容会限速，新请求暂时返回无正文的 429。",
+    "При исчерпании лимита передача замедляется, новые запросы получают пустой ответ 429."
+  ],
+  "All visitors": [
+    "全站合计",
+    "Весь сайт"
+  ],
+  "Also block new connections on shared ports": [
+    "同时拦截共享端口的新连接",
+    "Также блокировать новые подключения к общим портам"
+  ],
+  "Ban duration in minutes": [
+    "临时封禁时长（分钟）",
+    "Блокировка в минутах"
+  ],
+  "Both panels": [
+    "两个面板都更换",
+    "Обе панели"
+  ],
+  "Cannot identify the managed website route.": [
+    "无法识别 R4 主站的静态文件路由。",
+    "Не удалось определить маршрут основного сайта R4."
+  ],
+  "Changing limits resets the active window. Existing bans keep their expiry times.": [
+    "修改阈值会重置当前窗口，已有封禁按原时间到期。",
+    "Изменение лимитов сбрасывает текущее окно. Сроки действующих блокировок сохраняются."
+  ],
+  "Could not remove the website ban.": [
+    "主站解封失败，请检查 Fail2ban。",
+    "Не удалось снять блокировку сайта."
+  ],
+  "Could not start website protection.": [
+    "网站防护启动失败，请检查 r4-siteguard 服务。",
+    "Не удалось запустить защиту сайта. Проверьте r4-siteguard."
+  ],
+  "Could not write all website events. Check the service permissions.": [
+    "部分网站事件写入失败，请检查服务权限。",
+    "Не все события записаны. Проверьте права службы."
+  ],
+  "Disabling limits briefly restarts node services.": [
+    "关闭防护会短暂重启节点服务。",
+    "Отключение кратковременно перезапустит службы узла."
+  ],
+  "Downloading and verifying the website traffic service.": [
+    "正在下载并校验网站流量防护程序。",
+    "Загрузка и проверка службы защиты сайта."
+  ],
+  "Each panel will get its own random entry link after installation.": [
+    "安装后会为每个面板单独生成随机入口链接。",
+    "Каждая панель получит собственную случайную ссылку."
+  ],
+  "Enable or rotate private panel links": [
+    "启用或更换面板随机入口",
+    "Включить или сменить закрытые ссылки"
+  ],
+  "Enable recommended website limits": [
+    "按默认流量阈值启用防护",
+    "Включить рекомендуемые лимиты"
+  ],
+  "Enable the R4 firewall and link Fail2ban first.": [
+    "请先启用 R4 防火墙并接入 Fail2ban。",
+    "Сначала включите файрвол R4 и подключите Fail2ban."
+  ],
+  "Enabling limits briefly restarts node services.": [
+    "首次启用会短暂重启节点服务。",
+    "При включении службы узла кратковременно перезапустятся."
+  ],
+  "Enhanced mode also drops NEW connections from banned IPs on shared web ports. This can affect proxies and panels behind the same IP.": [
+    "加强模式还会丢弃被封 IP 到共享网页端口的新连接，可能影响同一出口的代理和面板。",
+    "Усиленный режим блокирует новые соединения с запрещённых IP на общих портах, включая панели и прокси."
+  ],
+  "Enter a value in the displayed range.": [
+    "请填写提示范围内的整数。",
+    "Укажите целое число в указанном диапазоне."
+  ],
+  "Firewall, Fail2ban and website limits": [
+    "防火墙、Fail2ban 和网站防刷",
+    "Файрвол, Fail2ban и лимиты сайта"
+  ],
+  "Firewall, SSH and website status": [
+    "查看防火墙、SSH 封禁和网站防护状态",
+    "Состояние файрвола, SSH и защиты сайта"
+  ],
+  "Firewall enforcement": [
+    "防火墙联动模式",
+    "Режим файрвола"
+  ],
+  "Full windows": [
+    "单 IP 达限次数",
+    "Достижений лимита IP"
+  ],
+  "Full windows before a ban": [
+    "封禁前需用满的窗口数",
+    "Число полных окон для блокировки"
+  ],
+  "HTTPS verified": [
+    "已验证 HTTPS",
+    "HTTPS проверен"
+  ],
+  "Limits use bytes sent during a rolling window. Requests and file size never trigger a ban.": [
+    "按滚动窗口内实际送出的网页响应正文计量。请求次数和文件大小都不是封禁依据。",
+    "Учитываются байты ответа за скользящее окно. Число запросов и размер файла сами по себе не приводят к блокировке."
+  ],
+  "MiB for all visitors, 0 disables": [
+    "全站每窗口流量（MiB），0 关闭",
+    "МиБ на весь сайт за окно, 0 отключить"
+  ],
+  "MiB per source": [
+    "单 IP 每窗口流量（MiB）",
+    "МиБ на IP за окно"
+  ],
+  "No active website bans.": [
+    "当前没有网站封禁。",
+    "Сейчас блокировок сайта нет."
+  ],
+  "Only sustained traffic can trigger a temporary ban. Without a running Fail2ban jail, limits still apply.": [
+    "只有短时间内多次用满单 IP 额度才会触发临时封禁。未接入运行中的 Fail2ban 时只限速。",
+    "Блокировка возможна при повторных превышениях лимита IP за короткое время. Без работающего фильтра Fail2ban действует только ограничение скорости."
+  ],
+  "Only limit website responses": [
+    "仅限制主站网页（推荐）",
+    "Только основной сайт"
+  ],
+  "Only selected entry links and browser passes will change. Keep the new URLs private.": [
+    "只更换所选面板的入口和浏览器通行凭证。请妥善保管新链接。",
+    "Изменятся только ссылки и пропуска выбранных панелей. Храните новые ссылки в тайне."
+  ],
+  "Per source": [
+    "每个 IP",
+    "На адрес"
+  ],
+  "Per-IP average at limit": [
+    "单 IP 达限均速",
+    "Средняя скорость на IP при лимите"
+  ],
+  "Private entry updated. The previous link and browser pass for each selected panel have expired.": [
+    "已更换所选面板入口。旧链接和旧浏览器通行凭证已失效。",
+    "Вход обновлён. Старые ссылки и пропуска браузера для выбранных панелей отозваны."
+  ],
+  "Private entry verified": [
+    "已验证随机入口",
+    "Закрытый вход проверен"
+  ],
+  "Refused requests": [
+    "被拒绝的请求",
+    "Отклонено запросов"
+  ],
+  "Replacement IPs or CIDRs, separated by commas": [
+    "新的主站白名单，多项 IP 或网段用逗号分隔",
+    "Новый список IP или подсетей через запятую"
+  ],
+  "Resync Fail2ban and the firewall": [
+    "重新同步 Fail2ban 和防火墙",
+    "Синхронизировать Fail2ban и файрвол"
+  ],
+  "Rolling window": [
+    "滚动窗口",
+    "Окно"
+  ],
+  "SSH exemptions are inherited. Enter replaces nothing. A dash clears only the website list.": [
+    "自动继承 R4 的 SSH 白名单。回车保留当前设置，输入 - 只清空主站专用名单。",
+    "Учитываются исключения SSH. Enter оставляет список, - очищает только исключения сайта."
+  ],
+  "Seconds remaining": [
+    "剩余秒数",
+    "Осталось секунд"
+  ],
+  "Sent in current window": [
+    "窗口内已发送",
+    "Передано за окно"
+  ],
+  "Sent since service start": [
+    "本次启动已发送",
+    "С запуска службы"
+  ],
+  "Set byte budgets and ban thresholds": [
+    "自定义窗口、流量和封禁阈值",
+    "Настроить окно, объём и блокировки"
+  ],
+  "Settings saved. Review the website bans and unban any newly trusted IPs.": [
+    "设置已保存。请核对网站封禁记录，必要时手动解封新加入白名单的 IP。",
+    "Настройки сохранены. Проверьте блокировки и при необходимости снимите их с добавленных IP."
+  ],
+  "Slowed responses": [
+    "被限速的响应",
+    "Замедлено ответов"
+  ],
+  "Some panels still allow the bare domain. Choose 4 to issue private entry links.": [
+    "部分面板仍可直接通过域名访问。选择 4 启用随机入口。",
+    "Некоторые панели доступны по домену. Выберите 4 для закрытого входа."
+  ],
+  "Source": [
+    "来源",
+    "Источник"
+  ],
+  "Start Fail2ban before linking website bans.": [
+    "请先启动 Fail2ban，再开启网站封禁联动。",
+    "Сначала запустите Fail2ban."
+  ],
+  "Start the node before changing website protection.": [
+    "请先恢复节点运行，再修改主站防护。",
+    "Запустите узел перед изменением защиты сайта."
+  ],
+  "Sustained high usage": [
+    "持续超速",
+    "Длительное превышение"
+  ],
+  "Temporary firewall bans": [
+    "防火墙临时拦截",
+    "Блокировка файрволом"
+  ],
+  "The limits apply to the main static website only. Panels, subscriptions and proxy sessions are excluded.": [
+    "只统计主站静态网页。代理会话、订阅、面板和独立项目不计入。",
+    "Учитывается только основной статический сайт. Панели, подписки, прокси и другие сайты исключены."
+  ],
+  "The site budget must be at least the per-IP budget, or 0 for no site cap.": [
+    "全站额度不能低于单 IP 额度。输入 0 可关闭全站上限。",
+    "Лимит сайта не может быть меньше лимита IP. Введите 0 для отключения общего лимита."
+  ],
+  "This address has no active website ban.": [
+    "该地址未被网站防护封禁。",
+    "Адрес не заблокирован защитой сайта."
+  ],
+  "Trusted IP / CIDR": [
+    "可信 IP 或网段",
+    "Доверенный IP или сеть"
+  ],
+  "Turn off website protection": [
+    "关闭主站流量防护",
+    "Выключить защиту сайта"
+  ],
+  "Unban one website visitor": [
+    "解封一个网站来源 IP",
+    "Разблокировать один адрес"
+  ],
+  "Unknown or modified website protection files. No changes made.": [
+    "网站防护文件来源不明或已被修改，未覆盖原配置。",
+    "Файлы защиты сайта не распознаны или изменены. Настройки сохранены."
+  ],
+  "Use the complete link to enter. The browser pass lasts up to 8 hours. Keep the link private.": [
+    "请使用完整入口链接。浏览器通行凭证有效期为 8 小时，请勿公开链接。",
+    "Используйте полную ссылку. Пропуск браузера хранится до 8 часов. Не публикуйте ссылку."
+  ],
+  "Use the complete private links in P. A new browser visiting only the domain receives 404.": [
+    "请用 P 中的完整链接打开面板。新浏览器只访问域名会返回 404。",
+    "Откройте полные ссылки из меню P. В новом браузере один домен вернёт 404."
+  ],
+  "Web throttling works independently. Enable SSH Fail2ban with F → 3 or link a running Fail2ban here.": [
+    "限速独立生效。需要临时封禁时，可通过 F → 3 启用 Fail2ban，或用本菜单 8 接入已运行的服务。",
+    "Лимиты работают отдельно. Для блокировок включите Fail2ban через F → 3 или подключите запущенную службу в пункте 8."
+  ],
+  "Website allowlist": [
+    "主站专用白名单",
+    "Исключения сайта"
+  ],
+  "Website ban removed. SSH bans are unchanged.": [
+    "主站已解封，SSH 封禁保持不变。",
+    "Блокировка сайта снята. Правила SSH не изменены."
+  ],
+  "Website limits": [
+    "网站限速",
+    "Лимиты сайта"
+  ],
+  "Website protection requires the node's main website.": [
+    "此功能用于节点主站，需要先部署带网站的节点。",
+    "Сначала настройте узел с основным сайтом."
+  ],
+  "Website settings changed. Reopen the security menu.": [
+    "主站防护设置已变化，请重新进入安全菜单。",
+    "Настройки защиты сайта изменились. Откройте меню заново."
+  ],
+  "Website statistics": [
+    "主站流量统计",
+    "Статистика сайта"
+  ],
+  "Website statistics unavailable.": [
+    "暂时无法读取主站统计。",
+    "Статистика сайта недоступна."
+  ],
+  "Website status and bans": [
+    "查看实时流量和封禁记录",
+    "Статистика и блокировки сайта"
+  ],
+  "Website traffic limits removed.": [
+    "已关闭网站防刷，恢复正常静态文件服务。",
+    "Ограничения сайта сняты. Статические файлы снова обслуживает Caddy."
+  ],
+  "Website traffic protection": [
+    "主站流量防刷",
+    "Защита основного сайта"
+  ],
+  "Website traffic protection is active.": [
+    "网站防刷已开启。",
+    "Защита сайта включена."
+  ],
+  "Window average": [
+    "窗口平均速度",
+    "Средняя за окно"
+  ],
+  "Window in seconds": [
+    "滚动窗口秒数",
+    "Длительность окна, с"
+  ],
+  "{n} windows within {s} s · {mins} min ban": [
+    "{s} 秒内用满 {n} 个窗口 · 封禁 {mins} 分钟",
+    "{n} полных окон за {s} с · блокировка на {mins} мин"
+  ]
+}

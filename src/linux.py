@@ -147,6 +147,11 @@ class Linux:
                 # jail. BusyBox grep cannot safely clean up shared tables.
                 "ban": ["fail2ban", "fail2ban-openrc", "nftables", "grep"],
             }[feature]
+            # The Fail2ban OpenRC unit requires a logger provider. Minimal
+            # Alpine images may only include the BusyBox executable.
+            if feature == "ban" and not Path("/dev/log").exists() and not any(
+                    self.exists(name) for name in ("syslog", "rsyslog", "syslog-ng", "socklog")):
+                pkgs.append("busybox-openrc")
             return [["apk", "add", "--no-cache", *pkgs]]
         if self.deb:
             pkgs = {
