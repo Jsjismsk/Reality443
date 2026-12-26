@@ -1,0 +1,218 @@
+{
+  "6 password failures in 10 min": [
+    "10 分钟内第 6 次密码错误",
+    "6 ошибок пароля за 10 мин"
+  ],
+  "Add IPs or CIDRs": [
+    "添加 IP 或网段",
+    "Добавить IP или подсети"
+  ],
+  "Add the current SSH source": [
+    "加入当前 SSH 来源 IP",
+    "Добавить текущий адрес SSH"
+  ],
+  "Allow inbound traffic": [
+    "手动放行 · 选择传输协议",
+    "Разрешить входящие подключения"
+  ],
+  "Allow manual ports": [
+    "手动放行端口",
+    "Добавить порты вручную"
+  ],
+  "Allowlist saved. Check existing bans and use option 9 if needed.": [
+    "白名单已保存，请核对已有封禁，必要时使用选项 9 解封。",
+    "Исключения сохранены. Проверьте старые блокировки и при необходимости снимите их в пункте 9."
+  ],
+  "An automatic port cannot be edited here. Change the service instead.": [
+    "包含自动管理的端口，整批未修改。请在对应服务中调整端口。",
+    "Автоматические порты изменяются в настройках службы. Изменения не внесены."
+  ],
+  "Checking SSH ports, the password filter and allowlist.": [
+    "正在检查 SSH 端口、密码错误匹配规则和白名单。",
+    "Проверка портов SSH, фильтра ошибок пароля и списка исключений."
+  ],
+  "Could not remove the SSH ban.": [
+    "SSH 解封失败，请检查 Fail2ban。",
+    "Не удалось снять блокировку SSH."
+  ],
+  "Current SSH source": [
+    "当前 SSH 来源",
+    "Источник SSH"
+  ],
+  "Enable or update permanent SSH bans": [
+    "启用或更新 SSH 永久封禁策略",
+    "Включить или обновить бессрочные блокировки SSH"
+  ],
+  "Enable the R4 firewall first.": [
+    "请先开启 R4 防火墙。",
+    "Сначала включите файрвол R4."
+  ],
+  "Enter adds the current SSH source. Type - to skip it or enter additional IPs or CIDRs.": [
+    "回车加入当前 SSH 来源。输入 - 跳过，或填写其他 IP 和网段一并加入。",
+    "Enter добавит текущий адрес SSH. Введите - для пропуска или укажите дополнительные IP и подсети."
+  ],
+  "Enter individual IPv4 or IPv6 addresses or network CIDRs. A /0 is not allowed.": [
+    "请输入有效的 IPv4、IPv6 地址或 CIDR 网段。不能放行 /0。",
+    "Введите адреса IPv4 или IPv6 либо подсети CIDR. Маска /0 запрещена."
+  ],
+  "Fail2ban persistence is disabled. Bans may be lost on restart.": [
+    "Fail2ban 没有持久化数据库，重启后可能丢失封禁记录。",
+    "База Fail2ban не сохраняется. Блокировки могут исчезнуть при перезапуске."
+  ],
+  "IP / CIDR": [
+    "IP 地址或网段",
+    "IP или подсеть"
+  ],
+  "Invalid manual firewall rules. Check manual.json.": [
+    "手动放行规则无效，请检查 manual.json。",
+    "Ошибка в правилах. Проверьте manual.json."
+  ],
+  "Live rules differ from the current configuration. Review them and use R to resync.": [
+    "当前放行规则与配置不一致。核对后可按 R 重新同步。",
+    "Правила расходятся с настройками. Проверьте их и нажмите R для синхронизации."
+  ],
+  "Loopback and server addresses are always exempt. Other security tools may still block access.": [
+    "默认豁免回环和服务器自身地址。其他安全工具仍可能限制登录。",
+    "Локальные адреса и адреса сервера исключены. Другие средства могут ограничить доступ."
+  ],
+  "Manual": [
+    "手动",
+    "Вручную"
+  ],
+  "Manual rule numbers to remove, Enter to cancel": [
+    "要删除的手动规则编号，回车取消",
+    "Номера ручных правил для удаления, Enter отменить"
+  ],
+  "Manual rules allow all sources. Automatic service rules are protected.": [
+    "手动规则对所有来源放行。自动管理的服务端口不能在这里修改。",
+    "Ручные правила разрешают все источники. Порты служб защищены от изменений."
+  ],
+  "Manual rules saved and applied.": [
+    "手动放行规则已保存并生效。",
+    "Ручные правила сохранены и применены."
+  ],
+  "Manual rules saved. Enable the firewall with option 2 to apply them.": [
+    "手动规则已保存。防火墙尚未开启，使用选项 2 后生效。",
+    "Правила сохранены. Включите файрвол в пункте 2."
+  ],
+  "Matching manual ports are now managed by their services.": [
+    "与服务重叠的手动端口已转为自动管理。",
+    "Совпавшие порты теперь управляются службами."
+  ],
+  "No custom SSH allowlist entries.": [
+    "尚未添加自定义 SSH 白名单。",
+    "Список пользовательских исключений SSH пуст."
+  ],
+  "No manual rules. Automatic ports follow their services.": [
+    "没有手动规则。自动端口随对应服务更新。",
+    "Ручных правил нет. Остальные порты управляются службами."
+  ],
+  "No.": [
+    "编号",
+    "№"
+  ],
+  "Only existing manual rules can be removed.": [
+    "只能删除已有的手动规则。",
+    "Удалить можно только существующие ручные правила."
+  ],
+  "Permanent": [
+    "永久",
+    "Бессрочно"
+  ],
+  "Ports or ranges, Enter to cancel": [
+    "端口或范围，如 8080,9000-9010，回车取消",
+    "Порты или диапазоны, Enter отменить"
+  ],
+  "R4 will configure the system SSH jail. Existing allowlist entries are retained.": [
+    "将更新系统 SSH 封禁策略，保留已有白名单。",
+    "Будет обновлена политика SSH с сохранением исключений."
+  ],
+  "Redirect": [
+    "重定向",
+    "Перенаправление"
+  ],
+  "Remove an allowlist entry": [
+    "移除白名单条目",
+    "Удалить исключение"
+  ],
+  "Remove manual ports only": [
+    "删除手动放行规则",
+    "Удалить ручные правила"
+  ],
+  "Remove this entry": [
+    "确认移除",
+    "Удалить"
+  ],
+  "Remove this protection?": [
+    "确认移除当前来源的白名单保护？",
+    "Убрать защиту текущего адреса?"
+  ],
+  "Restore settings": [
+    "确认恢复设置",
+    "Восстановить настройки"
+  ],
+  "Restoring settings keeps ban history. Use option 9 first to unban an address.": [
+    "恢复设置会保留封禁记录。如需解封某个 IP，请先使用选项 9。",
+    "История блокировок сохранится. При необходимости сначала снимите блокировку в пункте 9."
+  ],
+  "Resync active service ports": [
+    "重新同步运行中服务的端口",
+    "Синхронизировать порты активных служб"
+  ],
+  "SSH allowlist": [
+    "SSH 白名单",
+    "Исключения SSH"
+  ],
+  "SSH allowlist, comma separated": [
+    "SSH 白名单，多项用逗号分隔",
+    "Исключения SSH через запятую"
+  ],
+  "SSH ban removed. Future failures still count.": [
+    "SSH 已解封。后续密码错误仍会计数。",
+    "Адрес разблокирован. Новые ошибки по-прежнему учитываются."
+  ],
+  "SSH settings changed. Reopen the security menu.": [
+    "SSH 设置已变化，请重新进入安全菜单。",
+    "Настройки SSH изменились. Откройте меню заново."
+  ],
+  "SSH source not detected. Enter trusted IPs, - to skip, or Enter to cancel.": [
+    "未识别当前 SSH 来源。请填写可信 IP，输入 - 跳过，直接回车取消。",
+    "Источник SSH не определён. Введите доверенные IP, - для пропуска или Enter для отмены."
+  ],
+  "Single IP to unban, Enter to cancel": [
+    "要解封的单个 IP，回车取消",
+    "IP для разблокировки, Enter отменить"
+  ],
+  "The live SSH policy differs from the requested settings. Check Fail2ban.": [
+    "实际 SSH 策略与设置不符，请检查 Fail2ban。",
+    "Текущая политика SSH отличается от настроек. Проверьте Fail2ban."
+  ],
+  "This IP is not banned by the SSH jail.": [
+    "该地址未被 SSH 防护封禁。",
+    "Этот адрес не заблокирован службой SSH."
+  ],
+  "This entry covers your current SSH connection.": [
+    "该条目包含当前 SSH 来源，移除后可能被封禁。",
+    "Удаление этого исключения может привести к блокировке текущего адреса SSH."
+  ],
+  "UDP range": [
+    "UDP 跳跃范围",
+    "Порты UDP"
+  ],
+  "Unban one SSH address": [
+    "手动解封一个 SSH 地址",
+    "Разблокировать один IP для SSH"
+  ],
+  "Use option 3 to set the initial SSH allowlist.": [
+    "请先使用选项 3 启用 SSH 防护并设置初始白名单。",
+    "Сначала включите защиту SSH и укажите исключения в пункте 3."
+  ],
+  "Use option 3 to upgrade the previous SSH policy.": [
+    "当前仍为旧版 SSH 策略，可使用选项 3 更新。",
+    "Действует старая политика SSH. Для обновления выберите пункт 3."
+  ],
+  "Use ports 1–65535, for example 8080,8443 or 9000-9010. Up to 256 at once.": [
+    "请填写 1–65535 的端口，如 8080,8443 或 9000-9010，每次最多 256 个。",
+    "Укажите порты 1–65535, например 8080,8443 или 9000-9010. До 256 за раз."
+  ]
+}

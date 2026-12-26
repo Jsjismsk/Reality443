@@ -143,7 +143,9 @@ class Linux:
                 "caps": ["libcap-setcap"],
                 "tc": ["iproute2-tc"],
                 "guard": ["nftables"],
-                "ban": ["fail2ban", "fail2ban-openrc", "nftables"],
+                # Fail2ban's nftables action uses grep -P when removing a
+                # jail. BusyBox grep cannot safely clean up shared tables.
+                "ban": ["fail2ban", "fail2ban-openrc", "nftables", "grep"],
             }[feature]
             return [["apk", "add", "--no-cache", *pkgs]]
         if self.deb:

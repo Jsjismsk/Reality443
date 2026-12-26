@@ -35,7 +35,7 @@ else:
     from terminal import cell_width, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -4302,12 +4302,19 @@ def reload_node(*, previous=None):
     for name in reversed(node_units(root)):
         if must_stop(name):
             require(rc(name, "stop") == 0, tr("Could not stop the service."))
+    # Change port ownership after the old sockets are closed and before
+    # the new ones bind. This also protects a restricted SOCKS listener
+    # from a briefly unrestricted rule during replacement or rollback.
     if previous is None:
+        sync_firewall()
         launch()
     else:
         # Rollback must not retry issuance, change boot policy or depend on
         # the same external health check that just failed.
-        restore_services(*previous)
+        try:
+            sync_firewall()
+        finally:
+            restore_services(*previous)
 
 
 def keep_issuer(d):
@@ -4676,6 +4683,12 @@ def change_protocol(
                     keep_issuer(d)
                 prepare_caddy(d, caddy)
             rust_files = stage_shadowsocks(d, clients(d))
+            if (guard / "enabled").exists():
+                # Reject a bad rule or an unowned firewall before stopping
+                # services, touching certificates or modifying node files.
+                require_guard()
+                proposed = ruleset(ssh_ports(), clients(d), web=need_web, manual=manual_ports())
+                sub(["nft", "-c", "-f", "-"], proposed.encode())
             issue = need_web and (bool(new_domain) or adding_web)
             if not issue:
                 preflight(d)
@@ -4732,6 +4745,8 @@ def change_protocol(
             publication = [primary, peers_file(root)]
             if not _private_sub_file(override_file(root)):
                 publication.append(override_file(root))
+        if (guard / "manual.json").is_file():
+            tracked.append(guard / "manual.json")
         original = _stage_node_backups(tracked + publication, stack)
         oldlog = XRAY_LOG.stat()
         active = {u: rc(u, "status", True) == 0 for u in node_units(root)}
@@ -4749,7 +4764,7 @@ def change_protocol(
                     if adding_web and (guard / "enabled").exists():
                         # Only HTTP-01 needs an extra port before the switch.
                         temporary_rules = True
-                        nft_apply(ruleset({*ssh_ports(), 80}, clients(root), web=False))
+                        nft_apply(desired_rules({*ssh_ports(), 80}))
                     # Keep saved orders even when a download fails. An IP-only
                     # node has no old certificate and its Xray may still be live.
                     services_changed = was_web
@@ -4802,10 +4817,11 @@ def change_protocol(
                         changed.append(p)
                         p.unlink(missing_ok=True)
                 shutil.chown(XRAY_LOG, user=user, group=user)
+                if (guard / "manual.json") in original:
+                    changed.append(guard / "manual.json")
                 services_changed = True
                 reload_node()
             with phase(4, 4, "Update network rules and any published subscription"):
-                sync_firewall()
                 sync_hy2_hop()
                 if primary:
                     changed.extend(publication)
@@ -4818,10 +4834,10 @@ def change_protocol(
             with contextlib.ExitStack() as undo:
                 if changed:
                     undo.callback(sync_hy2_hop)
-                if changed or temporary_rules:
-                    undo.callback(sync_firewall)
                 if services_changed:
                     undo.callback(reload_node, previous=(active, enabled))
+                elif changed or temporary_rules:
+                    undo.callback(sync_firewall)
                 if old_openrc:
                     undo.callback(restrict_openrc_binary, root / "xray", *old_openrc)
                 for n in moved:
@@ -5772,39 +5788,88 @@ def ssh_ports():
     return ports
 
 
-def ports_for(cs, forward=None, web=None):
-    tcp, udp, allow = set(), set(), []
+def port_plan(ssh, cs, forward=None, web=None):
+    """Match a transport and local port to all its owners and its source filter."""
+    owned, hops = {}, []
+
+    def add(proto, port, label, source=None):
+        require(type(port) is int and 1 <= port <= 65535, tr("Port numbers must be between 1 and 65535."))
+        labels, previous = owned.setdefault((proto, port), ([], source))
+        require(previous == source, tr("Two protocols use the same port."))
+        if label not in labels:
+            labels.append(label)
+
+    for port in ssh:
+        add("TCP", port, "SSH")
     if forward is not None:
-        for f in forward:
-            if f["tcp"]:
-                tcp.add(f["port"])
-            if f["udp"]:
-                udp.add(f["port"])
+        for route in forward:
+            for proto in ("tcp", "udp"):
+                if route[proto]:
+                    add(proto.upper(), route["port"], "Realm")
     elif cs is not None:
         if web is None:
             web = any(profile(c) not in DOMAINLESS_MODES for c in cs)
         if web:
-            tcp.update([80, 443])
+            add("TCP", 80, "HTTP")
+            add("TCP", 443, "HTTPS")
         for c in cs:
-            k = profile(c)
-            port = int(c["port"])
-            if k == "hy2" or (k == "ss2022" and ss_udp(c)):
-                udp.add(port)
-            if c.get("r4-source"):
-                allow.append((port, ipaddress.ip_network(c["r4-source"])))
-            elif k != "hy2":
-                tcp.add(port)
-    return tcp, udp, allow
+            kind, port = profile(c), int(c["port"])
+            if kind == "hy2":
+                add("UDP", port, "HY2")
+                if c.get("ports"):
+                    hops.append((*_hop_bounds(c["ports"]), port))
+                continue
+            source = ipaddress.ip_network(c["r4-source"]) if c.get("r4-source") else None
+            add("TCP", port, LABELS[kind], source)
+            if kind == "ss2022" and ss_udp(c):
+                add("UDP", port, "SS2022")
+    return owned, hops
 
 
-def ruleset(ssh, cs, forward=None, web=None):
-    tcp, udp, allow = ports_for(cs, forward, web=web)
-    tcp.update(ssh)
-    # An unrestricted rule must never precede and bypass a source filter.
-    require(
-        all(port not in tcp for port, _ in allow),
-        tr("Two protocols use the same port."),
-    )
+def current_inputs():
+    if front_active():
+        return None, relay_records(), False
+    if node_ready() and not (root / ".stopped").exists():
+        return clients(root), None, web_enabled(root)
+    return None, None, False
+
+
+def independent_ports(entries, owned, hops):
+    # HY2 ranges redirect to the listener before nft input processing.
+    # They must never become unrestricted accept rules of their own.
+    return {(proto, port) for proto, port in entries
+            if (proto, port) not in owned
+            and not (proto == "UDP" and any(a <= port <= b for a, b, _ in hops))}
+
+
+def manual_ports():
+    path = guard / "manual.json"
+    if not os.path.lexists(path):
+        return set()
+    security_dir()
+    error = tr("Invalid manual firewall rules. Check manual.json.")
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise RuntimeError(error) from None
+    require(isinstance(raw, list) and all(
+        isinstance(row, list) and len(row) == 2 and row[0] in ("TCP", "UDP")
+        and type(row[1]) is int and 1 <= row[1] <= 65535 for row in raw
+    ), error)
+    return {tuple(row) for row in raw}
+
+
+def ruleset(ssh, cs, forward=None, web=None, manual=()):
+    owned, hops = port_plan(ssh, cs, forward, web)
+    allow, tcp, udp = [], set(), set()
+    for (proto, port), (_, source) in owned.items():
+        if source is not None:
+            allow.append((port, source))
+        else:
+            (tcp if proto == "TCP" else udp).add(port)
+    for proto, port in independent_ports(manual, owned, hops):
+        require(proto in ("TCP", "UDP"), tr("Invalid selection."))
+        (tcp if proto == "TCP" else udp).add(port)
 
     def numbers(ports):
         require(
@@ -5840,14 +5905,7 @@ def ruleset(ssh, cs, forward=None, web=None):
 
 
 def desired_rules(ssh=None):
-    active = node_ready() and not (root / ".stopped").exists()
-    cs = clients(root) if active else None
-    return ruleset(
-        ssh_ports() if ssh is None else ssh,
-        cs,
-        relay_records() if front_active() else None,
-        web=web_enabled(root) if active else None,
-    )
+    return ruleset(ssh_ports() if ssh is None else ssh, *current_inputs(), manual=manual_ports())
 
 
 def nft_apply(data, save=None):
@@ -5868,14 +5926,123 @@ def nft_apply(data, save=None):
             raise
 
 
+def require_guard():
+    security_dir()
+    require(
+        managed_nft_unit(guard_unit, GUARD_INIT),
+        tr("Unrecognized firewall service. Existing rules were preserved."),
+    )
+
+
+def save_firewall(ssh, inputs, old, new):
+    enabled = (guard / "enabled").exists()
+    path = guard / "manual.json"
+    with contextlib.ExitStack() as stack:
+        if old != new:
+            backups = _stage_node_backups([path], stack)
+            atomic(path, (json.dumps(sorted(new)) + "\n").encode())
+        try:
+            if enabled:
+                nft_apply(ruleset(ssh, *inputs, manual=new), guard / "input.nft")
+        except BaseException:
+            if old != new:
+                if path in backups:
+                    os.replace(backups[path], path)
+                else:
+                    path.unlink(missing_ok=True)
+            raise
+
+
 def sync_firewall():
+    old = manual_ports()
+    if not old and not (guard / "enabled").exists():
+        return
     if (guard / "enabled").exists():
-        security_dir()
-        require(
-            managed_nft_unit(guard_unit, GUARD_INIT),
-            tr("Unrecognized firewall service. Existing rules were preserved."),
-        )
-        nft_apply(desired_rules(), guard / "input.nft")
+        require_guard()
+    inputs, ssh = current_inputs(), ssh_ports()
+    # Once a service takes over a manual port, removing that service must
+    # close the port instead of bringing back the old unrestricted rule.
+    new = independent_ports(old, *port_plan(ssh, *inputs))
+    save_firewall(ssh, inputs, old, new)
+    if new != old:
+        say("Matching manual ports are now managed by their services.")
+
+
+def edit_manual_ports(entries, remove=False):
+    """Recheck ownership under the caller's lock, including on removal."""
+    security_dir()
+    if (guard / "enabled").exists():
+        require_guard()
+    entries = set(entries)
+    require(entries and all(proto in ("TCP", "UDP") and type(port) is int and 1 <= port <= 65535
+                            for proto, port in entries), tr("Port numbers must be between 1 and 65535."))
+    old = manual_ports()
+    inputs, ssh = current_inputs(), ssh_ports()
+    plan = port_plan(ssh, *inputs)
+    require(independent_ports(entries, *plan) == entries,
+            tr("An automatic port cannot be edited here. Change the service instead."))
+    if not remove and node_ready() and (root / ".stopped").exists():
+        # Do not reopen stopped listeners or create an exception that will
+        # disappear if a subsequent attempt to start the node fails.
+        paused = port_plan((), clients(root), web=web_enabled(root))
+        require(independent_ports(entries, *paused) == entries,
+                tr("An automatic port cannot be edited here. Change the service instead."))
+    if remove:
+        require(entries <= old, tr("Only existing manual rules can be removed."))
+        new = old - entries
+    else:
+        new = old | entries
+    new = independent_ports(new, *plan)
+    if new == old:
+        return say("No changes.")
+    save_firewall(ssh, inputs, old, new)
+    if (guard / "enabled").exists():
+        ok("Manual rules saved and applied.")
+    else:
+        ok("Manual rules saved. Enable the firewall with option 2 to apply them.")
+
+
+def manual_numbers(raw):
+    parts = re.split(r"[,，\s]+", raw.strip())
+    ports = set()
+    for part in parts:
+        match = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?", part)
+        error = tr("Use ports 1–65535, for example 8080,8443 or 9000-9010. Up to 256 at once.")
+        require(match, error)
+        a, b = int(match[1]), int(match[2] or match[1])
+        require(1 <= a <= b <= 65535 and b - a < 256, error)
+        ports.update(range(a, b + 1))
+        require(len(ports) <= 256, error)
+    return ports
+
+
+def manual_menu(remove):
+    current = sorted(manual_ports())
+    if current:
+        table(("No.", "Protocol", "Port"),
+              [(i, proto, port) for i, (proto, port) in enumerate(current, 1)])
+    if remove:
+        if not current:
+            return say("No manual rules. Automatic ports follow their services.")
+
+        def selected(value):
+            if not value:
+                return set()
+            indices = manual_numbers(value)
+            require(max(indices) <= len(current), tr("Invalid selection."))
+            return {current[i - 1] for i in indices}
+        entries = prompt_value("Manual rule numbers to remove, Enter to cancel", selected)
+    else:
+        choice = choose("Allow inbound traffic", {"1": "TCP", "2": "UDP", "3": "TCP + UDP", "0": "Back"})
+        if choice == "0":
+            return
+        protocols = {"1": ("TCP",), "2": ("UDP",), "3": ("TCP", "UDP")}[choice]
+        say("Manual rules allow all sources. Automatic service rules are protected.")
+        numbers = prompt_value("Ports or ranges, Enter to cancel", lambda v: manual_numbers(v) if v else set())
+        entries = {(proto, port) for proto in protocols for port in numbers}
+    if entries:
+        with locked():
+            edit_manual_ports(entries, remove)
 
 
 GUARD_INIT = """#!/sbin/openrc-run
@@ -6132,45 +6299,49 @@ def inbound_rows(data, ssh):
     return rows, unknown
 
 
-def show_inbound(data, ssh):
+def show_inbound(data, ssh, *, live=False):
     rows, unknown = inbound_rows(data, ssh)
-    if rows:
-        # Take ports and sources from live rules. Annotate only known R4 services.
-        labels = {}
-        try:
-            if front_active():
-                for route in relay_records():
-                    for proto in ("tcp", "udp"):
-                        if route[proto]:
-                            labels[proto.upper(), route["port"]] = "Realm"
-            elif node_ready() and not (root / ".stopped").exists():
-                if web_enabled(root):
-                    labels["TCP", 80] = "HTTP"
-                    labels["TCP", 443] = "HTTPS"
-                for c in clients(root):
-                    kind = profile(c)
-                    if kind == "hy2":
-                        labels["UDP", int(c["port"])] = (
-                            f"HY2 ({c['ports']})" if c.get("ports") else "HY2"
-                        )
-                    elif kind == "ss2022" and ss_udp(c):
-                        labels["UDP", int(c["port"])] = "SS2022"
-                    if c["port"] != 443 and kind != "hy2":
-                        labels["TCP", int(c["port"])] = kind.upper()
-        except (OSError, ValueError, KeyError, RuntimeError, TypeError):
-            pass
-        rows = [
-            (
-                "SSH" if purpose == "SSH" else labels.get((proto, port), purpose),
-                proto,
-                port,
-                source,
-            )
-            for purpose, proto, port, source in rows
-        ]
-        table(("Access", "Protocol", "Port", "Allowed source"), rows)
+    try:
+        owned, hops = port_plan(ssh, *current_inputs())
+        manual = manual_ports()
+    except (OSError, ValueError, KeyError, RuntimeError, TypeError):
+        owned, hops, manual, unknown = {}, [], set(), True
+    result = []
+    for purpose, proto, port, source in rows:
+        key = proto, port
+        if key in owned:
+            labels, net = owned[key]
+            label = " / ".join(labels)
+            if source != (str(net) if net else "Any"):
+                unknown = True
+        elif key in manual:
+            label = "Manual"
+        else:
+            label = purpose
+        result.append((label, proto, port, source))
+    if result:
+        table(("Service", "Protocol", "Port", "Allowed source"), result)
     else:
         warn("No R4 service ports could be identified.")
+    if hops:
+        # Advertise the configured external range separately from the
+        # listener. Never infer a working redirect from an input rule.
+        active = ""
+        if live:
+            try:
+                active = sub(["nft", "-n", "list", "table", "inet", "r4_hy2_hop"])
+            except (OSError, RuntimeError, sp.TimeoutExpired):
+                pass
+        mapped = []
+        for a, b, dest in hops:
+            state = "Saved"
+            if live:
+                found = re.search(rf"\budp dport {a}-{b} redirect to :{dest}\b", active)
+                state = "Active" if found and ("UDP", dest) in [(r[1], r[2]) for r in rows] else "Unavailable"
+            mapped.append(("HY2", f"{a}-{b}", dest, state))
+        table(("Service", "UDP range", "Listen port", "Redirect"), mapped)
+    if live and ({(proto, port) for _, proto, port, _ in rows} != set(owned) | manual or unknown):
+        warn("Live rules differ from the current configuration. Review them and use R to resync.")
     if unknown:
         warn("Some port rules differ from the R4 format. The list is incomplete.")
     if not any(row[0] == "SSH" for row in rows):
@@ -6183,6 +6354,10 @@ def firewall_status():
     state = "Saved" if saved else "Off"
     if not saved:
         table(("Firewall", "State"), [("R4 inbound filter", "Off")])
+        manual = manual_ports()
+        if manual:
+            table(("Service", "Protocol", "Port"), [("Manual", *row) for row in sorted(manual)])
+            say("Manual rules saved. Enable the firewall with option 2 to apply them.")
         return
     try:
         data = sub(["nft", "-n", "list", "table", "inet", "r4_guard"])
@@ -6201,7 +6376,7 @@ def firewall_status():
         ssh = ssh_ports()
     except (OSError, ValueError, RuntimeError, sp.TimeoutExpired):
         ssh = set()
-    show_inbound(data, ssh)
+    show_inbound(data, ssh, live=True)
 
 
 def ban_details(data):
@@ -6232,7 +6407,12 @@ def ban_status():
         table(("Protection", "State"), [("R4 SSH jail", "Off")])
         return
     try:
-        section = json.loads(path.read_text())["section"]
+        state = json.loads(path.read_text())
+        if "allowlist" in state:
+            state = _ban_state()
+            require(jail.is_file(), tr(BAN_ERROR))
+            verify_ban(state)
+        section = state["section"]
         if section not in ("r4-sshd", "sshd"):
             raise ValueError
         counts, ips = ban_details(sub(["fail2ban-client", "status", section]))
@@ -6240,10 +6420,16 @@ def ban_status():
         table(("Configuration", "Live data"), [("Saved", "Unavailable")])
         warn("Could not read the SSH jail. Check Fail2ban and its service.")
         return
+    managed = "allowlist" in state
     table(
         ("SSH jail", "Status", "Threshold", "Ban time"),
-        [(section, "Active", "6 failures in 10 min", "1 hour")],
+        [(section, "Active", BAN_WINDOW if managed else "6 failures in 10 min",
+          "Permanent" if managed else "1 hour")],
     )
+    if managed:
+        show_allowlist(state["allowlist"])
+    else:
+        warn("Use option 3 to upgrade the previous SSH policy.")
     table(
         ("Metric", "Current", "Total"),
         [
@@ -6284,7 +6470,7 @@ def security_dir():
         and not guard.stat().st_mode & 0o022
         and marker.is_file() and not marker.is_symlink()
         and marker.read_text() == "r4"
-        and all(not (guard / f).is_symlink() for f in ("enabled", "input.nft", "ban.json")),
+        and all(not (guard / f).is_symlink() for f in ("enabled", "input.nft", "ban.json", "manual.json")),
         "The security directory is not managed by R4.",
     )
 
@@ -6300,7 +6486,10 @@ def start_guard():
             )
             require(not system.exists("r4-guard"), "A service with this name already exists.")
             ssh = ssh_ports()
-            data = desired_rules(ssh)
+            inputs = current_inputs()
+            old = manual_ports()
+            new = independent_ports(old, *port_plan(ssh, *inputs))
+            data = ruleset(ssh, *inputs, manual=new)
         banner("Firewall preview")
         show_inbound(data, ssh)
         warn(
@@ -6320,6 +6509,8 @@ def start_guard():
                 text(guard / "enabled", "1")
                 system.reload()
                 sub(system.boot("r4-guard", True))
+                if new != old:
+                    atomic(guard / "manual.json", json.dumps(sorted(new)).encode())
             except BaseException:
                 clear_guard()
                 raise
@@ -6349,76 +6540,254 @@ def clear_guard():
     table(("Firewall", "State"), [("R4 inbound filter", "Removed")])
 
 
-def protect():
-    security_dir()
-    require(
-        not os.path.lexists(jail) and not (guard / "ban.json").exists(),
-        "Fail2ban is already configured.",
-    )
-    ports = ssh_ports()
-    require(shutil.which("sshd"), "OpenSSH server was not found.")
-    if not system.systemd:
-        require(Path("/var/log/messages").exists(), "Enable syslog before continuing.")
-    existing = system.exists("fail2ban")
-    state = {
-        "boot": existing and system.enabled("fail2ban"),
-        "running": existing and rc("fail2ban", "status", True) == 0,
-        "installed": existing,
-    }
-    if (
-        system.id in ("rocky", "almalinux", "centos")
-        and not existing
-        and sp.run(["rpm", "-q", "epel-release"], capture_output=True).returncode
-    ):
-        system.install("epel")
-    system.install("ban")
-    system.reload()
-    section = "r4-sshd" if state["running"] else "sshd"
-    state["section"] = section
-    backend = (
-        "backend = systemd"
-        if system.systemd
-        else "logpath = /var/log/messages\nbackend = polling"
-    )
-    conf = f"""# R4 ssh protection
-[{section}]
+BAN_WINDOW = "6 password failures in 10 min"
+BAN_LOCAL = ("127.0.0.0/8", "::1")
+BAN_ERROR = "Manual configuration changes detected. Review the Fail2ban jail."
+ALLOW_ERROR = "Enter individual IPv4 or IPv6 addresses or network CIDRs. A /0 is not allowed."
+
+
+def canonical_ip(raw):
+    require(isinstance(raw, str) and "%" not in raw, tr(ALLOW_ERROR))
+    try:
+        value = ipaddress.ip_address(raw)
+    except ValueError:
+        raise RuntimeError(tr(ALLOW_ERROR)) from None
+    return str(getattr(value, "ipv4_mapped", None) or value)
+
+
+def ssh_client_ip():
+    for name, count in (("SSH_CONNECTION", 4), ("SSH_CLIENT", 3)):
+        fields = os.environ.get(name, "").split()
+        if len(fields) != count:
+            continue
+        try:
+            value = canonical_ip(fields[0])
+            client = ipaddress.ip_address(value)
+            if not (client.is_multicast or client.is_unspecified or client.is_loopback):
+                return value
+        except RuntimeError:
+            pass
+    return ""
+
+
+def allow_network(raw):
+    if "/" not in raw:
+        raw = canonical_ip(raw)
+    require("%" not in raw and re.fullmatch(r"[a-fA-F0-9:.]+(?:/[0-9]{1,3})?", raw), tr(ALLOW_ERROR))
+    try:
+        network = ipaddress.ip_network(raw)
+    except ValueError:
+        raise RuntimeError(tr(ALLOW_ERROR)) from None
+    if network.num_addresses == 1:
+        network = ipaddress.ip_network(canonical_ip(str(network.network_address)))
+    require(network.prefixlen and not network.is_multicast and not network.network_address.is_unspecified,
+            tr(ALLOW_ERROR))
+    if network.num_addresses == 1:
+        return str(network.network_address)
+    # A mapped IPv6 subnet could otherwise turn into a much broader IPv4 range.
+    require(not getattr(network.network_address, "ipv4_mapped", None), tr(ALLOW_ERROR))
+    return str(network)
+
+
+def allowlist_values(raw):
+    require(isinstance(raw, str), tr(ALLOW_ERROR))
+    values = re.split(r"[,，\s]+", raw.strip()) if raw else []
+    return list(dict.fromkeys(v for v in map(allow_network, values) if v not in BAN_LOCAL))
+
+
+def ssh_jail_text(ports, state, inherited=None):
+    backend = ("backend = systemd" if system.systemd else
+               "logpath = /var/log/messages\nbackend = polling")
+    # A single password attempt can also emit PAM, invalid-user, public-key
+    # and disconnect messages. Count only OpenSSH's final password failure.
+    # Anchor the address at the server-generated end of the message.
+    config = fr"""# R4 ssh protection
+[sshd]
 enabled = true
 filter = sshd
+prefregex = ^\s*(?:\S+\s+)?(?:auth(?:priv)?\.\w+\s+)?sshd(?:-session|-auth)?(?:\[\d+\])?:\s+<F-CONTENT>.+</F-CONTENT>$
+failregex = ^Failed password for .* from <ADDR> port \d+ ssh\d+(?: \[preauth\])?\s*$
+journalmatch = _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service + _COMM=sshd + _COMM=sshd-session + _COMM=sshd-auth
 port = {",".join(map(str, sorted(ports)))}
 {backend}
 banaction = nftables-multiport
 usedns = no
+ignoreself = true
 findtime = 600
 maxretry = 6
-bantime = 3600
+bantime.increment = false
+bantime = -1
 """
-    if not state["running"] and not system.systemd:
-        conf += "\n[sshd-ddos]\nenabled = false\n"
-    state["jail_sha256"] = hashlib.sha256(conf.encode()).hexdigest()
-    text(guard / "ban.json", json.dumps(state))
-    try:
-        text(jail, conf)
-        sub(["fail2ban-client", "-t"])
-        if rc("fail2ban", "status", True) == 0:
-            sub(["fail2ban-client", "reload"])
-        else:
-            require(rc("fail2ban", "start", True) == 0, "Could not start Fail2ban.")
-        for _ in range(20):
-            if (
-                sp.run(
-                    ["fail2ban-client", "status", section], capture_output=True, timeout=5
-                ).returncode
-                == 0
-            ):
-                break
-            time.sleep(0.4)
-        sub(["fail2ban-client", "status", section])
-        if not state["boot"]:
-            sub(system.boot("fail2ban", True))
-    except BaseException:
-        unprotect()
-        raise
+    def ignore_line(section):
+        if inherited is None:
+            return ""
+        prefix = inherited.get(section, []) if isinstance(inherited, dict) else (
+            ["%(known/ignoreip)s"] if section in inherited else []
+        )
+        return "ignoreip = " + " ".join(dict.fromkeys([*prefix, *BAN_LOCAL, *state["allowlist"]])) + "\n"
+
+    config += ignore_line("sshd")
+    if not system.systemd:
+        if not state["running"]:
+            config += "\n[sshd-ddos]\nenabled = false\n"
+        elif state.get("ddos"):
+            config += "\n[sshd-ddos]\n" + ignore_line("sshd-ddos")
+    return config
+
+
+def inherited_exemptions(dump):
+    # Fail2ban can only expand known/ignoreip once. If an earlier drop-in
+    # already uses it, preserve the resolved tokens from the configuration
+    # dump. Never copy a raw log line or arbitrary configuration syntax.
+    import ast
+    result = {}
+    for line in dump.splitlines():
+        if re.match(r"^\['set', 'sshd(?:-ddos)?', 'addignoreip'", line):
+            record = ast.literal_eval(line)
+            require(all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,255}", s)
+                        for s in record[3:]), tr(BAN_ERROR))
+            result.setdefault(record[1], []).extend(record[3:])
+    return result
+
+
+def live_ignore(section):
+    data = sub(["fail2ban-client", "get", section, "ignoreip"])
+    networks = []
+    for token in data.split():
+        if "%" not in token:
+            with contextlib.suppress(ValueError):
+                networks.append(ipaddress.ip_network(token))
+    return networks
+
+
+def banned_ips(section):
+    data = sub(["fail2ban-client", "status", section])
+    counts, ips = ban_details(data)
+    require(len(ips) == counts.get("Currently banned"),
+            tr("The current ban list is incomplete. Refresh the status to check again."))
+    return ips
+
+
+def unban_allowed(state):
+    networks = [ipaddress.ip_network(s) for s in state["allowlist"]]
+    if not networks:
+        return
+    for section in (["sshd", "sshd-ddos"] if state.get("ddos") else ["sshd"]):
+        matched = [str(ip) for ip in banned_ips(section) if any(ip in network for network in networks)]
+        for i in range(0, len(matched), 32):
+            sub(["fail2ban-client", "set", section, "unbanip", *matched[i:i+32]])
+
+
+def verify_ban(state):
+    fail = tr("The live SSH policy differs from the requested settings. Check Fail2ban.")
+    for key, value in (("maxretry", "6"), ("findtime", "600"), ("bantime", "-1")):
+        require(sub(["fail2ban-client", "get", "sshd", key]).strip() == value, fail)
+    require("Failed password for" in sub(["fail2ban-client", "get", "sshd", "failregex"]), fail)
+    for section in (["sshd", "sshd-ddos"] if state.get("ddos") else ["sshd"]):
+        networks = live_ignore(section)
+        require(all(any(ipaddress.ip_network(s).version == net.version and ipaddress.ip_network(s).subnet_of(net)
+                        for net in networks) for s in state["allowlist"]), fail)
+
+
+def protect(allowlist=None):
+    security_dir()
+    previous = _ban_state()
+    if previous is None:
+        require(not os.path.lexists(jail), tr("Fail2ban is already configured."))
+    else:
+        require(jail.is_file() and "jail_sha256" in previous, tr(BAN_ERROR))
+    ports = ssh_ports()
+    require(shutil.which("sshd"), tr("OpenSSH server was not found."))
+    if not system.systemd:
+        require(Path("/var/log/messages").exists(), tr("Enable syslog before continuing."))
+    if previous is None:
+        existing = system.exists("fail2ban")
+        state = {
+            "boot": existing and system.enabled("fail2ban"),
+            "running": existing and rc("fail2ban", "status", True) == 0,
+            "installed": existing,
+        }
+        if (system.id in ("rocky", "almalinux", "centos") and not existing
+                and sp.run(["rpm", "-q", "epel-release"], capture_output=True).returncode):
+            system.install("epel")
+        system.install("ban")
+        system.reload()
+    else:
+        state = dict(previous)
+        if system.id == "alpine" and sp.run(
+            ["grep", "-P", "r4"], input=b"r4\n", capture_output=True, timeout=5
+        ).returncode:
+            system.install("ban")
+    # Configure the distro SSH jail in a reversible drop-in. A second copy
+    # would still ban allowlisted users under the distribution's defaults.
+    state["section"] = "sshd"
+    state["allowlist"] = allowlist_values(" ".join(
+        state.get("allowlist", []) if allowlist is None else allowlist
+    ))
+    path = guard / "ban.json"
+    was_running = rc("fail2ban", "status", True) == 0
+    was_enabled = system.enabled("fail2ban") if previous else state["boot"]
+    with contextlib.ExitStack() as stack:
+        backups = _stage_node_backups([jail, path], stack)
+        touched = False
+        try:
+            # known/ignoreip is undefined on some releases. Probe the merged
+            # settings without our addresses before extending existing lists.
+            state["ddos"] = False
+            atomic(jail, ssh_jail_text(ports, state).encode())
+            dump = sub(["fail2ban-client", "-d"])
+            inherited = set(re.findall(r"^\['set', '(sshd(?:-ddos)?)', 'addignoreip'", dump, re.M))
+            state["ddos"] = not system.systemd and "['add', 'sshd-ddos'," in dump
+            conf = ssh_jail_text(ports, state, inherited).encode()
+            atomic(jail, conf)
+            try:
+                sub(["fail2ban-client", "-t"])
+            except RuntimeError:
+                if not inherited:
+                    raise
+                conf = ssh_jail_text(ports, state, inherited_exemptions(dump)).encode()
+                atomic(jail, conf)
+                sub(["fail2ban-client", "-t"])
+            state["jail_sha256"] = hashlib.sha256(conf).hexdigest()
+            atomic(path, (json.dumps(state) + "\n").encode())
+            touched = True
+            if was_running:
+                sub(["fail2ban-client", "reload"])
+            else:
+                require(rc("fail2ban", "start", True) == 0, tr("Could not start Fail2ban."))
+            for _ in range(20):
+                if sp.run(["fail2ban-client", "status", "sshd"], capture_output=True, timeout=5).returncode == 0:
+                    break
+                time.sleep(0.4)
+            sub(["fail2ban-client", "status", "sshd"])
+            verify_ban(state)
+            if not system.enabled("fail2ban"):
+                sub(system.boot("fail2ban", True))
+            database = sub(["fail2ban-client", "get", "dbfile"]).lower()
+            if "disabled" in database or ":memory:" in database:
+                warn("Fail2ban persistence is disabled. Bans may be lost on restart.")
+        except BaseException:
+            for p in (jail, path):
+                if p in backups:
+                    os.replace(backups[p], p)
+                else:
+                    p.unlink(missing_ok=True)
+            if touched or previous is None:
+                if system.enabled("fail2ban") != was_enabled:
+                    sub(system.boot("fail2ban", was_enabled))
+                if was_running and (previous or state["running"]):
+                    if touched:
+                        sub(["fail2ban-client", "reload"])
+                elif rc("fail2ban", "status", True) == 0:
+                    require(rc("fail2ban", "stop") == 0, tr("Could not stop Fail2ban."))
+            raise
     ok("SSH login protection is active.")
+    # Unbanning is deliberately after the rollback boundary. A removed ban
+    # cannot be recreated with its original history by reverting a file.
+    try:
+        unban_allowed(state)
+    except (RuntimeError, ValueError, OSError, sp.TimeoutExpired):
+        warn("Allowlist saved. Check existing bans and use option 9 if needed.")
 
 
 def _ban_state():
@@ -6431,7 +6800,10 @@ def _ban_state():
     )
     state = json.loads(before.read_text())
     require(
-        isinstance(state.get("running"), bool) and isinstance(state.get("boot"), bool),
+        isinstance(state, dict) and isinstance(state.get("running"), bool) and isinstance(state.get("boot"), bool)
+        and state.get("section", "sshd") in ("sshd", "r4-sshd")
+        and isinstance(state.get("allowlist", []), list)
+        and all(isinstance(s, str) and allow_network(s) == s for s in state.get("allowlist", [])),
         reason,
     )
     if os.path.lexists(jail):
@@ -6484,15 +6856,116 @@ def unprotect():
     )
 
 
+def show_allowlist(entries):
+    if entries:
+        table(("No.", "IP / CIDR"), enumerate(entries, 1))
+    else:
+        say("No custom SSH allowlist entries.")
+    say("Loopback and server addresses are always exempt. Other security tools may still block access.")
+
+
+def protection_menu():
+    with locked():
+        previous = _ban_state()
+    entries = (previous or {}).get("allowlist", [])
+    current = ssh_client_ip()
+    table(("Service", "Threshold", "Ban time"), [("SSH", BAN_WINDOW, "Permanent")])
+    show_allowlist(entries)
+    field("Current SSH source", current or tr("Unavailable"))
+    say("R4 will configure the system SSH jail. Existing allowlist entries are retained.")
+    if current:
+        say("Enter adds the current SSH source. Type - to skip it or enter additional IPs or CIDRs.")
+    else:
+        warn("SSH source not detected. Enter trusted IPs, - to skip, or Enter to cancel.")
+
+    def parse(raw):
+        if raw == "-":
+            return []
+        if not current and not raw:
+            raise Cancelled()
+        return ([current] if current else []) + allowlist_values(raw)
+    additions = prompt_value("SSH allowlist, comma separated", parse)
+    with locked():
+        require(_ban_state() == previous, tr("SSH settings changed. Reopen the security menu."))
+        say("Checking SSH ports, the password filter and allowlist.")
+        protect(entries + additions)
+        ban_status()
+
+
+def allowlist_menu():
+    with locked():
+        previous = _ban_state()
+    require(previous is not None, tr("Use option 3 to set the initial SSH allowlist."))
+    entries = previous.get("allowlist", [])
+    show_allowlist(entries)
+    current = ssh_client_ip()
+    if current:
+        field("Current SSH source", current)
+    choices = {}
+    if current and current not in entries:
+        choices["1"] = "Add the current SSH source"
+    choices["2"] = "Add IPs or CIDRs"
+    if entries:
+        choices["3"] = "Remove an allowlist entry"
+    key = choose("SSH allowlist", {**choices, "0": "Back"})
+    if key == "0":
+        return
+    if key == "3":
+        selected = choose("Remove an allowlist entry",
+                          {**{str(i): v for i, v in enumerate(entries, 1)}, "0": "Back"})
+        if selected == "0":
+            return
+        updated = entries.copy()
+        removed = updated.pop(int(selected) - 1)
+        if current and ipaddress.ip_address(current) in ipaddress.ip_network(removed):
+            warn("This entry covers your current SSH connection.")
+            if choose("Remove this protection?", {"1": "Remove this entry", "0": "Back"}) != "1":
+                return
+    else:
+        extra = [current] if key == "1" else prompt_value("SSH allowlist, comma separated", allowlist_values)
+        updated = list(dict.fromkeys(entries + extra))
+    if updated == entries:
+        return say("No changes.")
+    with locked():
+        require(_ban_state() == previous, tr("SSH settings changed. Reopen the security menu."))
+        say("Checking SSH ports, the password filter and allowlist.")
+        protect(updated)
+        show_allowlist(updated)
+
+
+def unban_menu():
+    state = _ban_state()
+    require(state is not None, tr("Use option 3 to set the initial SSH allowlist."))
+    section = state.get("section", "sshd")
+    ips = banned_ips(section)
+    if not ips:
+        return ok("No active SSH bans.")
+    table(("Family", "Banned address"), [(f"IPv{ip.version}", str(ip)) for ip in ips])
+    raw = prompt_value("Single IP to unban, Enter to cancel", lambda v: canonical_ip(v) if v else "")
+    if not raw:
+        return
+    with locked():
+        require(_ban_state() == state, tr("SSH settings changed. Reopen the security menu."))
+        require(ipaddress.ip_address(raw) in banned_ips(section), tr("This IP is not banned by the SSH jail."))
+        sub(["fail2ban-client", "set", section, "unbanip", raw])
+        require(ipaddress.ip_address(raw) not in banned_ips(section), tr("Could not remove the SSH ban."))
+        ok("SSH ban removed. Future failures still count.")
+
+
 def security_menu():
     v = choose(
         "Security",
         {
             "1": "Firewall and SSH ban status",
             "2": "Enable the IPv4 / IPv6 firewall immediately",
-            "3": "Enable Fail2ban for SSH",
+            "3": "Enable or update permanent SSH bans",
             "4": "Remove the R4 firewall",
             "5": "Restore previous Fail2ban settings",
+            "6": "Allow manual ports",
+            "7": "Remove manual ports only",
+            "8": "SSH allowlist",
+            "9": "Unban one SSH address",
+            **({"R": "Resync active service ports"} if (guard / "enabled").exists() else {}),
             "0": "Back",
         },
     )
@@ -6504,19 +6977,29 @@ def security_menu():
     elif v == "2":
         start_guard()
     elif v == "3":
-        table(
-            ("Service", "Threshold", "Ban time"),
-            [("SSH", "6 failures in 10 min", "1 hour")],
-        )
-        with locked():
-            protect()
-            ban_status()
+        protection_menu()
     elif v == "4":
         with locked():
             clear_guard()
     elif v == "5":
+        if (guard / "ban.json").exists():
+            warn("Restoring settings keeps ban history. Use option 9 first to unban an address.")
+            if choose("Restore previous Fail2ban settings", {"1": "Restore settings", "0": "Back"}) != "1":
+                return
         with locked():
             unprotect()
+    elif v in ("6", "7"):
+        manual_menu(v == "7")
+    elif v == "8":
+        allowlist_menu()
+    elif v == "9":
+        unban_menu()
+    elif v == "R":
+        with locked():
+            require((guard / "enabled").exists(), tr("Enable the R4 firewall first."))
+            sync_firewall()
+            sync_hy2_hop()
+            firewall_status()
 
 
 REALM_HASH = {
@@ -6791,7 +7274,9 @@ def enter_relay(routes):
         provision_relay()
     previous = relay_records()
     primary = node_ready() and feed(root)
-    paths = (relay / "routes.json", relay / "realm.json")
+    paths = [relay / "routes.json", relay / "realm.json"]
+    if (guard / "manual.json").is_file():
+        paths.append(guard / "manual.json")
     with contextlib.ExitStack() as stack:
         backups = _stage_node_backups(paths, stack)
         if was_node:
@@ -7014,7 +7499,7 @@ def _check_uninstall():
             tr("Unrecognized firewall service. Existing rules were preserved."),
         )
         require(
-            all(p.name in ("managed", "enabled", "input.nft", "ban.json") and p.is_file()
+            all(p.name in ("managed", "enabled", "input.nft", "ban.json", "manual.json") and p.is_file()
                 for p in guard.iterdir()),
             tr("The security directory is not managed by R4."),
         )
@@ -7040,6 +7525,7 @@ def uninstall():
         if guard.exists():
             unprotect()
             clear_guard()
+            (guard / "manual.json").unlink(missing_ok=True)
             (guard / "managed").unlink()
             guard.rmdir()
     with phase(3, 3, "Remove managed files and service accounts"):

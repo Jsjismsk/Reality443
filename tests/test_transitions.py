@@ -22,6 +22,7 @@ class Transitions(unittest.TestCase):
         self.mock(m, "root", self.d)
         self.mock(m, "language", "en")
         self.mock(m, "guard", self.d / "guard")
+        self.mock(m, "guard_unit", self.d / "r4-guard")
         self.mock(m, "relay", self.d / "relay")
         self.mock(m, "system", m.Linux("debian"))
         self.mock(m.system, "path", side_effect=lambda u: self.d / (u + ".service"))
@@ -51,6 +52,7 @@ class Transitions(unittest.TestCase):
         self.mock(m, "ensure_certificate", side_effect=self.certificate)
         self.mock(m, "launch", side_effect=self.launch)
         self.mock(m, "ssh_ports", return_value={2222})
+        self.real_sync = m.sync_firewall
         for fn in (
             "summary", "warn", "ok", "nft_apply", "sync_firewall",
             "sync_hy2_hop", "verify_feed", "ensure_sub_watcher",
@@ -69,7 +71,7 @@ class Transitions(unittest.TestCase):
             self.fail("Unexpected service action")
         return 0
 
-    def command(self, args):
+    def command(self, args, stdin=None):
         if args[0] == "boot":
             _, unit, enabled = args
             (self.enabled.add if enabled else self.enabled.discard)(unit)
@@ -207,10 +209,55 @@ class Transitions(unittest.TestCase):
         self.assertEqual(self.running, set(m.units))
         self.assertEqual(self.enabled, set(m.units))
 
+    def test_protected_port_replaces_manual_rule_only_on_success(self):
+        self.setup_node(True)
+        m.promote(self.d)
+        m.security_dir()
+        m.edit_manual_ports({("TCP", 31001), ("UDP", 32001)})
+        (m.guard / "enabled").touch()
+        m.guard_unit.write_text(m.GUARD_INIT)
+        m.sync_firewall.side_effect = self.real_sync
+        before = self.snapshot()
+        m.verify_feed.side_effect = RuntimeError("feed failed")
+        with self.assertRaisesRegex(RuntimeError, "feed failed"):
+            m.change_protocol("socks5", None, port=31001, source="192.0.2.7")
+        self.assertEqual(before, self.snapshot())
+        self.assertIn(("TCP", 31001), m.manual_ports())
+        m.verify_feed.side_effect = None
+        m.change_protocol("socks5", None, port=31001, source="192.0.2.7")
+        self.assertEqual(m.manual_ports(), {("UDP", 32001)})
+        active = m.nft_apply.call_args.args[0]
+        self.assertIn("ip saddr 192.0.2.7/32 tcp dport 31001 accept", active)
+        self.assertEqual(active.count("31001"), 1)
+        m.change_protocol(None, 0)
+        final = m.nft_apply.call_args.args[0]
+        self.assertNotIn("31001", final)
+        self.assertIn("32001", final)
+
+    def test_invalid_firewall_is_caught_before_any_service_stops(self):
+        self.setup_node(False)
+        m.security_dir()
+        (m.guard / "enabled").touch()
+        m.guard_unit.write_text(m.GUARD_INIT)
+        before = self.snapshot()
+
+        def reject(args, stdin=None):
+            if args[:2] == ["nft", "-c"]:
+                raise RuntimeError("nft check failed")
+            return self.command(args, stdin)
+
+        m.sub.side_effect = reject
+        with self.assertRaisesRegex(RuntimeError, "nft check failed"):
+            m.set_protocol_port(0, 31001)
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse(any(call.args[1] == "stop" for call in m.rc.call_args_list))
+
     def test_ip_to_hy2_permits_acme_before_xray_preflight(self):
         self.setup_node(False)
         m.guard.mkdir()
         (m.guard / "enabled").touch()
+        (m.guard / "managed").write_text("r4")
+        m.guard_unit.write_text(m.GUARD_INIT)
 
         def issue(domain):
             rules = m.nft_apply.call_args.args[0]
@@ -253,6 +300,8 @@ class Transitions(unittest.TestCase):
         self.setup_node(False)
         m.guard.mkdir()
         (m.guard / "enabled").touch()
+        (m.guard / "managed").write_text("r4")
+        m.guard_unit.write_text(m.GUARD_INIT)
         before = self.snapshot()
 
         def fail(domain):

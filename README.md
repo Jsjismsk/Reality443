@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.3.1](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.1/Reality443-v1.3.1.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.1/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.3.1)
+[Download v1.3.2](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.2/Reality443-v1.3.2.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.2/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.3.2)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -20,7 +20,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.3.1/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.3.2/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -165,20 +165,34 @@ Run `r4 relay` to manage forwarding rules interactively. Adding a route only ask
 
 Switching to relay mode stops the node services and reverses node tuning. A successful switch also revokes a primary's feed and removes its peer list. R4 keeps the local node credentials. Use `r4 stop` or Realm menu **4** to stop forwarding and keep saved routes. Use `r4 relay` → **3** to reactivate those routes. Run `r4 node` to return to node mode. Check the destination from a client after activating the relay.
 
-## Security
+## Firewall and SSH protection
 
-![Firewall and Fail2ban tables with sample data](docs/security.png)
+Open **F** or run `r4 security`. The firewall and Fail2ban can be enabled independently. Keep an SSH session open while testing a new connection. Leave a working console or recovery path available.
 
-Run **`r4 security`** or press **F**, then choose **1** for the live status tables. Review allowed TCP and UDP ports, source restrictions and the active input policy. The SSH table shows current and cumulative login failures and bans, followed by the IPv4 and IPv6 addresses currently banned.
+| Option | Action |
+|---|---|
+| **1** | Show live rules, service names, allowed sources, HY2 redirects, SSH bans and counters. |
+| **2** | Enable the R4 IPv4/IPv6 input firewall immediately. New inbound traffic is dropped except for listed services, manual rules, loopback, established or related connections, ICMP and DHCP. |
+| **3** | Enable or update the SSH password policy and set trusted addresses. Updating the manager alone leaves the old policy in place. |
+| **4** | Disable the R4 firewall. Manual entries stay saved for the next activation. |
+| **5** | Restore the previous Fail2ban configuration and service state. Existing ban history can remain. Use **9** first to lift a specific ban. |
+| **6** | Add TCP, UDP or both for all sources. Enter one port, a comma-separated list or a range, such as `8080,9000-9010`. Each batch accepts up to 256 distinct port numbers. |
+| **7** | Remove only numbered manual rules. TCP and UDP are separate entries. |
+| **8** | Add the current SSH source, individual IPv4/IPv6 addresses or CIDR networks to the SSH allowlist, or remove an entry. |
+| **9** | Lift a single SSH ban without granting an exemption. |
+| **R** | Resync active ports and HY2 redirects when the firewall is enabled. |
 
-| Control | What to check | Effect |
-|---|---|---|
-| nftables | Review detected SSH ports, service ports and allowed sources in the preview. | `r4 security` → **`2`** immediately enables and persists R4's IPv4 and IPv6 input table (loopback, established/related, ICMP, DHCP, SSH and active service ports). Other new inbound traffic is dropped. |
-| Fail2ban | Check SSH protection status, failed attempts and banned IPs. | Six failed SSH authentications within 10 minutes trigger an hour-long SSH ban. |
+**Before enabling the firewall**, use **6** for any unrelated services you need to keep reachable. Changes are saved while the firewall is off and take effect immediately while it is on. Check cloud security groups, UFW, firewalld and NAT separately.
 
-The R4 firewall may block unrelated services. R4 updates its rules automatically when you change protocols or forwarding rules. Review your cloud security group, UFW or firewalld separately.
+R4 derives automatic rules from detected SSH ports, local listeners, HTTP/HTTPS and active Realm routes. It keeps the source restriction on SOCKS5. A shared port lists all owners and stays open until the last service releases it. A protocol taking over a manual port also takes ownership of the rule. Removing or moving that protocol closes the old port unless another service still needs it. Only the matching transport is affected. HY2 hopping ranges are redirected before input filtering, so R4 protects the range and allows the destination listener. Front-end addresses and remote exits do not create local exceptions.
 
-Fail2ban reads OpenSSH logs from `/var/log/messages` on Alpine and the journal on systemd. Rocky Linux may require EPEL (installed automatically when needed). Allow enough free memory for DNF metadata.
+### SSH allowlist and permanent bans
+
+The sixth OpenSSH `Failed password` event from the same address within 600 seconds triggers a permanent ban on the detected SSH ports. Separate PAM, unknown-user and public-key messages do not add a second failure. R4 configures the Fail2ban `sshd` jail using a reversible local override and checks the live policy. It reads the journal on systemd and `/var/log/messages` on Alpine. Rocky Linux may require EPEL.
+
+Check the detected source before pressing **Enter** in **3**. This trusts the source as seen by the SSH server. If you connect through a shared gateway or jump host, other users may share that address. Enter `-` to skip it. If no source was detected, Enter cancels. R4 retains existing configured exemptions, adds loopback and respects the server's own addresses. Adding a trusted address also attempts to clear matching existing SSH bans. An SSH exemption does not open other ports or override unrelated security tools. Remove stale entries if your address changes.
+
+R4 sets `findtime = 600`, `maxretry = 6` and `bantime = -1`. Restart persistence depends on a working [Fail2ban database](https://manpages.debian.org/trixie/fail2ban/jail.conf.5.en.html). R4 warns if it is disabled or memory-only. Store the local settings and any terminal output containing addresses privately.
 
 ## Optional TCP tuning
 
