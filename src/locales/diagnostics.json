@@ -1,4 +1,7 @@
 {
+  "Default queue": ["默认队列", "Очередь по умолчанию"],
+  "Interface queue": ["网卡队列", "Очередь интерфейса"],
+  "R4 can manage this implicit pfifo_fast queue.": ["此 pfifo_fast 0: 队列可由 R4 接管。", "R4 может управлять этой очередью pfifo_fast 0:."],
   "Recommendation": ["建议", "Рекомендация"],
   "Available RAM": ["可用内存", "Доступная ОЗУ"],
   "Available": ["可用", "Доступно"],

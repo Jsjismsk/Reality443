@@ -24,6 +24,8 @@ PROFILES = {"cake": "BBR + CAKE", "fq": "BBR + fq"}
 
 # fmt: off
 TEXT = {
+    "R4 will save the implicit pfifo_fast queue and fq_codel default separately.": ["已识别内核队列 pfifo_fast 0:，将分别保存网卡队列和系统默认值 fq_codel。", "R4 сохранит исходную очередь pfifo_fast 0: и значение fq_codel по умолчанию отдельно."],
+    "R4 can manage this implicit pfifo_fast queue.": ["此 pfifo_fast 0: 队列可由 R4 接管。", "R4 может управлять этой очередью pfifo_fast 0:."],
     "Queue handle": ["\u961f\u5217\u7f16\u53f7", "\u0418\u0434\u0435\u043d\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u043e\u0440"],
     "Queue check": ["\u961f\u5217\u68c0\u67e5", "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043e\u0447\u0435\u0440\u0435\u0434\u0438"],
     "Default pfifo_fast recognized after rollback.": ["\u5df2\u8bc6\u522b\u56de\u9000\u540e\u7684\u9ed8\u8ba4 pfifo_fast \u961f\u5217\u3002", "\u0420\u0430\u0441\u043f\u043e\u0437\u043d\u0430\u043d\u0430 \u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u0430\u044f \u043e\u0447\u0435\u0440\u0435\u0434\u044c pfifo_fast \u043f\u043e\u0441\u043b\u0435 \u043e\u0442\u043a\u0430\u0442\u0430."],
@@ -227,17 +229,23 @@ def persist(saved):
             tmp.unlink(missing_ok=True)
 
 
+def kernel_handle(handle):
+    return (
+        isinstance(handle, str)
+        and re.fullmatch(r"[89a-fA-F][0-9a-fA-F]{3}:", handle) is not None
+        and handle.lower() != "ffff:"
+    )
+
+
 def plain_pfifo(queue):
-    # Older R4 versions used "tc qdisc replace ... pfifo_fast" on undo.
-    # Linux may then assign an 8000:..fffe: handle. A handle alone is not
-    # proof of ownership. Only recognize the kernel's fixed pfifo_fast layout.
+    # 0: is the implicit kernel root. Older R4 versions used "tc qdisc
+    # replace" on undo, which can assign a handle in 8000:..fffe:.
+    # Check the fixed priority layout in either case.
     handle = queue.get("handle")
     if (
         queue.get("kind") != "pfifo_fast"
         or queue.get("root") is not True
-        or not isinstance(handle, str)
-        or not re.fullmatch(r"[89a-fA-F][0-9a-fA-F]{3}:", handle)
-        or handle.lower() == "ffff:"
+        or (handle != "0:" and not kernel_handle(handle))
     ):
         return False
     opts = queue.get("options", {})
@@ -253,6 +261,28 @@ def plain_pfifo(queue):
 DEFAULT_PRIOMAP = [1, 2, 2, 2, 1, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]
 
 
+def implicit_pfifo(current):
+    return (
+        current["q"] == "pfifo_fast"
+        and current.get("handle") == "0:"
+        and current.get("plain_pfifo") is True
+    )
+
+
+def replaceable_root(current):
+    # An interface can acquire pfifo_fast before the system loads fq_codel
+    # as its default. Only the implicit root can have this mismatch.
+    if current["q"] == "pfifo_fast":
+        return (
+            current["plain_pfifo"] and current["default"] == "pfifo_fast"
+        ) or (implicit_pfifo(current) and current["default"] == "fq_codel")
+    return (
+        current["q"] in QUEUES
+        and current["q"] == current["default"]
+        and current["handle"] in (None, "0:")
+    )
+
+
 def snapshot(dev):
     queue = root_queue(dev)
     return {
@@ -266,13 +296,27 @@ def snapshot(dev):
     }
 
 
-def validate_current(saved, current):
+def validate_current(saved, current, *, boot=False):
     if saved["dev"] != current["dev"]:
         raise RuntimeError(t("The default interface changed. Check the rollback file."))
     target = saved["target"]
-    if any(
-        current[k] not in (saved[k], v)
-        for k, v in (("q", target), ("cc", "bbr"), ("default", target))
+    queue_ok = current["q"] in (saved["q"], target)
+    if implicit_pfifo(saved):
+        # On reboot, sysctl may finish before the NIC comes up. Accept the
+        # resulting implicit original default only for boot reapplication.
+        if current["q"] == saved["q"]:
+            queue_ok = implicit_pfifo(current)
+        elif current["q"] == target:
+            queue_ok = kernel_handle(current.get("handle"))
+        elif boot:
+            queue_ok = (
+                current["q"] == current["default"] == saved["default"] == "fq_codel"
+                and current.get("handle") == "0:"
+            )
+    if (
+        not queue_ok
+        or current["cc"] not in (saved["cc"], "bbr")
+        or current["default"] not in (saved["default"], target)
     ):
         raise RuntimeError(t("Network settings changed outside R4. No changes made."))
 
@@ -292,6 +336,23 @@ def restore(saved):
     current = snapshot(dev)
     validate_current(saved, current)
     write_sys(CC, saved["cc"])
+    if (
+        implicit_pfifo(saved)
+        and saved["default"] == "fq_codel"
+        and current["q"] != saved["q"]
+    ):
+        # Deleting our managed root on an active link recreates a 0: root
+        # using the default at that instant. A direct replace would leave
+        # a numbered pfifo_fast that a subsequent run must treat as custom.
+        try:
+            write_sys(QD, saved["q"])
+            set_queue(dev, saved["q"], implicit=True)
+        finally:
+            write_sys(QD, saved["default"])
+        restored = snapshot(dev)
+        if not implicit_pfifo(restored) or restored["default"] != saved["default"]:
+            raise RuntimeError(t("Could not restore or set {} on {}", saved["q"], dev))
+        return
     write_sys(QD, saved["default"])
     if current["q"] != saved["q"]:
         # Delete only the queue installed by this profile. Linux regenerates
@@ -324,10 +385,8 @@ def tuning_snapshot():
         try:
             current = snapshot(devname())
             info["queue"] = current["q"]
-            info["safe"] = (
-                current["q"] in QUEUES and current["q"] == current["default"]
-                and (current["handle"] in (None, "0:") or current["plain_pfifo"])
-            )
+            info["default"] = current["default"]
+            info["safe"] = replaceable_root(current)
         except (RuntimeError, OSError, ValueError, KeyError, sp.TimeoutExpired):
             pass
     return info
@@ -367,14 +426,9 @@ def tune(action):
     if not old["cc"] or not old["default"]:
         raise RuntimeError(t("Required kernel network controls are missing."))
     if saved:
-        validate_current(saved, old)
+        validate_current(saved, old, boot=action == "boot")
     else:
-        restored = old["plain_pfifo"] and old["default"] == "pfifo_fast"
-        if old["q"] not in QUEUES or (
-            old["q"] != target
-            and not restored
-            and (old["q"] != old["default"] or old["handle"] not in (None, "0:"))
-        ):
+        if not replaceable_root(old):
             table(
                 "Queue check",
                 [
@@ -389,7 +443,9 @@ def tune(action):
                 + " "
                 + t("Review the queue in r4 tcp-status.")
             )
-        if restored:
+        if implicit_pfifo(old) and old["default"] != old["q"]:
+            say(t("R4 will save the implicit pfifo_fast queue and fq_codel default separately."))
+        elif old["plain_pfifo"] and old["handle"] != "0:":
             say(t("Default pfifo_fast recognized after rollback."))
         persist(old)
     try:
@@ -425,12 +481,14 @@ def main(action):
     if action == "status":
         _, version, algs = probe_bbr()
         saved = load()
+        ready = False
         interface, queue, handle = "unknown", "tc unavailable", "-"
         if shutil.which("tc"):
             try:
                 interface = devname()
-                actual = root_queue(interface)
-                queue, handle = actual["kind"], actual.get("handle", "-")
+                actual = snapshot(interface)
+                queue, handle = actual["q"], actual["handle"] or "-"
+                ready = not saved and implicit_pfifo(actual) and replaceable_root(actual)
             except RuntimeError as exc:
                 queue = str(exc)
         table(
@@ -447,6 +505,8 @@ def main(action):
                 ("Saved profile", PROFILES[saved["target"]] if saved else "none"),
             ],
         )
+        if ready:
+            say(t("R4 can manage this implicit pfifo_fast queue."))
     elif action == "undo":
         saved = load()
         if not saved:

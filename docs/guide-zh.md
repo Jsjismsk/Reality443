@@ -1,13 +1,13 @@
 # R4 个人节点使用指南
 
-[返回项目首页](../README.md) · [下载 v1.2.12](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.12)
+[返回项目首页](../README.md) · [下载 v1.2.13](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.13)
 
 ## 安装与升级
 
 在支持的 Linux 服务器上以 root 身份运行。安装器会校验管理器的 SHA-256，以下命令只更新管理器和依赖，不替换现有节点配置。
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.12/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.13/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh --menu-only &&
 r4 version &&
 r4 lang zh
@@ -37,6 +37,16 @@ r4 lang zh
 - 按回车默认跳过调优。当前收发上限已足够、缺少测量、内核能力不明确、检测到多队列或自定义整形时，优先保留现状。
 - `r4 tcp-plan` 预览 8 MiB 的 CAKE 方案，`r4 tcp-plan-fq` 预览 32 MiB 的 fq 方案。后者要求总内存至少 512 MiB、当前可用至少 128 MiB。预览后可用 `r4 tune` 或 `r4 tune-fq` 应用。切换前用 `r4 untune` 恢复。
 - 调优会影响整台机器。HY2 使用 QUIC，TCP 拥塞控制不能替它调速。
+
+### 使用 R4 管理网卡队列
+
+如果 `r4 tcp-status` 显示网卡队列为标准的 `pfifo_fast 0:`，系统默认队列为 `fq_codel`，新版可以识别这组配置。只需按上面的命令更新管理器。已有节点保持运行，无需执行 `r4 refresh`，也无需手动删除队列。
+
+1. 已保存方案为“无”时，直接选择一个方案。运行 `r4 tune` 应用 BBR + CAKE，或运行 `r4 tune-fq` 应用 BBR + fq。
+2. 运行 `r4 tcp-status`，确认拥塞控制为 `bbr`，默认队列和网卡队列均为所选的 `cake` 或 `fq`，并显示相应的已保存方案。
+3. 需要恢复时运行 `r4 untune`。R4 会短暂把系统默认队列设为 `pfifo_fast`，让内核重建编号为 `0:` 的原始队列，再将系统默认值恢复为 `fq_codel`。
+
+R4 只管理默认出口网卡的单一根队列，会保留其他网卡和已有的多队列、手工整形配置。不要同时启用其他自动调优脚本。
 
 ## 验收和隐私
 

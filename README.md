@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.12](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.12/Reality443-v1.2.12.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.12/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.12)
+[Download v1.2.13](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.13/Reality443-v1.2.13.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.13/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.13)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -20,7 +20,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.12/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.13/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -175,6 +175,12 @@ Open the network menu with **7** and review the proposed changes before applying
 | Restore the previous settings | `r4 untune` |
 
 R4 keeps its TCP changes in a separate sysctl drop-in. It leaves IP forwarding, loopback routing, file limits and ECN untouched. Both profiles enable receive autotuning, window scaling and TCP MTU probing. Higher existing ceilings are preserved. These values limit buffer growth and do not reserve that memory up front. TCP congestion control does not govern Hysteria 2's QUIC transport.
+
+### Applying R4 to an implicit interface queue
+
+If `r4 tcp-status` shows a standard `pfifo_fast 0:` interface with a system default of `fq_codel`, R4 can now manage it. Upgrade the manager with `--menu-only`, then run **one** of `r4 tune` or `r4 tune-fq` on the running node. This fix needs no `r4 refresh` or manual queue changes. Check `r4 tcp-status` for BBR, your chosen queue in both rows, and the saved profile.
+
+R4 remembers the two original values independently. On undo, it briefly uses `pfifo_fast` as the system default while the kernel recreates the original implicit root, then restores `fq_codel`. If the interface instead starts up with an implicit `fq_codel` after reboot, the boot service can reapply the saved profile.
 
 ### Queue detection after a rollback
 

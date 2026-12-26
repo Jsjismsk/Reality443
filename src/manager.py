@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.12"
+VERSION = "1.2.13"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -2299,7 +2299,14 @@ def recommend(args=()):
         return
     profile, reason = tuning_advice(info, bdp)
     field("BBR", "Available" if info.get("bbr") else "Unavailable")
-    field("Queue", info.get("queue") or "Unknown")
+    field("Interface queue", info.get("queue") or "Unknown")
+    if info.get("default"):
+        field("Default queue", info["default"])
+    if (
+        info.get("safe") and not info.get("managed")
+        and info.get("queue") == "pfifo_fast" and info.get("default") == "fq_codel"
+    ):
+        say("R4 can manage this implicit pfifo_fast queue.")
     if "MemAvailable" in info:
         field("Available RAM", f'{info["MemAvailable"]} MiB')
     if "tcp_rmem" in info and "tcp_wmem" in info:
