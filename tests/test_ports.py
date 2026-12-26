@@ -124,6 +124,13 @@ class Ports(unittest.TestCase):
             with patch.object(m, "ask", side_effect=inputs), self.assertRaises(RuntimeError):
                 m.protocol_options(mode, existing)
 
+    def test_ss_suggestion_skips_hy2_hopping_range_and_listener(self):
+        self.mock(m, "_kernel_port_ranges", return_value=([], []))
+        self.mock(m.secrets, "randbelow", return_value=0)
+        existing = [dict(type="hysteria2", port=20200, ports="20000-20199")]
+        self.assertEqual(m._recommended_port("ss2022", existing), 20201)
+        self.assertEqual(m._recommended_port("enc", existing), 20000)
+
     def test_no_automatic_range_still_allows_a_manual_port(self):
         self.mock(m, "_kernel_port_ranges", return_value=([(20000, 59999)], []))
         self.mock(m, "_udp_listeners", return_value=set())

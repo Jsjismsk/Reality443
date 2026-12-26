@@ -587,14 +587,16 @@ class Profiles(unittest.TestCase):
     def test_mihomo_yaml_subscription_and_legacy_migration(self):
         d = self.d / "mihomo"
         d.mkdir()
+        # This fixture builds listeners independently, outside the wizard.
+        # Assign disjoint ports so a random SS port cannot land in HY2's range.
         pairs = [
             m.make_pair("primary.example.org", "xray", "x25519"),
             m.make_pair("primary.example.org", "xray", "xhttp"),
-            m.make_pair("primary.example.org", "xray", "hy2"),
-            m.make_pair("primary.example.org", "xray", "enc"),
-            m.make_pair("primary.example.org", "xray", "ss2022"),
+            m.make_pair("primary.example.org", "xray", "hy2", port=31000, hop_range="32000-32199"),
+            m.make_pair("primary.example.org", "xray", "enc", port=31001),
+            m.make_pair("primary.example.org", "xray", "ss2022", port=31002),
             m.make_pair(
-                "primary.example.org", "xray", "socks5", source="203.0.113.0/24"
+                "primary.example.org", "xray", "socks5", port=31003, source="203.0.113.0/24"
             ),
         ]
         m.render(d, "primary.example.org", "xray", pairs)
