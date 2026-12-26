@@ -98,6 +98,24 @@ class QueueDefaults(unittest.TestCase):
                     net.main("undo")
                     self.assert_restored()
 
+    def test_implicit_single_queue_and_default_are_independent(self):
+        for original in ("pfifo_fast", "fq_codel", "fq", "cake"):
+            for default in ("fq", "fq_codel", "cake", "pfifo_fast"):
+                for action in ("apply", "apply-fq"):
+                    with self.subTest(original=original, default=default, action=action):
+                        self.live.update({net.CC: "bbr", net.QD: default})
+                        self.queues = [{"root": True, "kind": original, "handle": "0:"}]
+                        self.assertTrue(net.tuning_snapshot()["safe"])
+                        net.main(action)
+                        self.live.update({net.CC: "cubic", net.QD: default})
+                        self.queues = [{"root": True, "kind": default, "handle": "0:"}]
+                        net.main("boot")
+                        self.assert_profile("cake" if action == "apply" else "fq")
+                        net.main("undo")
+                        self.assertEqual(self.queues[0]["kind"], original)
+                        self.assertEqual(self.queues[0]["handle"], "0:")
+                        self.assertEqual(self.live, {net.CC: "bbr", net.QD: default})
+
     def test_probe_and_apply_accept_compact_tc_output(self):
         for opts in (None, {}, {"bands": 3}, pfifo()["options"]):
             with self.subTest(options=opts):

@@ -4,8 +4,8 @@ set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-version='1.2.13'
-digest='37e0b313629266bf88c5e6ee3e1aa967fa6cd3993b30f776d0a7270d4d510e68'
+version='1.2.14'
+digest='ff47331e861ca16e09876de746ee306e334e98ad8c5dcc59e67fb76aeab00362'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
 fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
 target=/usr/local/bin/r443

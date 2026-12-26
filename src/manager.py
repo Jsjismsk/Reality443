@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.13"
+VERSION = "1.2.14"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -2253,13 +2253,17 @@ def netfiles():
     system.reload()
 
 
+def fq_memory_ok(info):
+    return info.get("MemTotal", 0) >= 512 and info.get("MemAvailable", 0) >= 128
+
+
 def tuning_advice(info, bdp=None):
     if info.get("managed"):
         return "", tr("A profile is already active. Review r4 tcp-status before changing it.")
     if not info.get("bbr"):
         return "", tr("BBR is not currently available. Keep system settings.")
     if not info.get("safe"):
-        return "", tr("No single default queue verified. Keep current shaping and check tc.")
+        return "", tr("Cannot verify a standard queue layout. Keep current shaping and check tc.")
     if bdp is None:
         return "", tr("No measured bandwidth and RTT. Keep defaults or run r4 recommend Mbps RTT-ms.")
     ceiling = min(info.get("tcp_rmem", 0), info.get("tcp_wmem", 0))
@@ -2270,13 +2274,41 @@ def tuning_advice(info, bdp=None):
     if bdp > 32 * 1024**2:
         return "", tr("The measured path exceeds both presets. Review the link manually.")
     profile = "cake" if bdp <= 8 * 1024**2 else "fq"
-    if profile == "fq" and (
-        info.get("MemTotal", 0) < 512 or info.get("MemAvailable", 0) < 128
+    if (
+        profile == "cake" and info.get("leaf") == "fq" and fq_memory_ok(info)
+        and info.get("default") == "fq"
     ):
+        return "fq", tr("The fq preset covers this path and keeps the existing mq leaves.")
+    if profile == "fq" and not fq_memory_ok(info):
         return "", tr("The fq preset requires 512 MiB total and 128 MiB available RAM.")
     if profile not in info.get("loaded", []):
         return "", tr("Required queue support is unverified. No kernel module was loaded.")
     return profile, tr("Smallest preset covering one bandwidth-delay product. Preview before applying.")
+
+
+def network_probe():
+    try:
+        return json.loads(sub([sys.executable, "-I", "-c", netcode, "probe"]))
+    except (OSError, RuntimeError, ValueError, sp.TimeoutExpired):
+        return {}
+
+
+def show_queue_plan(profile):
+    info = network_probe()
+    if not info.get("queue"):
+        warn(tr("Cannot verify a standard queue layout. Keep current shaping and check tc."))
+        return
+    field("Interface queue", info["queue"])
+    if info.get("managed"):
+        say(tr("A profile is already active. Review r4 tcp-status before changing it."))
+    elif not info["safe"]:
+        warn(tr("Cannot verify a standard queue layout. Keep current shaping and check tc."))
+    elif info.get("leaf") == profile:
+        say(tr("All active mq leaves already match. Keeping the queue tree."))
+    elif info.get("leaf"):
+        field("Target queue", f'mq · {profile} × {info["count"]}')
+    else:
+        field("Target queue", profile)
 
 
 def recommend(args=()):
@@ -2291,10 +2323,8 @@ def recommend(args=()):
     if node_ready() and os.geteuid() == 0 and set(modes(root)) == {"hy2"}:
         say(tr("HY2 uses QUIC. TCP settings do not change its congestion control."))
         return
-    try:
-        raw = sub([sys.executable, "-I", "-c", netcode, "probe"])
-        info = json.loads(raw)
-    except (OSError, RuntimeError, ValueError, sp.TimeoutExpired):
+    info = network_probe()
+    if not info:
         warn(tr("TCP buffer limits could not be read."))
         return
     profile, reason = tuning_advice(info, bdp)
@@ -2302,6 +2332,16 @@ def recommend(args=()):
     field("Interface queue", info.get("queue") or "Unknown")
     if info.get("default"):
         field("Default queue", info["default"])
+    if info.get("cc"):
+        field("Congestion control", info["cc"])
+    if (
+        info.get("safe") and not info.get("managed")
+        and (info.get("leaf") == "cake" or (info.get("leaf") == "fq" and fq_memory_ok(info)))
+        and (not profile or profile == info["leaf"])
+    ):
+        say(tr("Use {command} to keep the existing mq leaves.").format(
+            command="r4 tune-fq" if info["leaf"] == "fq" else "r4 tune"
+        ))
     if (
         info.get("safe") and not info.get("managed")
         and info.get("queue") == "pfifo_fast" and info.get("default") == "fq_codel"
@@ -6046,6 +6086,7 @@ def action(name):
         disable_net()
     elif name in ("tcp-plan", "tcp-plan-fq"):
         tcp("plan-fq" if name.endswith("-fq") else "plan")
+        show_queue_plan("fq" if name.endswith("-fq") else "cake")
     elif name == "tcp-status":
         tcp("status")
         sp.run(["python3", "-I", "-c", netcode, "status"])

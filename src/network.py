@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess as sp
 import sys
@@ -24,7 +25,12 @@ PROFILES = {"cake": "BBR + CAKE", "fq": "BBR + fq"}
 
 # fmt: off
 TEXT = {
-    "R4 will save the implicit pfifo_fast queue and fq_codel default separately.": ["已识别内核队列 pfifo_fast 0:，将分别保存网卡队列和系统默认值 fq_codel。", "R4 сохранит исходную очередь pfifo_fast 0: и значение fq_codel по умолчанию отдельно."],
+    "Cannot identify a single default interface.": ["无法确定唯一的默认出口网卡。", "Не удалось определить единственный основной интерфейс."],
+    "Incomplete or customized mq tree. Settings preserved.": ["mq 子队列不完整或包含自定义配置，已保留原设置。", "Неполное или изменённое дерево mq. Настройки сохранены."],
+    "All active mq leaves already match. Keeping the queue tree.": ["所有活动子队列均已匹配，保留现有 mq 队列。", "Все активные очереди уже соответствуют профилю. Структура mq сохранена."],
+    "R4 will save the interface queue and system default separately.": ["将分别保存网卡队列和系统默认队列。", "R4 отдельно сохранит очередь интерфейса и системную очередь по умолчанию."],
+    "R4 can manage all {} active mq leaves.": ["R4 可管理 mq 下的全部 {} 条活动子队列。", "R4 может управлять всеми активными очередями mq ({})."],
+    "Keeping mq and switching {} active leaves to {}.": ["保留 mq 多队列结构，将 {} 条活动子队列切换为 {}。", "Сохраняем структуру mq и переводим активные очереди ({}) на {}."],
     "R4 can manage this implicit pfifo_fast queue.": ["此 pfifo_fast 0: 队列可由 R4 接管。", "R4 может управлять этой очередью pfifo_fast 0:."],
     "Queue handle": ["\u961f\u5217\u7f16\u53f7", "\u0418\u0434\u0435\u043d\u0442\u0438\u0444\u0438\u043a\u0430\u0442\u043e\u0440"],
     "Queue check": ["\u961f\u5217\u68c0\u67e5", "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043e\u0447\u0435\u0440\u0435\u0434\u0438"],
@@ -51,9 +57,7 @@ TEXT = {
     "Network settings restored": ["\u5df2\u6062\u590d\u7f51\u7edc\u8bbe\u7f6e", "\u0421\u0435\u0442\u0435\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u044b"],
     "No R4 network profile to undo.": ["\u6ca1\u6709\u9700\u8981\u64a4\u9500\u7684 R4 \u7f51\u7edc\u914d\u7f6e\u3002", "\u041d\u0435\u0442 \u0441\u0435\u0442\u0435\u0432\u043e\u0433\u043e \u043f\u0440\u043e\u0444\u0438\u043b\u044f R4 \u0434\u043b\u044f \u043e\u0442\u043c\u0435\u043d\u044b."],
     "Could not set {}": ["\u65e0\u6cd5\u8bbe\u7f6e {}", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0434\u0430\u0442\u044c {}"],
-    "Cannot identify a single default IPv4 interface.": ["\u65e0\u6cd5\u786e\u5b9a\u552f\u4e00\u7684 IPv4 \u9ed8\u8ba4\u7f51\u5361\u3002", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043e\u043f\u0440\u0435\u0434\u0435\u043b\u0438\u0442\u044c \u0435\u0434\u0438\u043d\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0439 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u0439 \u0441\u0435\u0442\u0435\u0432\u043e\u0439 \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441 IPv4."],
     "Could not read the egress queue on {}": ["\u65e0\u6cd5\u8bfb\u53d6 {} \u7684\u51fa\u53e3\u961f\u5217\u3002", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u0442\u044c \u0438\u0441\u0445\u043e\u0434\u044f\u0449\u0443\u044e \u043e\u0447\u0435\u0440\u0435\u0434\u044c {}."],
-    "Multi-queue or custom shaping detected. Settings preserved.": ["\u68c0\u6d4b\u5230\u591a\u961f\u5217\u6216\u81ea\u5b9a\u4e49\u6574\u5f62\uff0c\u5df2\u4fdd\u7559\u539f\u8bbe\u7f6e\u3002", "\u041e\u0431\u043d\u0430\u0440\u0443\u0436\u0435\u043d\u043e \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u043e\u0447\u0435\u0440\u0435\u0434\u0435\u0439 \u0438\u043b\u0438 \u0440\u0443\u0447\u043d\u0430\u044f \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430. \u0418\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439 \u043d\u0435\u0442."],
     "Could not update the tuning service at boot.": ["\u65e0\u6cd5\u4fee\u6539\u5f00\u673a\u8c03\u4f18\u670d\u52a1\u3002", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0430\u0432\u0442\u043e\u0437\u0430\u043f\u0443\u0441\u043a \u0441\u043b\u0443\u0436\u0431\u044b \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0441\u0435\u0442\u0438."],
     "Unsafe rollback file: {}": ["\u56de\u9000\u6587\u4ef6\u4e0d\u5b89\u5168\uff1a{}", "\u041d\u0435\u0431\u0435\u0437\u043e\u043f\u0430\u0441\u043d\u044b\u0439 \u0444\u0430\u0439\u043b \u043e\u0442\u043a\u0430\u0442\u0430: {}"],
     "Invalid rollback data: {}": ["\u56de\u9000\u6570\u636e\u65e0\u6548\uff1a{}", "\u041d\u0435\u0432\u0435\u0440\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u043e\u0442\u043a\u0430\u0442\u0430: {}"],
@@ -147,30 +151,91 @@ def probe_bbr():
 
 
 def devname():
-    names = {
-        line.split()[0]
-        for line in read("/proc/net/route").splitlines()[1:]
-        if len(line.split()) >= 8
-        and line.split()[1] == line.split()[7] == "00000000"
-        and int(line.split()[3], 16) & 1
-    }
-    if len(names) != 1 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", next(iter(names))):
-        raise RuntimeError(t("Cannot identify a single default IPv4 interface."))
-    return next(iter(names))
+    # Prefer the main IPv4 route when present. Never guess between
+    # equal-cost interfaces. Ignore loopback and reject routes.
+    routes = []
+    for line in read("/proc/net/route").splitlines()[1:]:
+        row = line.split()
+        if (len(row) >= 8 and row[1] == row[7] == "00000000"
+                and row[0] != "lo" and int(row[3], 16) & 0x201 == 1):
+            routes.append((int(row[6]), row[0]))
+    if not routes:
+        for line in read("/proc/net/ipv6_route").splitlines():
+            row = line.split()
+            if (len(row) >= 10 and row[0] == "0" * 32 and row[1] == row[3] == "00"
+                    and row[9] != "lo" and int(row[8], 16) & 0x201 == 1):
+                routes.append((int(row[5], 16), row[9]))
+    if routes:
+        best = min(metric for metric, _ in routes)
+        names = {name for metric, name in routes if metric == best}
+        if len(names) == 1:
+            name = names.pop()
+            if re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
+                return name
+    raise RuntimeError(t("Cannot identify a single default interface."))
+
+
+def tx_count(dev):
+    # sysfs exposes active TX queues. tc class also lists dormant channels.
+    try:
+        names = os.listdir("/sys/class/net/" + dev + "/queues")
+    except OSError:
+        return None
+    return sum(bool(re.fullmatch(r"tx-[0-9]+", name)) for name in names)
+
+
+def mq_layout(dev, root, children):
+    """Recognize a flat mq tree. Ingress and clsact are handled separately."""
+    def unsupported():
+        raise RuntimeError(t("Incomplete or customized mq tree. Settings preserved."))
+
+    handle = root.get("handle", "")
+    if not children or not re.fullmatch(r"[0-9a-fA-F]{1,4}:", handle):
+        unsupported()
+    major = int(handle[:-1], 16)
+    active = tx_count(dev)
+    if active is not None and len(children) != active:
+        unsupported()
+    kind = children[0].get("kind")
+    if kind not in QUEUES or root.get("options") or root.get("offloaded"):
+        unsupported()
+    minors = set()
+    for child in children:
+        # iproute2 prints hexadecimal minors, e.g. :a and 8001:10.
+        parent = re.fullmatch(
+            r"([0-9a-fA-F]{0,4}):([0-9a-fA-F]{1,4})", child.get("parent", "")
+        )
+        if (
+            not parent or int(parent[1] or "0", 16) != major
+            or child.get("handle") != "0:" or child.get("kind") != kind
+            or child.get("offloaded") or child.get("root")
+            or child.get("options", {}) != children[0].get("options", {})
+            or (kind == "pfifo_fast" and not plain_priority_map(child))
+        ):
+            unsupported()
+        minors.add(int(parent[2], 16))
+    if minors != set(range(1, len(children) + 1)):
+        unsupported()
+    return dict(root, leaf=kind, count=len(children))
 
 
 def root_queue(dev):
     r = run("tc", "-j", "qdisc", "show", "dev", dev)
     if r.returncode:
         raise RuntimeError(t("Could not read the egress queue on {}", dev))
-    queues = [
-        q for q in json.loads(r.stdout) if q.get("kind") not in ("ingress", "clsact")
-    ]
-    if len(queues) != 1 or queues[0].get("root") is not True:
-        raise RuntimeError(
-            t("Multi-queue or custom shaping detected. Settings preserved.")
-        )
-    return queues[0]
+    try:
+        rows = json.loads(r.stdout)
+        if not isinstance(rows, list) or any(not isinstance(q, dict) for q in rows):
+            raise ValueError
+        queues = [q for q in rows if q.get("kind") not in ("ingress", "clsact")]
+        root, = [q for q in queues if q.get("root") is True]
+        if root["kind"] == "mq":
+            return mq_layout(dev, root, [q for q in queues if q is not root])
+        if len(queues) != 1:
+            raise RuntimeError(t("Custom egress queue detected. Settings preserved."))
+        return root
+    except (KeyError, TypeError, ValueError):
+        raise RuntimeError(t("Could not read the egress queue on {}", dev)) from None
 
 
 def change_boot(enable):
@@ -209,7 +274,13 @@ def load():
     saved.setdefault("target", "cake")
     if (
         saved["target"] not in PROFILES
-        or saved.get("q") not in QUEUES
+        or saved.get("q") not in QUEUES | {"mq"}
+        or (saved.get("q") == "mq" and (
+            saved.get("handle") != "0:" or saved.get("leaf") not in QUEUES
+            or saved.get("default") not in QUEUES
+            or type(saved.get("count")) is not int or not 1 <= saved["count"] <= 65535
+            or not kernel_handle(saved.get("mq_handle"))
+        ))
         or not re.fullmatch(r"[a-zA-Z0-9_.-]+", saved.get("dev", ""))
         or not all(re.fullmatch(r"[\w-]+", saved.get(k, "")) for k in ("cc", "default"))
     ):
@@ -248,6 +319,10 @@ def plain_pfifo(queue):
         or (handle != "0:" and not kernel_handle(handle))
     ):
         return False
+    return plain_priority_map(queue)
+
+
+def plain_priority_map(queue):
     opts = queue.get("options", {})
     return (
         isinstance(opts, dict)
@@ -269,23 +344,30 @@ def implicit_pfifo(current):
     )
 
 
-def replaceable_root(current):
-    # An interface can acquire pfifo_fast before the system loads fq_codel
-    # as its default. Only the implicit root can have this mismatch.
-    if current["q"] == "pfifo_fast":
-        return (
-            current["plain_pfifo"] and current["default"] == "pfifo_fast"
-        ) or (implicit_pfifo(current) and current["default"] == "fq_codel")
+def implicit_single(current):
     return (
-        current["q"] in QUEUES
-        and current["q"] == current["default"]
-        and current["handle"] in (None, "0:")
+        current["q"] in QUEUES and current.get("handle") == "0:"
+        and (current["q"] != "pfifo_fast" or implicit_pfifo(current))
     )
+
+
+def replaceable_root(current):
+    # The system default may have changed since the interface was brought
+    # up. Only accept a mismatch for a recognized implicit kernel layout.
+    if current["default"] not in QUEUES:
+        return False
+    if current["q"] == "mq":
+        return current["handle"] == "0:"
+    if implicit_single(current):
+        return True
+    if current["q"] == "pfifo_fast":
+        return current["plain_pfifo"] and current["default"] == "pfifo_fast"
+    return current["q"] == current["default"] and current["handle"] is None
 
 
 def snapshot(dev):
     queue = root_queue(dev)
-    return {
+    result = {
         "dev": dev,
         "q": queue["kind"],
         "handle": queue.get("handle"),
@@ -294,30 +376,46 @@ def snapshot(dev):
         "default": read(QD),
         "kernel": os.uname().release,
     }
+    if result["q"] == "mq":
+        result.update(leaf=queue["leaf"], count=queue["count"])
+    return result
 
 
-def validate_current(saved, current, *, boot=False):
+def queue_label(current):
+    if current["q"] == "mq":
+        return f'mq · {current["leaf"]} × {current["count"]}'
+    return current["q"]
+
+
+def validate_current(saved, current, *, boot=False, failed_apply=False):
     if saved["dev"] != current["dev"]:
         raise RuntimeError(t("The default interface changed. Check the rollback file."))
     target = saved["target"]
     queue_ok = current["q"] in (saved["q"], target)
-    if implicit_pfifo(saved):
-        # On reboot, sysctl may finish before the NIC comes up. Accept the
-        # resulting implicit original default only for boot reapplication.
-        if current["q"] == saved["q"]:
-            queue_ok = implicit_pfifo(current)
-        elif current["q"] == target:
-            queue_ok = kernel_handle(current.get("handle"))
-        elif boot:
-            queue_ok = (
-                current["q"] == current["default"] == saved["default"] == "fq_codel"
-                and current.get("handle") == "0:"
-            )
-    if (
-        not queue_ok
-        or current["cc"] not in (saved["cc"], "bbr")
-        or current["default"] not in (saved["default"], target)
-    ):
+    defaults = {saved["default"], target}
+    algorithms = {saved["cc"], "bbr"}
+    # Only a verified implicit layout can be re-adopted after a reboot.
+    # Never treat a different numbered mq root as ours.
+    fresh = (
+        boot and saved.get("handle") == current.get("handle") == "0:"
+        and (saved["q"] == "mq") == (current["q"] == "mq")
+        and replaceable_root(current)
+    )
+    if fresh:
+        defaults.update(QUEUES)
+        algorithms.update(("cubic", "reno"))
+    if saved["q"] == "mq":
+        queue_ok = current["q"] == "mq" and (
+            (current["handle"] == "0:" and (fresh or current["leaf"] == saved["leaf"]))
+            or (current["handle"] == saved["mq_handle"]
+                and (current["leaf"] == target or failed_apply))
+        )
+    elif implicit_single(saved):
+        queue_ok = fresh or (
+            (current["q"] == saved["q"] and implicit_single(current))
+            or (current["q"] == target and kernel_handle(current.get("handle")))
+        )
+    if not queue_ok or current["cc"] not in algorithms or current["default"] not in defaults:
         raise RuntimeError(t("Network settings changed outside R4. No changes made."))
 
 
@@ -331,32 +429,58 @@ def set_queue(dev, target, implicit=False):
         raise RuntimeError(t("Could not restore or set {} on {}", target, dev))
 
 
-def restore(saved):
+def change_mq(dev, handle, remove=False):
+    # The implicit mq 0: root cannot be addressed via parent :N. Linux
+    # allocates the new mq leaves from default_qdisc before grafting them.
+    # Delete only our exact, numbered mq root. Never delete a TX leaf.
+    op = "del" if remove else "replace"
+    if run("tc", "qdisc", op, "dev", dev, "root", "handle", handle, "mq").returncode:
+        raise RuntimeError(t("Could not restore or set {} on {}", "mq", dev))
+
+
+def restore_mq(saved, current):
+    dev = saved["dev"]
+    try:
+        if current["handle"] != saved["handle"]:
+            write_sys(QD, saved["leaf"])
+            change_mq(dev, saved["mq_handle"], remove=True)
+    finally:
+        write_sys(QD, saved["default"])
+    restored = snapshot(dev)
+    if (
+        restored["q"] != "mq" or restored["handle"] != saved["handle"]
+        or restored["leaf"] != saved["leaf"] or restored["count"] != current["count"]
+        or restored["default"] != saved["default"] or restored["cc"] != saved["cc"]
+    ):
+        raise RuntimeError(t("Could not restore or set {} on {}", "mq", dev))
+    return restored
+
+
+def restore(saved, *, failed_apply=False):
     dev = saved["dev"]
     current = snapshot(dev)
-    validate_current(saved, current)
+    validate_current(saved, current, failed_apply=failed_apply)
     write_sys(CC, saved["cc"])
-    if (
-        implicit_pfifo(saved)
-        and saved["default"] == "fq_codel"
-        and current["q"] != saved["q"]
+    if saved["q"] == "mq":
+        return restore_mq(saved, current)
+    if implicit_single(saved) and (
+        current["q"] != saved["q"] or current.get("handle") != "0:"
     ):
-        # Deleting our managed root on an active link recreates a 0: root
-        # using the default at that instant. A direct replace would leave
-        # a numbered pfifo_fast that a subsequent run must treat as custom.
+        # Recreate the implicit root with its original algorithm even if
+        # the system default had been set after the NIC came up.
         try:
             write_sys(QD, saved["q"])
             set_queue(dev, saved["q"], implicit=True)
         finally:
             write_sys(QD, saved["default"])
         restored = snapshot(dev)
-        if not implicit_pfifo(restored) or restored["default"] != saved["default"]:
+        if (not implicit_single(restored) or restored["q"] != saved["q"]
+                or restored["default"] != saved["default"]):
             raise RuntimeError(t("Could not restore or set {} on {}", saved["q"], dev))
         return
     write_sys(QD, saved["default"])
     if current["q"] != saved["q"]:
-        # Delete only the queue installed by this profile. Linux regenerates
-        # the interface's implicit queue from the restored system default.
+        # Older records may have no handle or an auto-numbered pfifo_fast.
         implicit = saved["q"] == saved["default"] and (
             saved.get("handle") == "0:"
             or (saved["q"] == "pfifo_fast" and saved.get("plain_pfifo") is True)
@@ -384,9 +508,14 @@ def tuning_snapshot():
     if shutil.which("tc"):
         try:
             current = snapshot(devname())
-            info["queue"] = current["q"]
+            info["queue"] = queue_label(current)
             info["default"] = current["default"]
+            info["cc"] = current["cc"]
             info["safe"] = replaceable_root(current)
+            if current["q"] == "mq":
+                info.update(leaf=current["leaf"], count=current["count"])
+                if current["leaf"] not in info["loaded"]:
+                    info["loaded"].append(current["leaf"])
         except (RuntimeError, OSError, ValueError, KeyError, sp.TimeoutExpired):
             pass
     return info
@@ -427,6 +556,8 @@ def tune(action):
         raise RuntimeError(t("Required kernel network controls are missing."))
     if saved:
         validate_current(saved, old, boot=action == "boot")
+        if old["q"] == "mq":
+            old["mq_handle"] = saved["mq_handle"]
     else:
         if not replaceable_root(old):
             table(
@@ -434,7 +565,7 @@ def tune(action):
                 [
                     ("Interface", dev),
                     ("Default queue", old["default"]),
-                    ("Interface queue", old["q"]),
+                    ("Interface queue", queue_label(old)),
                     ("Queue handle", old["handle"]),
                 ],
             )
@@ -443,22 +574,54 @@ def tune(action):
                 + " "
                 + t("Review the queue in r4 tcp-status.")
             )
-        if implicit_pfifo(old) and old["default"] != old["q"]:
-            say(t("R4 will save the implicit pfifo_fast queue and fq_codel default separately."))
+        if old["q"] == "mq":
+            # Persist the intended handle even when the current leaves
+            # match. A future boot may start with different defaults.
+            old["mq_handle"] = f"{0x8000 + secrets.randbelow(0x7fff):x}:"
+        elif implicit_single(old) and old["default"] != old["q"]:
+            say(t("R4 will save the interface queue and system default separately."))
         elif old["plain_pfifo"] and old["handle"] != "0:":
             say(t("Default pfifo_fast recognized after rollback."))
         persist(old)
     try:
         write_sys(QD, target)
-        if old["q"] != target:
+        if old["q"] == "mq":
+            replace = old["leaf"] != target or (
+                saved is not None and old["handle"] == "0:" and saved["leaf"] != target
+            )
+            if replace:
+                say(t("Keeping mq and switching {} active leaves to {}.", old["count"], target))
+                change_mq(dev, old["mq_handle"])
+            else:
+                say(t("All active mq leaves already match. Keeping the queue tree."))
+        elif old["q"] != target or (
+            saved and old["handle"] == "0:" and saved["q"] != target
+        ):
             set_queue(dev, target)
         write_sys(CC, "bbr")
-        if root_queue(dev)["kind"] != target or read(CC) != "bbr" or read(QD) != target:
+        after = snapshot(dev)
+        if old["q"] == "mq":
+            valid = (
+                after["q"] == "mq" and after["count"] == old["count"]
+                and after["leaf"] == target
+                and after["handle"] == (old["mq_handle"] if replace else old["handle"])
+            )
+        else:
+            valid = after["q"] == target
+        if not valid or after["cc"] != "bbr" or after["default"] != target:
             raise RuntimeError(t("The requested network settings did not take effect."))
         if action != "boot":
             change_boot(True)
     except BaseException:
-        restore(old)
+        try:
+            restore(old, failed_apply=True)
+        except BaseException:
+            # If a concurrent edit or a malformed tc response prevents safe
+            # queue rollback, still undo our own sysctls and retain state.
+            for key, name, applied in ((QD, "default", target), (CC, "cc", "bbr")):
+                if read(key) == applied and old[name] != applied:
+                    write_sys(key, old[name])
+            raise
         if not saved:
             # A failed enable may still have created a boot link.
             change_boot(False)
@@ -471,7 +634,7 @@ def tune(action):
             ("Interface", dev),
             ("Congestion control", read(CC)),
             ("Default queue", read(QD)),
-            ("Interface queue", target),
+            ("Interface queue", queue_label(after)),
         ],
     )
     return True
@@ -487,8 +650,8 @@ def main(action):
             try:
                 interface = devname()
                 actual = snapshot(interface)
-                queue, handle = actual["q"], actual["handle"] or "-"
-                ready = not saved and implicit_pfifo(actual) and replaceable_root(actual)
+                queue, handle = queue_label(actual), actual["handle"] or "-"
+                ready = not saved and replaceable_root(actual)
             except RuntimeError as exc:
                 queue = str(exc)
         table(
@@ -505,14 +668,16 @@ def main(action):
                 ("Saved profile", PROFILES[saved["target"]] if saved else "none"),
             ],
         )
-        if ready:
+        if ready and actual["q"] == "mq":
+            say(t("R4 can manage all {} active mq leaves.", actual["count"]))
+        elif ready and implicit_pfifo(actual):
             say(t("R4 can manage this implicit pfifo_fast queue."))
     elif action == "undo":
         saved = load()
         if not saved:
             say(t("No R4 network profile to undo."))
             return
-        restore(saved)
+        restored = restore(saved)
         change_boot(False)
         state.unlink()
         table(
@@ -521,7 +686,7 @@ def main(action):
                 ("Interface", saved["dev"]),
                 ("Congestion control", saved["cc"]),
                 ("Default queue", saved["default"]),
-                ("Interface queue", saved["q"]),
+                ("Interface queue", queue_label(restored or saved)),
             ],
         )
     elif action in ("apply", "apply-fq", "boot"):

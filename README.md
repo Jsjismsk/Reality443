@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.13](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.13/Reality443-v1.2.13.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.13/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.13)
+[Download v1.2.14](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.14/Reality443-v1.2.14.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.14/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.14)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -20,7 +20,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.13/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.14/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -176,15 +176,20 @@ Open the network menu with **7** and review the proposed changes before applying
 
 R4 keeps its TCP changes in a separate sysctl drop-in. It leaves IP forwarding, loopback routing, file limits and ECN untouched. Both profiles enable receive autotuning, window scaling and TCP MTU probing. Higher existing ceilings are preserved. These values limit buffer growth and do not reserve that memory up front. TCP congestion control does not govern Hysteria 2's QUIC transport.
 
-### Applying R4 to an implicit interface queue
+### Single and multiqueue interfaces
 
-If `r4 tcp-status` shows a standard `pfifo_fast 0:` interface with a system default of `fq_codel`, R4 can now manage it. Upgrade the manager with `--menu-only`, then run **one** of `r4 tune` or `r4 tune-fq` on the running node. This fix needs no `r4 refresh` or manual queue changes. Check `r4 tcp-status` for BBR, your chosen queue in both rows, and the saved profile.
+After updating the manager with `--menu-only`, use `r4 tcp-status` to review the current interface, congestion control, system default and saved R4 profile. A running node can apply this update without `r4 refresh`. R4 considers the lowest-metric default IPv4 route, falling back to IPv6 when needed. Equal-cost routes on different interfaces stop automatic selection.
 
-R4 remembers the two original values independently. On undo, it briefly uses `pfifo_fast` as the system default while the kernel recreates the original implicit root, then restores `fq_codel`. If the interface instead starts up with an implicit `fq_codel` after reboot, the boot service can reapply the saved profile.
+| Current layout | How R4 handles it |
+|---|---|
+| `mq · fq × 2` with BBR and default `fq` | `r4 tcp-plan-fq` previews the 32 MiB preset. `r4 tune-fq` keeps the matching queue tree, checks TCP limits and saves the R4 profile. Undo retains the original BBR and fq. |
+| Uniform implicit `mq` leaves | R4 checks the parent IDs, algorithms, options and active TX count when sysfs is accessible. Switching algorithms rebuilds the mq tree and verifies every active leaf. This can briefly interrupt traffic. Each queue runs its own scheduler. |
+| Single implicit root | R4 saves the interface queue and system default independently, including when the interface acquired `pfifo_fast 0:` before the system loaded a different default. |
+| Mixed, nested, offloaded or manually numbered mq queues | R4 skips these layouts. Do not remove a live queue to pass the check. |
 
-### Queue detection after a rollback
+Recognized implicit schedulers are `fq`, `fq_codel`, `pfifo_fast` and `cake`. On an algorithm change R4 records its mq root handle and verifies it before removal. Undo briefly sets the default to the original leaf scheduler while the kernel recreates the implicit root, then restores the original system default. R4 can reapply the saved profile after boot with a changed number of active TX queues. It leaves separate ingress and clsact rules in place. The kernel documents how [default_qdisc applies to multiqueue devices](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc).
 
-Run `r4 tcp-status` to compare the system default, interface queue and handle. Some earlier versions restored the standard `pfifo_fast` queue with a kernel-assigned handle such as `8008:`. R4 accepts this layout when the default matches and restores the implicit default on undo. Other custom queues and multi-queue devices remain protected. Never delete the live root queue just to pass the check.
+Legacy `pfifo_fast` roots with a kernel-assigned handle from an older R4 rollback are recognized only with a matching default and standard priority layout.
 
 ## Maintenance
 
