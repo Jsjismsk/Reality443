@@ -149,6 +149,7 @@ class Website(unittest.TestCase):
                     raw = out.getvalue()
                     self.assertIn("app.example.org:21111", raw)
                     self.assertIn("\x1b[", raw)
-                    self.assertIn("▦", raw)
+                    self.assertIn("[P]", raw)
+                    self.assertFalse(set("↗⇄◇✓◎↻≋■▤◉▦▣✦◫⟳✚◆⇆×←›") & set(raw))
                     for line in re.sub(r"\x1b\[[0-9;]*m", "", raw).splitlines():
                         self.assertLess(m.cell_width(line), width, line)

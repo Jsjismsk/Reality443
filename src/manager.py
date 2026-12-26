@@ -33,17 +33,17 @@ if __package__:
     from .projects import CaddyProjects, SITES_MARKER, SITES_UNIT
     from .panels import PANEL_MARKER, PANEL_USER, PanelServices
     from .website import create_gallery, site_brand, site_documents
-    from .terminal import cell_width, plain_text, screen_width, wrap_cells
+    from .terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 else:
     from linux import Linux
     from siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from projects import CaddyProjects, SITES_MARKER, SITES_UNIT
     from panels import PANEL_MARKER, PANEL_USER, PanelServices
     from website import create_gallery, site_brand, site_documents
-    from terminal import cell_width, plain_text, screen_width, wrap_cells
+    from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 apps = PanelServices(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
 shield = SiteGuard(sys.modules[__name__])
@@ -124,7 +124,7 @@ def set_language(code=None):
 
 
 def say(s):
-    note("›", s, "cyan")
+    note("", s, "cyan")
 
 
 def logline(s):
@@ -135,33 +135,63 @@ def interactive_colors():
     return sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ
 
 
+# ANSI 256 on dark and light backgrounds, followed by a basic ANSI fallback.
+_COLORS = {
+    "cyan": (51, 30, "1;36"), "green": (82, 28, "1;32"), "white": (255, 235, "1;39"),
+    "amber": (220, 130, "1;33"), "red": (203, 160, "1;31"), "muted": (248, 242, "2;39"),
+    "purple": (205, 126, "1;35"), "blue": (39, 25, "1;34"), "rule": (40, 28, "32"),
+    "badge": (51, 30, "1;36"), "nav": (39, 25, "1;34"), "support": (51, 30, "1;36"),
+    "warning": (214, 130, "1;33"),
+}
+
+
+def light_terminal():
+    return os.environ.get("COLORFGBG", "").split(";")[-1] in ("7", "15")
+
+
+def extended_colors():
+    return "256" in os.environ.get("TERM", "") or bool(os.environ.get("COLORTERM"))
+
+
 def paint(s, tone):
-    if not interactive_colors():
+    if not interactive_colors() or not s:
         return s
-    light = os.environ.get("COLORFGBG", "").split(";")[-1] in ("7", "15")
-    if "256" in os.environ.get("TERM", "") or os.environ.get("COLORTERM"):
-        # Contrast on both common light terminals and dark SSH consoles.
-        palette = {
-            "cyan": (80, 30), "green": (114, 28), "white": (255, 235),
-            "amber": (222, 130), "red": (210, 160), "muted": (246, 242),
-            "purple": (147, 61), "blue": (111, 25), "rule": (60, 249),
-        }
-        badges = {"badge": 80, "nav": 111, "support": 147, "warning": 222}
-        if tone in badges:
-            code = f"1;38;5;234;48;5;{badges[tone]}"
-        elif tone in palette:
-            strength = "" if tone in ("muted", "rule") else "1;"
-            code = strength + f"38;5;{palette[tone][int(light)]}"
-        else:
-            code = "1;37"
+    if tone not in _COLORS:
+        code = "1;37"
+    elif extended_colors():
+        strength = "1;" if tone in ("badge", "nav", "support", "warning") else ""
+        code = strength + f"38;5;{_COLORS[tone][int(light_terminal())]}"
     else:
-        code = {
-            "cyan": "1;36", "green": "1;32", "white": "1;39", "amber": "1;33",
-            "red": "1;31", "muted": "2;39", "purple": "1;35", "blue": "1;34",
-            "badge": "1;30;46", "nav": "1;37;44", "support": "1;37;45",
-            "warning": "1;30;43", "rule": "2;36",
-        }.get(tone, "1;37")
+        code = _COLORS[tone][2]
     return "\033[" + code + "m" + s + "\033[0m"
+
+
+def logo_colors():
+    if not interactive_colors():
+        return ()
+    if not extended_colors():
+        return ("1;32", "1;32", "1;33", "1;33", "1;31", "1;35")
+    if light_terminal():
+        ramp = (28, 28, 64, 100, 136, 130, 166, 160, 161, 125, 126)
+    elif os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
+        stops = ((0, 255, 22), (108, 255, 0), (222, 255, 0), (255, 207, 0),
+                 (255, 139, 0), (255, 35, 99), (255, 0, 191))
+        colors = []
+        for left, right in zip(stops, stops[1:]):
+            for n in range(12):
+                rgb = [a + (b - a) * n // 12 for a, b in zip(left, right)]
+                colors.append("38;2;" + ";".join(map(str, rgb)))
+        return colors
+    else:
+        ramp = (46, 46, 82, 118, 154, 190, 226, 220, 214, 208, 202, 197, 198, 199)
+    return ["38;5;" + str(i) for i in ramp]
+
+
+def logo(available=6):
+    lines = logo_lines(screen_width(), available, logo_colors())
+    for line in lines:
+        logline(line)
+    return len(lines)
 
 
 @contextlib.contextmanager
@@ -176,11 +206,10 @@ def busy(title):
     label = wrap_cells(plain_text(tr(title)), max(4, screen_width() - 19))[0]
 
     def tick():
-        frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         i = 0
         while not done.wait(0.14):
             elapsed = time.monotonic() - start
-            line = paint("  " + frames[i % len(frames)] + "  ", "cyan") + label
+            line = paint("  " + label, "cyan")
             line += paint(f"   {elapsed:.1f}s", "muted")
             print("\r\033[K" + line, end="", flush=True)
             i += 1
@@ -196,30 +225,47 @@ def busy(title):
         animation.join()
 
 
-MENU_ICONS = {
-    "1": "↗", "2": "⇄", "3": "◇", "4": "✓", "5": "◎", "6": "↻",
-    "7": "≋", "8": "■", "9": "▤", "S": "◉", "P": "▦", "C": "▣",
-    "D": "✦", "W": "◫", "I": "↗", "A": "⟳", "M": "✚", "F": "◆",
-    "R": "⇆", "L": "文", "U": "×", "H": "?", "0": "←",
-}
-
-
 def button_label(key, width=1, *, main=False):
     if key in ("U", "8") and main:
-        tone, icon_color = "warning", "amber"
+        tone = "warning"
     elif key == "0":
-        tone, icon_color = "muted", "muted"
+        tone = "muted"
     elif key in ("M", "P", "C", "F", "W"):
-        tone, icon_color = "support", "purple"
-    elif key.isalpha():
-        tone, icon_color = "nav", "blue"
+        tone = "support"
     else:
-        tone, icon_color = "badge", "cyan"
-    keycap = paint(f" {key:>{width}} ", tone)
-    icon = MENU_ICONS.get(key, "·") if main else ("←" if key == "0" else "›")
-    if not sys.stdout.isatty() or os.environ.get("TERM") == "dumb":
-        return keycap + "    "
-    return keycap + " " + paint(icon, icon_color) + " " * (3 - cell_width(icon))
+        tone = "nav"
+    return paint(f"[{key:>{width}}]", tone)
+
+
+def option_cell(key, label, width, key_width=1, *, main=False, short=None):
+    """Return rendered rows and their visible cell counts, excluding ANSI."""
+    text = plain_text(tr(label))
+    indent = key_width + 6  # two spaces, [key], two spaces
+    room = max(2, width - indent)
+    if short and cell_width(text) > room:
+        text = plain_text(tr(short))
+    lead = "  " + button_label(key, key_width, main=main) + "  "
+    result = []
+    for part in wrap_cells(text, room):
+        result.append((lead + paint(part, "muted" if key == "0" else "white"), indent + cell_width(part)))
+        lead = " " * indent
+    return result
+
+
+def option_row(cells, stride):
+    """Each column starts at a fixed terminal coordinate, even on continuation rows."""
+    lines = []
+    for index in range(max(map(len, cells))):
+        line = ""
+        cursor = 0
+        for column, cell in enumerate(cells):
+            if index < len(cell):
+                text, size = cell[index]
+                start = column * stride
+                line += " " * (start - cursor) + text
+                cursor = start + size
+        lines.append(line)
+    return lines
 
 
 def rule():
@@ -238,30 +284,31 @@ def banner(title):
         remaining = room - cell_width(line) - len(version)
         suffix = ""
         if i == 0 and remaining >= 2:
-            suffix = " " * remaining + paint(version, "muted")
-        logline(prefix + "  " + paint(line, "white") + suffix)
+            suffix = " " * remaining + paint(version, "green")
+        logline(prefix + "  " + paint(line, "cyan") + suffix)
     rule()
 
 
 def note(mark, message, tone):
     text = plain_text(tr(str(message)))
-    for i, line in enumerate(wrap_cells(text, screen_width() - 5)):
-        prefix = paint("  " + mark + "  ", tone) if i == 0 else "     "
-        logline(prefix + (line if tone == "cyan" else paint(line, tone)))
+    prefix = f"  [{tr(mark)}]  " if mark else "  "
+    indent = cell_width(prefix)
+    for i, line in enumerate(wrap_cells(text, max(2, screen_width() - indent))):
+        logline(paint((prefix if not i else " " * indent) + line, tone))
 
 
-def field(k, v, t="white"):
+def field(k, v, t="green"):
     label = plain_text(tr(k))
     value = plain_text(tr(str(v)))
     limit = screen_width()
     pad = max(cell_width(label), min(16, limit // 4))
     if limit - pad < 14:
         for part in wrap_cells(label, limit - 2):
-            logline("  " + paint(part, "muted"))
+            logline("  " + paint(part, "blue"))
         prefix = "    "
         length = 4
     else:
-        prefix = "  " + paint(label, "muted") + " " * (pad - cell_width(label) + 2)
+        prefix = "  " + paint(label, "blue") + " " * (pad - cell_width(label) + 2)
         length = pad + 4
     # Keep paths intact for copying. The terminal may soft-wrap them.
     parts = [value] if value.startswith(("/", "https://")) else wrap_cells(value, limit - length)
@@ -270,19 +317,19 @@ def field(k, v, t="white"):
 
 
 def warn(s):
-    note("!", s, "amber")
+    note("Notice", s, "amber")
 
 
 def ok(s):
-    note("✓", s, "green")
+    note("OK", s, "green")
 
 
 def prompt_line(label):
     logline("")
-    lines = wrap_cells(plain_text(tr(label)), screen_width() - 9)
+    lines = wrap_cells(plain_text(tr(label)), screen_width() - 5)
     for part in lines[:-1]:
-        logline("      " + part)
-    return paint("   ›  " + lines[-1] + "   ", "cyan")
+        logline("  " + part)
+    return paint("  " + lines[-1] + "   ", "cyan")
 
 
 _phase_depth = 0
@@ -308,7 +355,7 @@ def phase(number, total, title):
         yield
     except (Exception, KeyboardInterrupt) as exc:
         if not getattr(exc, "_r4_reported", False):
-            note("×", tr("Stopped at {step}").format(step=label), "red")
+            note("Failed", tr("Stopped at {step}").format(step=label), "red")
             exc._r4_reported = True
         raise
     else:
@@ -4266,9 +4313,71 @@ def encode(links):
     return base64.b64encode(("\n".join(links) + ("\n" if links else "")).encode())
 
 
-def records(d):
+def subscription_groups(d):
     primary_file(d)
-    return local_links(d) + peers_of(d)
+    return clients(d), peers_of(d)
+
+
+def records(d):
+    return node_export(*subscription_groups(d)).splitlines()
+
+
+def node_export(local, peers, as_yaml=False):
+    """Keep URI text intact. For YAML, use the feed's own field mapping."""
+    check_subscription_size(len(local), len(peers))
+    rows = []
+    for group, is_local, message in (
+        (local, True, "Invalid local link #{n}. No links exported."),
+        (peers, False, "Invalid secondary link #{n}. No links exported."),
+    ):
+        for index, item in enumerate(group, 1):
+            try:
+                uri = link_for(item) if is_local else item
+                if re.search(r"[\u202a-\u202e\u2066-\u2069]", uri):
+                    raise ValueError
+                proxy = uri_to_mihomo(uri)
+                if as_yaml:
+                    rows.append(mihomo_proxy_from_client(item) if is_local else proxy)
+                else:
+                    rows.append(uri)
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+                raise RuntimeError(tr(message).format(n=index)) from None
+    if as_yaml and rows:
+        # No global rules, private notes or arbitrary configuration snippets.
+        return render_mihomo_yaml(rows, "proxies: []\n").rstrip("\n")
+    return "\n".join(rows)
+
+
+def show_sub_links(primary=None, *, as_yaml=False):
+    """Print one complete, private snapshot. Never regenerate a feed for a read."""
+    with locked():
+        require(not front_active(), tr("Relay mode cannot export nodes or subscriptions."))
+        require(node_ready(), tr("Install a node first."))
+        if primary is not None:
+            require(primary_file(root) == primary, tr("Subscription changed. Reopen r4 peers."))
+        local, peers = subscription_groups(root)
+        block = node_export(local, peers, as_yaml)
+    count = len(local) + len(peers)
+    if not count:
+        if primary is not None:
+            return say("No managed node links to export.")
+        raise RuntimeError(tr("No managed node links to export."))
+    if primary is not None:
+        banner("Node YAML · Miaomiaowu" if as_yaml else "All node links")
+        say(tr("{total} links · {local} local · {peers} secondary").format(
+            total=count, local=len(local), peers=len(peers)))
+        say("Copy the lines below into Miaomiaowu → Import nodes → Manual input.")
+        if not as_yaml:
+            say("Use Y instead if the importer drops XHTTP options or the SS UDP setting.")
+        say("Manual YAML entries have no original share link and are excluded.")
+        warn("These links contain credentials. Keep them private.")
+        rule()
+    # Do not style, indent, number, re-encode or hard-wrap these lines.
+    logline(block)
+    if primary is not None:
+        rule()
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            ask(tr("Press Enter to return to subscriptions"))
 
 
 def publish(d, peers):
@@ -5231,51 +5340,50 @@ def tuning_choice(raw):
     return {"1": "cake", "2": "fq", "y": "cake"}.get(key)
 
 
-def choose(title, options, sections=None, subtitle=""):
+def choose(title, options, sections=None, subtitle="", *, reserved_rows=0):
     banner(title)
     if subtitle:
         say(subtitle)
-    width = max(map(len, options))
-    # Measure translated cells before choosing a layout. Short windows
-    # pair adjacent options only when both labels fit without truncation.
+    key_width = max(map(len, options))
     height = shutil.get_terminal_size((80, 24)).lines
     limit = screen_width()
-    margin = width + 9
-    entries = []
-    for key, text in options.items():
-        label = plain_text(tr(text))
-        if sections and key in sections:
-            heading = ["   " + paint(x, "cyan") for x in wrap_cells(tr(sections[key]), limit - 3)]
-            entries.append(("group", heading, limit))
-        button = button_label(key, width, main=title == "Reality443  /  Main menu")
-        parts = wrap_cells(label, max(2, limit - margin))
-        row = []
-        for i, part in enumerate(parts):
-            lead = "   " + button if i == 0 else " " * margin
-            row.append(lead + paint(part, "muted" if key == "0" else "white"))
-        entries.append(("back" if key == "0" else "item", row, margin + cell_width(label)))
+    main = title == "Reality443  /  Main menu"
+    groups = []
+    for key in options:
+        heading = (sections or {}).get(key)
+        if not groups or heading or key == "0":
+            groups.append((heading, []))
+        groups[-1][1].append(key)
 
-    fixed = 6 + len(wrap_cells(tr(title), limit - 6))
+    def layout(columns):
+        stride = limit // columns
+        rows = []
+        for heading, keys in groups:
+            if heading:
+                rows.append(("group", ["  " + paint(part, "cyan")
+                                      for part in wrap_cells(tr(heading), limit - 2)]))
+            for i in range(0, len(keys), columns):
+                batch = keys[i:i+columns]
+                cells = [option_cell(k, options[k], stride, key_width, main=main) for k in batch]
+                rows.append(("back" if batch[0] == "0" else "item", option_row(cells, stride)))
+        return rows
+
+    fixed = 5 + len(wrap_cells(tr(title), limit - 6))
     if subtitle:
-        fixed += len(wrap_cells(subtitle, limit - 5))
-    available_rows = height - fixed
-    if sum(len(row) for _, row, _ in entries) + 2 > available_rows:
-        compact = []
-        for kind, row, size in entries:
-            if (kind == "item" and size <= limit // 2 and compact
-                    and compact[-1][0] == "item" and compact[-1][2] <= limit // 2):
-                _, previous, used = compact.pop()
-                compact.append(("pair", [previous[0] + " " * (limit // 2 - used) + row[0]], limit))
-            else:
-                compact.append((kind, row, size))
-        entries = compact
-    spaces = available_rows - sum(len(row) for _, row, _ in entries)
-    # Separate sections and the return action first, then space every row.
-    gaps = [i for i, (kind, _, _) in enumerate(entries) if kind in ("group", "back") or i == 0]
-    if spaces >= len(entries):
-        gaps = range(len(entries))
-    for i, (_, row, _) in enumerate(entries):
-        if i in gaps and spaces > 0:
+        fixed += len(wrap_cells(subtitle, limit - 2))
+    available = height - fixed - reserved_rows
+    entries = layout(1)
+    size = sum(len(row) for _, row in entries)
+    if limit >= 50 and size + 2 > available:
+        compact = layout(2)
+        compact_size = sum(len(row) for _, row in compact)
+        if compact_size < size:
+            entries, size = compact, compact_size
+    spaces = available - size
+    # Keep spacing uniform within a section, regardless of leftover rows.
+    roomy = spaces >= len(entries)
+    for i, (kind, row) in enumerate(entries):
+        if spaces > 0 and (i == 0 or kind in ("group", "back") or roomy):
             logline("")
             spaces -= 1
         for line in row:
@@ -5500,16 +5608,19 @@ def manage_peers():
             tr("Primary  ·  Subscription"),
             {
                 "1": tr("Show subscription URL"),
+                "A": tr("Original links · one per line"),
+                "Y": tr("Node YAML · keep advanced options"),
                 "2": tr("Add a secondary link"),
                 "3": tr("List secondary links"),
+                "9": tr("Replace a secondary link"),
                 "4": tr("Remove a secondary link"),
                 "5": tr("Verify subscription download"),
                 "6": tr("Rotate the URL and keep all links"),
                 "7": tr("Edit YAML override"),
                 "8": tr("Reset override and discard manual entries"),
-                "9": tr("Replace a secondary link"),
                 "0": tr("Back"),
             },
+            {"1": "Copy and import into Miaomiaowu", "2": "Secondary links", "5": "Subscription settings"},
         )
         if a == "0":
             return BACK
@@ -5518,6 +5629,8 @@ def manage_peers():
                 sync_feed(root)
                 warn(tr("This URL grants access to every node. Keep it private."))
                 logline(subscription(root))
+        elif a in ("A", "Y"):
+            show_sub_links(primary, as_yaml=a == "Y")
         elif a == "2":
             value = _prompt_peer()
             if not value:
@@ -8142,18 +8255,40 @@ BACK = object()
 def node_menu(entries, sections, subtitle):
     """Fit the address box and common actions together on a short terminal."""
     options = {key: action[1] for key, action in entries.items()}
-    used = 0
+    addresses = []
     try:
         if "P" in entries or projects.standalone():
-            used = apps.address_box(root)
+            addresses = apps.address_lines(root)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         warn("Configuration needs attention")
     height = shutil.get_terminal_size((80, 24)).lines
     width = screen_width()
-    if used and not node_ready() and not front_active():
+    used = sum(1 + (cell_width(re.sub(r"\033\[[0-9;]*m", "", line)) - 1) // (width + 1)
+               for line in addresses)
+    if addresses and not node_ready() and not front_active():
         subtitle = tr("Caddy · Standalone hosting")
-    if not used or height >= used + len(entries) + 13 or width < 42:
-        return choose("Reality443  /  Main menu", options, sections, subtitle)
+    prefix = paint(" R4 ", "badge")
+    prefix_width = 4
+    if sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
+        # Preserve readable two-column labels when they already fit.
+        columns = 2 if width >= 42 else 1
+        minimum = (len(entries) + columns - 1) // columns + 5
+        if width >= 74 and height - used <= minimum:
+            minimum = (len(entries) + 2) // 3 + 5
+        room = height - used - minimum
+        if addresses and width >= 42 and room < 5:
+            prefix = "  " + logo_lines(10, 1, logo_colors())[0]
+            prefix_width = 12
+        elif room > 0:
+            drawn = logo(room)
+            used += drawn
+            if addresses and room > drawn:
+                logline("")
+                used += 1
+    for line in addresses:
+        logline(line)
+    if not addresses or height >= used + len(entries) + 13 or width < 42:
+        return choose("Reality443  /  Main menu", options, sections, subtitle, reserved_rows=used)
     # Keep destructive labels explicit even in the compact layout.
     short = {
         "export": "Local link", "role": "Revoke subscription" if "9" in entries else "Promote to primary",
@@ -8166,16 +8301,16 @@ def node_menu(entries, sections, subtitle):
         "misc": "Miscellaneous",
     }
     version = "v" + VERSION
-    for part in wrap_cells(subtitle, width - 7):
-        space = width - 6 - cell_width(part) - len(version)
-        tail = " " * space + paint(version, "muted") if space >= 2 else ""
-        styled = paint(part, "white")
+    for i, part in enumerate(wrap_cells(subtitle, width - prefix_width - 2)):
+        space = width - prefix_width - 2 - cell_width(part) - len(version)
+        tail = " " * space + paint(version, "green") if space >= 2 else ""
+        styled = paint(part, "cyan")
         for status, color in (("Active", "green"), ("Stopped", "amber"), ("Service check needed", "red")):
             text = tr(status)
             if part.endswith(text):
-                styled = paint(part[:-len(text)], "white") + paint(text, color)
+                styled = paint(part[:-len(text)], "cyan") + paint(text, color)
                 break
-        logline(paint(" R4 ", "badge") + "  " + styled + tail)
+        logline((prefix if not i else " " * prefix_width) + "  " + styled + (tail if not i else ""))
     columns = 3 if width >= 74 and height - used < 5 + (len(entries) + 1) // 2 else 2
     cell = width // columns
     keys = list(options)
@@ -8190,19 +8325,11 @@ def node_menu(entries, sections, subtitle):
         else:
             rule()
         for i in range(0, len(group), columns):
-            parts = []
-            for key in group[i:i + columns]:
-                label = plain_text(tr(options[key]))
-                if cell_width(label) > cell - 7:
-                    label = tr(short.get(entries[key][0], label))
-                parts.append((button_label(key, main=True), wrap_cells(label, cell - 7)))
-            for n in range(max(len(row) for _, row in parts)):
-                line = ""
-                for button, row in parts:
-                    word = row[n] if n < len(row) else ""
-                    line += (button if n == 0 else "       ") + word
-                    line += " " * (cell - 7 - cell_width(word))
-                logline(line.rstrip())
+            parts = [option_cell(key, options[key], cell, main=True,
+                                 short=short.get(entries[key][0]))
+                     for key in group[i:i + columns]]
+            for line in option_row(parts, cell):
+                logline(line)
     rule()
     return read_choice(options)
 
@@ -8248,7 +8375,7 @@ def menu():
             logline("")
             return
         except Exception as exc:
-            note("×", human_error(exc), "red")
+            note("Failed", human_error(exc), "red")
             try:
                 ask(tr("Press Enter to continue or Ctrl+C to exit"))
             except Cancelled:
@@ -8276,11 +8403,13 @@ def help_text():
             ("r4 install", tr("Setup wizard")),
             ("r4 panels", "Panels, links and monitoring"),
             ("r4 links", "Show full links for copying"),
+            ("r4 logo", "Show the Reality443 logo"),
             ("r4 pair", "Create a Komari pairing link from a node token"),
             ("r4 link [N]", tr("Print one local link")),
             ("r4 link-ip", "XHTTP test link with an IPv4 endpoint"),
             ("r4 role", tr("Change role")),
             ("r4 sub", tr("Primary subscription URL")),
+            ("r4 sub-links [--yaml]", "Print all original node links, one per line"),
             ("r4 sub-override", tr("Edit YAML override")),
             ("r4 sub-sync", "Rebuild subscription from sub-override.yaml"),
             ("r4 peers", tr("Secondary links")),
@@ -8342,6 +8471,10 @@ def main(args):
     if name in ("version", "--version"):
         require(len(args) == 1, tr("Run r4 help to see commands."))
         return logline(VERSION)
+    if name == "logo":
+        require(len(args) == 1, tr("Run r4 help to see commands."))
+        logo()
+        return
     if name in ("help", "--help", "-h"):
         return help_text()
     if name == "recommend":
@@ -8373,6 +8506,10 @@ def main(args):
             d = Path(args[1]).resolve()
             require(d.is_dir() and (d / "client.yaml").is_file(), tr("Use r4 link or r4 link NUMBER."))
         return logline(link_for(client(d)))
+    if name == "sub-links":
+        require(len(args) == 1 or (len(args) == 2 and args[1].lower() == "--yaml"),
+                tr("Run r4 help to see commands."))
+        return show_sub_links(as_yaml=len(args) == 2)
     require(len(args) <= 1, tr("Run r4 help to see commands."))
     if name == "web":
         return site_info()

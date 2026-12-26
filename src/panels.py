@@ -865,7 +865,9 @@ umask 077
         for item in m.projects.active():
             rows.append((m.tr("Static website" if item["kind"] == "static" else "Reverse proxy"),
                          "https://" + item["domain"]))
-        for i, client in enumerate(m.clients(d), 1):
+        clients = m.clients(d)
+        number_width = len(str(len(clients)))
+        for i, client in enumerate(clients, 1):
             kind = m.profile(client)
             if kind in ("xhttp-x25519", "xhttp-mlkem"):
                 label = "XHTTP + REALITY"
@@ -873,20 +875,23 @@ umask 077
                 label = "VLESS + REALITY"
             else:
                 label = {"hy2": "HY2", "xhttp": "XHTTP · TLS"}.get(kind, m.LABELS[kind])
-            rows.append((f"{i}  {label}", m._format_netloc(*m._export_endpoint(client))))
+            rows.append((f"{i:>{number_width}}  {label}", m._format_netloc(*m._export_endpoint(client))))
         return rows
 
     def address_box(self, d, private=None):
+        lines = self.address_lines(d, private)
+        for line in lines:
+            self.m.logline(line)
+        return len(lines)
+
+    def address_lines(self, d, private=None):
         m = self.m
         if private is None:
             private = m.sys.stdout.isatty()
         rows = self.address_rows(d, private)
         if not rows:
-            return 0
+            return []
         w = m.screen_width()
-        if m.sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
-            rows = [("↗  " + label if addr.startswith("https://") else "◇  " + label, addr)
-                    for label, addr in rows]
         label_width = max(m.cell_width(label) for label, _ in rows)
         top = m.tr("Addresses")
         title = (" " + top + " ") if m.cell_width(top) + 4 <= w else ""
@@ -894,30 +899,31 @@ umask 077
         hint = " " + m.tr("C · Full links" if m.node_ready() and not m.front_active() else "M · Manage sites") + " "
         if w - m.cell_width(title + hint) < 10:
             hint = ""
-        m.logline(line("╭─") + m.paint(title, "cyan") +
-                  line("─" * (w - m.cell_width(title + hint) - 4)) + m.paint(hint, "purple") + line("─╮"))
-        count = 2
+        # Use horizontal rules when a long copyable URL needs the full row.
+        framed = all(m.cell_width(address) <= w - 4 for _, address in rows)
+        lines = [line("╭─" if framed else "──") + m.paint(title, "cyan") +
+                 line("─" * (w - m.cell_width(title + hint) - 4)) + m.paint(hint, "amber") +
+                 line("─╮" if framed else "──")]
+
+        def row(text, used):
+            if framed:
+                return line("│ ") + text + " " * (w - 4 - used) + line(" │")
+            return ("  " if used <= w - 2 else "") + text
+
         for label, address in rows:
             width = m.cell_width(label)
             size = m.cell_width(address)
             if label_width + 6 + size <= w:
-                text = m.paint(label, "white") + " " * (label_width + 2 - width)
-                text += m.paint(address, "cyan") + " " * (w - label_width - 6 - size)
-                m.logline(line("│ ") + text + line(" │"))
-                count += 1
+                text = m.paint(label, "blue") + " " * (label_width + 2 - width)
+                lines.append(row(text + m.paint(address, "green"), label_width + 2 + size))
             else:
                 for part in m.wrap_cells(label, w - 4):
-                    m.logline(line("│ ") + part + " " * (w - 4 - m.cell_width(part)) + line(" │"))
-                    count += 1
+                    lines.append(row(m.paint(part, "blue"), m.cell_width(part)))
                 # Long addresses remain one copyable string, even on a
                 # narrow terminal. Let the terminal itself soft-wrap them.
-                if size > w - 4:
-                    m.logline(m.paint(address, "cyan"))
-                else:
-                    m.logline(line("│ ") + m.paint(address + " " * (w - 4 - size), "cyan") + line(" │"))
-                count += 1
-        m.logline(line("╰" + "─" * (w - 2) + "╯"))
-        return count
+                lines.append(row(m.paint(address, "green"), size))
+        lines.append(line("╰" + "─" * (w - 2) + "╯" if framed else "─" * w))
+        return lines
 
     def links(self):
         m = self.m

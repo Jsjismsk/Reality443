@@ -67,3 +67,50 @@ def wrap_cells(text, columns):
     if line:
         result.append(line)
     return result or [""]
+
+
+# Six ASCII rows, no external font, terminal queries or subprocesses.
+# Both cuts align the rising strokes and stay one cell wide in CJK locales.
+_WORDMARK = (
+    r"     ____                   __  _   __            __ __    __ __    _____",
+    r"    / __ \  ___   ____ _   / / (_) / /_  __  __  / // /   / // /   /__  /",
+    r"   / /_/ / / _ \ / __ `/  / / / / / __/ / / / / / // /_  / // /_    /_ <",
+    r"  / _, _/ /  __// /_/ /  / / / / / /_  / /_/ / /__  __/ /__  __/  ___/ /",
+    r" /_/ |_|  \___/ \__,_/  /_/ /_/  \__/  \__, /    /_/      /_/    /____/",
+    r"                                      /____/",
+)
+_MONOGRAM = (
+    r"     ____     __ __    __ __    _____",
+    r"    / __ \   / // /   / // /   /__  /",
+    r"   / /_/ /  / // /_  / // /_    /_ <",
+    r"  / _, _/  /__  __/ /__  __/  ___/ /",
+    r" /_/ |_|     /_/      /_/    /____/",
+)
+
+
+def logo_lines(width, available, colors):
+    """Use the largest mark that fits above the current set of actions."""
+    for shape in (_WORDMARK, _MONOGRAM, ("Reality443",)):
+        span = max(map(len, shape))
+        if span <= width and len(shape) <= available:
+            break
+    else:
+        return []
+    margin = " " * min(2, (width - span) // 2)
+    lines = []
+    for row, line in enumerate(shape):
+        if not colors:
+            lines.append(margin + line)
+            continue
+        parts = [margin]
+        previous = None
+        for x, char in enumerate(line):
+            # Offset the ramp along the slant rather than across the strokes.
+            pos = min(span - 1, x + row)
+            tone = colors[round(pos * (len(colors) - 1) / (span - 1))]
+            if char != " " and tone != previous:
+                parts.append("\033[" + tone + "m")
+                previous = tone
+            parts.append(char)
+        lines.append("".join(parts) + "\033[0m")
+    return lines

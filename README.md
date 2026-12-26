@@ -2,7 +2,7 @@
 
 Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains. Secondary nodes can report to the primary through an authenticated Komari Agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[Download v1.5.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.5.0/Reality443-v1.5.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.5.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.5.0)
+[Download v1.6.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.6.0/Reality443-v1.6.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.6.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.6.0)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.5.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.6.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -37,7 +37,9 @@ The menu opens in English by default. Press **L** or run `r4 lang` to choose Eng
 
 ## Using the menu
 
-The address box lists the website, panels, enabled projects and public endpoints. When a front-end relay is configured, the protocol row shows the relay address that clients use. **C** or `r4 links` shows complete, sensitive URIs. **P** opens panels and monitoring. **M** opens Caddy projects. Use **S** for detailed service status, **H** for commands or **0** to return.
+The address box lists the website, panels, enabled projects and public endpoints. When a front-end relay is configured, the protocol row shows the relay address that clients use. **C** or `r4 links` shows local URIs and the primary subscription URL. **9 → A** shows every managed node link in one block, including secondary nodes. **P** opens panels and monitoring. **M** opens Caddy projects. Use **S** for detailed service status, **H** for commands or **0** to return.
+
+The interactive menu adjusts the gradient Reality443 wordmark to the terminal size. Run `r4 logo` to view it separately. Keys and labels use fixed columns, including when a translated label wraps. [Menu preview with synthetic addresses](docs/menu-zh.png)
 
 Letter shortcuts accept either case. Enter `:q` or `:Q` to cancel a form. **Input is visible**, including passwords and pairing links. Avoid recording or sharing your terminal. Set `R4_NO_MOTION=1` to turn off animated progress or `NO_COLOR=1` for plain output.
 
@@ -133,7 +135,13 @@ Exit links accept `ss://` with SIP002 or percent-encoded credentials for AES-128
 | `r4 link` | Print one URI for this node. |
 | `r4 peers` | On a primary, add, replace or remove peer URIs, test the feed or rotate the subscription URL. |
 | `r4 sub` | On a primary, print the HTTPS subscription URL. |
+| `r4 sub-links` | Print the primary's local protocol links followed by the original secondary links, one URI per line. |
+| `r4 sub-links --yaml` | Print the corresponding Mihomo `proxies:` block with structured fields such as XHTTP options and UDP settings. |
 | `r4 role` | Promote or demote this node. |
+
+**Copy into Miaomiaowu.** Open **9 → A** on the primary, copy the lines between the rules, and paste them into **Import nodes → Manual input**. For XHTTP or an SS listener with a TCP-only exit, use **9 → Y** to retain advanced settings in YAML. Choose one format per import. Check the parsed node count before saving. Neither command rewrites the feed, restarts services, uploads credentials or copies to the system clipboard.
+
+The two exports cover R4-managed nodes. Entries written only in `sub-override.yaml` have no original URI in R4. For these, use **9 → 1** and import the full subscription into a trusted client. Keep the output private. The raw commands print only the requested payload, with no logo, colors or prompts.
 
 Copy each desired peer URI into the primary. The primary stores peer entries privately in `peers.txt` and publishes a **Mihomo / Clash Verge YAML** subscription (`dns` with fake-ip + DoH + `nameserver-policy`, `hosts`, `profile`, `tun`, `proxies`, `proxy-groups` with `include-all: true`, and `rules`) that always includes all of the primary node's own local protocols plus every added peer. Run `r4 sub` on an existing v1.2.1/v1.2.2 primary to automatically migrate its legacy Base64 feed to Mihomo YAML without changing the URL. Update a peer in place with `r4 peers` → **9**. R4 checks the replacement before publishing it. Local protocols and peer links share the limit of 128 managed entries. Manual YAML entries are separate.
 

@@ -4,8 +4,8 @@ set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-version='1.5.0'
-digest='b28335625fe54cd2a3de48925b73710a46042abe438a31e9c2a6edb330cb440c'
+version='1.6.0'
+digest='8a8834bae71a7eb65e530322b5a7b0b3522e7a7210fcdb85eb5362a3ba8b1741'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
 fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
 target=/usr/local/bin/r443
@@ -21,7 +21,7 @@ language=$(lowercase_option "$language")
 
 msg() {
   if [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-}" != dumb ]; then
-    printf '\033[1;30;46m R4 \033[0m  %s\n' "$*"
+    printf '\033[1;36m R4 \033[0m  \033[1;32m%s\033[0m\n' "$*"
   else
     printf ' R4   %s\n' "$*"
   fi
@@ -126,6 +126,9 @@ fi
 pending=no
 cleanup
 trap - EXIT HUP INT TERM
+if [ "$menu_only" = yes ] && [ -t 1 ] && [ "${TERM:-}" != dumb ]; then
+  "$target" logo
+fi
 case "$language" in
   zh) msg '管理器已安装并验证。运行 r4 打开菜单。' ;;
   ru) msg 'Программа установлена и проверена. Выполните r4 для открытия меню.' ;;
