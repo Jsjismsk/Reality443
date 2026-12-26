@@ -1,0 +1,172 @@
+"""Exercise generated configs with real Caddy and Xray on loopback only."""
+
+import contextlib
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src import manager as m
+
+HOST = "site.example.org"
+LOCAL = "127.0.0.1"
+
+
+def loopback_port(used, udp=False):
+    while True:
+        with socket.socket() as s:
+            s.bind((LOCAL, 0))
+            port = s.getsockname()[1]
+            if port in used:
+                continue
+            if udp:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                    try:
+                        sock.bind((LOCAL, port))
+                    except OSError:
+                        continue
+            used.add(port)
+            return port
+
+
+@contextlib.contextmanager
+def running(args, port):
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            if proc.poll() is not None:
+                raise RuntimeError("Test process stopped during startup")
+            try:
+                with socket.create_connection((LOCAL, port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            raise RuntimeError("Local listener did not start")
+        yield
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def request(port, path, tls=True):
+    with socket.create_connection((LOCAL, port), timeout=5) as raw:
+        with (ssl.create_default_context().wrap_socket(raw, server_hostname=HOST)
+              if tls else raw) as s:
+            s.sendall(f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n".encode())
+            r = http.client.HTTPResponse(s)
+            r.begin()
+            return r.status, r.headers, r.read()
+
+
+def exercise(d, caddy, xray):
+    cert, key = d / "site.crt", d / "site.key"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-keyout", key, "-out", cert, "-subj", f"/CN={HOST}",
+        "-addext", f"subjectAltName=DNS:{HOST}",
+    ], check=True, capture_output=True)
+    os.environ.update(SSL_CERT_FILE=str(cert), XDG_DATA_HOME=str(d), XDG_CONFIG_HOME=str(d))
+    (d / "xray").symlink_to(xray)
+    used = set()
+    web, plain, legacy = [loopback_port(used) for _ in range(3)]
+    items = []
+    for mode in m.LABELS:
+        port = 443 if mode in ("x25519", "xhttp") else loopback_port(used, udp=True)
+        items.append(m.make_pair(HOST, xray, mode, port=port, hop_range=""))
+    m.render(d, HOST, xray, items)
+    m.prepare_caddy(d, caddy)
+    # Only substitute loopback test addresses, the temp root and an offline
+    # certificate. Keep the generated routing, headers and TLS settings.
+    cfg = json.loads((d / "caddy.json").read_text().replace("/opt/reality443", str(d))
+                     .replace("127.0.0.1:18443", f"{LOCAL}:{legacy}"))
+    cfg["apps"]["tls"] = {"certificates": {"load_files": [
+        {"certificate": str(cert), "key": str(key)}
+    ]}}
+    for server in cfg["apps"]["http"]["servers"].values():
+        is_tls = server["listen"] == ["127.0.0.1:8443"]
+        server["listen"] = [f"{LOCAL}:{web if is_tls else plain}"]
+        server["automatic_https"] = {"disable": True}
+        if is_tls:
+            server["tls_connection_policies"] = [{}]
+    (d / "local.json").write_text(json.dumps(cfg))
+    feed = "/sub-" + "a" * 64
+    (d / "subscriptions" / feed[1:]).write_bytes(b"proxies: []\n")
+    for name in (".env", "test.key", "sub-backup"):
+        (d / "www" / name).write_bytes(b"fixture")
+    config = json.loads((d / "xray.json").read_text())
+    # The real direct outbound blocks private destinations by default.
+    # Permit just the temporary test site in this isolated configuration.
+    config["outbounds"][0]["settings"]["firewall"].insert(
+        0, {"action": "allow", "ip": [LOCAL], "port": str(web)}
+    )
+    public = loopback_port(used)
+    for (client, _), ib in zip(items, config["inbounds"]):
+        ib["listen"] = LOCAL
+        if ib["port"] == 443:
+            ib["port"] = client["port"] = public
+        if ib["port"] == 18443:
+            ib["port"], client["port"] = legacy, web
+        stream = ib["streamSettings"]
+        if "realitySettings" in stream:
+            stream["realitySettings"]["target"] = f"{LOCAL}:{web}"
+        if "tlsSettings" in stream:
+            stream["tlsSettings"]["certificates"] = [
+                {"certificateFile": str(cert), "keyFile": str(key)}
+            ]
+    (d / "xray.json").write_text(json.dumps(config))
+    m.sub([xray, "run", "-test", "-c", d / "xray.json"])
+    with running([caddy, "run", "--config", d / "local.json"], web), running(
+        [xray, "run", "-c", d / "xray.json"], public
+    ):
+        for port in [web] + [c["port"] for c, _ in items if m.profile(c) in m.REALITY_MODES]:
+            m.page(HOST, port)
+            m.check_h2(HOST, port)
+        m.check_redirect(HOST, plain)
+        code, headers, body = request(public, feed)
+        assert code == 200 and body == b"proxies: []\n"
+        assert headers["Cache-Control"] == "private, no-store"
+        assert headers["Content-Disposition"] == 'inline; filename="subscription.yaml"'
+        for path in ("/.env", "/test.key", "/sub-backup", "/sub-" + "b" * 64):
+            code, headers, body = request(public, path)
+            assert code == 404 and "Content-Disposition" not in headers and not body
+        assert request(plain, feed, False)[0] == 404
+        assert request(plain, "/gallery", False)[1]["Location"] == f"https://{HOST}/gallery"
+        print("Site, TLS, HTTP redirect and subscription isolation OK")
+        failed = []
+        for c, _ in items:
+            mode = m.profile(c)
+            try:
+                outbound = m.outbound(c)
+                tls = outbound.get("streamSettings", {}).get("tlsSettings")
+                if tls is not None:
+                    tls["certificates"] = [{"certificateFile": str(cert), "usage": "verify"}]
+                with patch.object(m, "outbound", return_value=outbound), patch.object(m, "say"):
+                    m.verify_proxy(c, [(LOCAL, web, HOST, "/", 200)])
+                print(mode, "OK")
+            except Exception as e:
+                print(mode, "FAILED", m.human_error(e))
+                failed.append(mode)
+        if failed:
+            raise SystemExit("Failed local checks: " + ", ".join(failed))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or not shutil.which("openssl"):
+        raise SystemExit("Usage: python3 tools/check-local.py /path/to/caddy /path/to/xray (requires openssl)")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory() as tmp, patch.object(m, "root", Path(tmp)):
+        exercise(Path(tmp), *[Path(p).resolve(strict=True) for p in sys.argv[1:]])

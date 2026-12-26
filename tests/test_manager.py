@@ -29,6 +29,8 @@ class Profiles(unittest.TestCase):
         self.mock(m, "guard", self.d / "guard")
         self.mock(m, "relay", self.d / "relay")
         self.mock(m, "rc", return_value=0)
+        self.mock(m, "check_port")
+        self.mock(m.sys.stdin, "isatty", return_value=False)
         self.mock(m, "sync_firewall")
         self.mock(m, "sync_hy2_hop")
         self.mock(m.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid()))
@@ -221,7 +223,7 @@ class Profiles(unittest.TestCase):
                 "🇺🇸美国-HY2",
                 "198.51.100.45",
                 "18443",
-                "ss://2022-blake3-aes-128-gcm:c2VjcmV0@203.0.113.9:35000",
+                "ss://2022-blake3-aes-128-gcm:YWJjZGVmZ2hpamtsbW5vcA%3D%3D@203.0.113.9:35000",
             ],
         )
         with contextlib.redirect_stdout(io.StringIO()):
@@ -237,7 +239,7 @@ class Profiles(unittest.TestCase):
                 name="🇺🇸美国-HY2",
                 relay_host="198.51.100.45",
                 relay_port=18443,
-                exit_ss="ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206YzJWamNtVjA@203.0.113.9:35000",
+                exit_ss="ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206WVdKalpHVm1aMmhwYW10c2JXNXZjQT09@203.0.113.9:35000",
             )
         self.assertEqual(choose.call_count, 5)
 
@@ -442,11 +444,14 @@ class Profiles(unittest.TestCase):
         alias.symlink_to(target)
         keep = target.with_name("other")
         keep.touch()
+        unrelated = target.with_name("r4-agent")
+        unrelated.write_text("unmanaged")
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             m.uninstall()
         undo.assert_called_once()
         self.assertFalse(target.exists() or node.exists() or alias.is_symlink())
         self.assertTrue(keep.exists())
+        self.assertEqual(unrelated.read_text(), "unmanaged")
 
     def test_domain_preserves_credentials(self):
         for mode in m.LABELS:
@@ -675,7 +680,7 @@ rules:
         migrated = token_file.read_text()
         self.assertIn("enhanced-mode: fake-ip", migrated)
         self.assertEqual(m.records(leg), [leg_own, self.peer])
-        self.assertEqual(migrated.count("local.example.org · REALITY"), 1)
+        self.assertEqual(migrated.count('name: "local.example.org · REALITY"'), 1)
 
     def test_custom_protocol_name_and_rename_preserve_on_retarget(self):
         c, ib = m.make_pair(
@@ -1111,7 +1116,7 @@ rules:
             port=18443,
             relay_host="198.51.100.45",
             relay_port=18443,
-            exit_ss="ss://2022-blake3-aes-128-gcm:c2VjcmV0@203.0.113.99:35000",
+            exit_ss="ss://2022-blake3-aes-128-gcm:YWJjZGVmZ2hpamtsbW5vcA%3D%3D@203.0.113.99:35000",
         )
         p_nat2 = m.make_pair("203.0.113.88", "xray", "enc", port=18445)
         m.render(d_nat, "203.0.113.88", "xray", [p_nat1, p_nat2], web=False)

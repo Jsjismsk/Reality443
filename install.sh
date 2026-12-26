@@ -4,8 +4,8 @@ set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-version='1.2.11'
-digest='f3f0ce5b796e5c62aecf6a1e6b59aa58cd27c8a2c4a4b5698699b258ca2b324b'
+version='1.2.12'
+digest='ea120cce1420098a7f1de6bda7357428c1fc7f1e9fadf8cbf9e46b0fff44a1b9'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
 fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
 target=/usr/local/bin/r443
@@ -57,11 +57,24 @@ case "$ID" in
     fi
     command -v curl >/dev/null || packages dnf install -y curl ;;
 esac
-python3 -c 'import sys; sys.exit(sys.version_info < (3,9))' || die 'Python 3.9 or later is required.'
+/usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3,9))' || die 'Python 3.9 or later is required.'
 umask 077
 if [ ! -d /usr/local/bin ]; then (umask 022; mkdir -p /usr/local/bin); fi
-tmp=$(mktemp /usr/local/bin/.r443.XXXXXXXX)
-trap 'rm -f "$tmp"' EXIT
+stage=$(mktemp -d /usr/local/bin/.r443.XXXXXXXX)
+tmp="$stage/manager"
+pending=no
+cleanup() {
+  if [ "$pending" = yes ] && [ ! -e "$tmp" ]; then
+    if [ -f "$stage/previous" ]; then
+      mv -f "$stage/previous" "$target" || die "Restore the previous manager from $stage/previous."
+    else
+      rm -f "$target"
+    fi
+  fi
+  rm -f "$tmp" "$stage/previous"
+  rmdir "$stage"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 if [ "${1:-}" = --local ]; then
   cp "$(dirname "$0")/r443" "$tmp" || die 'Place r443 next to install.sh and retry.'
@@ -74,13 +87,18 @@ else
   }
 fi
 printf '%s  %s\n' "$digest" "$tmp" | sha256sum -c - >/dev/null 2>&1 || die 'SHA-256 mismatch. Installation stopped.'
-[ "$(python3 -I "$tmp" version)" = "$version" ] || die 'Version mismatch. Installation stopped.'
+[ "$(/usr/bin/python3 -I "$tmp" version)" = "$version" ] || die 'Version mismatch. Installation stopped.'
 chmod 755 "$tmp"
+if [ -f "$target" ]; then ln "$target" "$stage/previous"; fi
+pending=yes
 mv -f "$tmp" "$target"
 if command -v restorecon >/dev/null; then
   restorecon "$target" >/dev/null 2>&1 || die "Could not restore the SELinux label for $target."
 fi
 [ -L /usr/local/bin/r4 ] || ln -s "$target" /usr/local/bin/r4
+pending=no
+cleanup
+trap - EXIT HUP INT TERM
 msg 'Manager installed and verified. Run r4 to open the menu.'
 [ "${1:-}" != --menu-only ] || exit 0
 if [ -t 0 ]; then exec "$target"; fi

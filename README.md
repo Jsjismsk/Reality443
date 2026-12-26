@@ -2,7 +2,9 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.11](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.11/Reality443-v1.2.11.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.11/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.11)
+[Download v1.2.12](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.12/Reality443-v1.2.12.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.12/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.12)
+
+[中文安装、升级和参数选择指南](docs/guide-zh.md)
 
 ## Install
 
@@ -18,7 +20,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.11/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.12/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -27,15 +29,19 @@ The installer checks the manager's SHA-256 digest, installs it at `/usr/local/bi
 - To install the manager without entering the menu, run `sh /root/r4-install.sh --menu-only` after downloading the installer.
 - To use the manager bundled in the release ZIP, extract it and run `sh install.sh --local` from the extracted directory. Dependencies and service binaries still require network access.
 
+### Upgrade an existing node
+
+Run the installer above with `--menu-only` to update the manager. Check `r4 version`, then use **`r4 refresh`** on a running node to rebuild its managed Xray and Caddy files and restart services. A short connection interruption is expected. Back up any manual changes to generated files first. Refresh keeps node credentials, the website, existing overrides and the subscription URL. It reuses the installed service binaries. Use `r4 repair` to resume an interrupted initial certificate request. Never uninstall just to upgrade.
+
 ## Language
 
 The menu opens in English by default. Press **L** or run `r4 lang` to choose English, Chinese or Russian. You can also set the language directly with `r4 lang en`, `r4 lang zh` or `r4 lang ru`. R4 remembers the selection.
 
 ## Set up a node
 
-1. For **Primary**, **REALITY**, or **HY2** nodes: point a domain's A or AAAA records directly at the server and allow TCP ports 80 and 443. For **Secondary** nodes using **VLESS · TCP + ENC (NAT / IX)**, **SS2022**, or **SOCKS5**, **no domain, Caddy web server, or ports 80/443 are required** — R4 uses any high port (`1024–65535`, random `20000–59999` by default), detects the server's public IP automatically, and runs only `r443-xray`.
+1. For **Primary**, **REALITY**, or **HY2** nodes: point a domain's A or AAAA records directly at the server and allow TCP ports 80 and 443. For **Secondary** nodes using **VLESS · TCP + ENC (NAT / IX)**, **SS2022**, or **SOCKS5**, **no domain, Caddy web server, or ports 80/443 are required** — R4 uses any high port (`1024–65535`, random `20000–59999` by default), suggests a public source address from the local routing table when available, and runs only `r443-xray`.
 2. Run `r4 install`. Choose **Primary** to publish a subscription or **Secondary** to share individual links. Select a protocol and enter the domain (or accept/enter the public IP for Secondary VLESS+ENC / SS2022 / SOCKS5).
-3. After the checks pass, copy the entire URI into a compatible client. `r4 status` lists the protocol numbers. `r4 link` prints the first URI and `r4 link 2` prints the second. If you later promote an IP-only node to Primary or add REALITY/HY2, R4 prompts for a domain and provisions Caddy automatically.
+3. After the checks pass, explicitly request the link in a private terminal and copy the entire URI into a compatible client. `r4 status` lists the protocol numbers. `r4 link` prints the first URI and `r4 link 2` prints the second. If you later promote an IP-only node to Primary or add REALITY/HY2, R4 prompts for a domain and provisions Caddy automatically.
 
 **Keep all links private.** A node URI contains credentials. Anyone with a subscription URL can download every URI it contains.
 
@@ -43,14 +49,18 @@ The menu opens in English by default. Press **L** or run `r4 lang` to choose Eng
 
 | Protocol | Default public ports | Configuration |
 |---|---|---|
-| VLESS · TCP + REALITY + ENC | TCP 443 (auto alt HTTPS when busy) | Vision + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
-| VLESS · XHTTP + REALITY + ENC | TCP 443 (auto alt HTTPS when busy) | XHTTP (`auto` + `xmux` + padding) + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
+| VLESS · TCP + REALITY + ENC | TCP 443 or an additional HTTPS port | Vision + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
+| VLESS · XHTTP + REALITY + ENC | TCP 443 or an additional HTTPS port | XHTTP (`auto` + `xmux` + padding) + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
 | VLESS · TCP + ENC (NAT / IX) | Random high TCP (20000–59999), no domain | VLESS Encryption (X25519) over TCP without TLS/REALITY, ideal for NAT / IX hosts behind Realm |
 | Hysteria 2 | Random high UDP (20000–59999) + port hopping | QUIC, 60-second UDP idle timeout, persistent `nftables` hop redirect (`&mport=` / `ports:`) |
 | Shadowsocks 2022 | Random high TCP and UDP (20000–59999), no domain | `2022-blake3-aes-128-gcm` with a random 16-byte key |
 | SOCKS5 | Random high TCP (20000–59999), no domain | Random username and password, optional source IP or CIDR |
 
-Use `r4 protocol` to add, replace or remove protocols. All VLESS protocols enable REALITY (stealing your local Caddy camouflage website certificate) and VLESS Encryption by default without separate TLS or WS options. Multiple instances of the same protocol are supported: when port 443 is already used by a VLESS protocol, new VLESS entries automatically default to the next free common HTTPS port (`2053`, `2083`, `2087`, `2096`, `4443`, `8444`, `9443`, `10443`). HY2, SS2022 and SOCKS5 never compete for port 443 and default to random available high ports (`20000–59999`). Keep internal ports `8443` and `18443–18499` private.
+Use `r4 protocol` to add, replace or remove protocols. REALITY uses your own domain and Caddy site. The TCP + ENC option works without REALITY or TLS. Legacy XHTTP over TLS remains supported.
+
+- A web node needs TCP 80 for HTTP-01 and TCP 443 for the site. If REALITY owns 443, Caddy uses loopback 8443. Other REALITY inbounds share this site. R4 tries additional HTTPS ports in order (`2053`, `2083`, `2087`, `2096`, `4443`, `8444`, `9443`, `10443`). A separate program occupying 443 still conflicts with a new web installation.
+- Automatic high ports skip kernel reservations and prefer space outside the ephemeral range. TCP and UDP are checked separately. Allow the selected ports in any external firewall. Keep active loopback listeners private. IP-only NAT installations can use an explicitly mapped port if it is free.
+- The HY2 wizard suggests a free 200-port UDP range when possible. Enter `-` if you can forward only one port. R4 omits hopping from exports through a single front-end relay. A new manual range may cover at most 10,000 ports. Existing 10,001-port ranges can still be read.
 
 Every protocol install, add or replace prompt supports:
 - Custom display name (Unicode/emoji supported; rename later via `r4 protocol` → **`5`**).
@@ -74,11 +84,13 @@ Copy each desired peer URI into the primary. The primary stores peer entries pri
 
 You can customize any subscription setting in `/opt/reality443/sub-override.yaml` (e.g. `nano /opt/reality443/sub-override.yaml`, or `r4 sub-override` / menu **`9 → 7`**), including custom `dns`, `nameserver-policy`, `hosts`, `proxy-groups`, `rules`, `tun`, or extra manual `proxies:`. On systemd hosts, `r443-sub.path` automatically rebuilds the subscription file the moment you save; on Alpine/OpenRC run `r4 sub-sync` after editing.
 
-Demoting a primary revokes its subscription URL and deletes the peer list. Local credentials remain intact. Promoting it again generates a new URL with only the local protocols. Clients can retain previously downloaded credentials. Replace any exposed credentials separately.
+Keep `peers.txt` and `sub-override.yaml` root-owned with mode `600`. Use a single top-level `proxies` block list for manual entries. Treat the entire override, including comments, as visible to subscribers. Fresh templates list managed proxies before DIRECT in the PROXY group. Existing templates and client selections are preserved.
+
+Demoting a primary revokes its subscription URL and deletes the peer list. Local credentials and custom overrides remain intact. Promoting it again generates a new URL with the local protocols and any manual entries in the override. Clients can retain previously downloaded credentials. Replace any exposed credentials separately.
 
 ### Compare XHTTP connections by address
 
-Use **I** or `r4 link-ip` for the first XHTTP node. Use `r4 link-ip 2` to select protocol number 2. The command requires a single public IPv4 record pointing at the server. It prints a separate URI with an IPv4 endpoint and a distinct label. The UUID, TLS verification, server name, HTTP Host and path stay the same. It does not edit the running configuration or the subscription. Keep the URI private.
+Use **I** or `r4 link-ip` for the first XHTTP node. Use `r4 link-ip 2` to select protocol number 2. The command requires a single public IPv4 record pointing at the server. It bypasses the configured relay and prints a separate URI with the origin IPv4 address and local port and a distinct label. The UUID, TLS verification, server name, HTTP Host and path stay the same. It does not edit the running configuration or the subscription. Keep the URI private.
 
 ## Certificates and domain changes
 
@@ -96,6 +108,9 @@ For initial issuance and domain changes, R4 verifies the release helper's SHA-25
 Preserve `/opt/reality443/state` during recovery. Uninstalling removes the keys, certificates and outstanding order records.
 
 ## Website
+
+R4 checks the HTTP redirect, TLS 1.3, the certificate hostname, HTTP/2 negotiation and the exact homepage on loopback for each REALITY port. The generated Caddy config routes subscriptions separately, disables caching of successful downloads and rejects plaintext requests for subscription paths. Avoid symlinks in the public tree. Verify DNS, public HTTPS and client connectivity from another network. Local checks cannot guarantee external reachability or indistinguishability.
+
 
 Run **`r4 web`** to see the site's HTTPS URL, document root, index file and Caddy configuration paths.
 
@@ -142,6 +157,9 @@ Fail2ban reads OpenSSH logs from `/var/log/messages` on Alpine and the journal o
 
 ## Optional TCP tuning
 
+`r4 recommend` inspects BBR, the default egress queue, available memory and TCP ceilings without installing packages or changing settings. Provide measured Mbps and round-trip time in ms for sizing. For example, `r4 recommend 1000 100` gives 11.92 MiB in flight (Mbps × ms × 125 bytes). This is a sizing estimate, not a throughput prediction. R4 suggests a preview only if the current limits fall short and the host meets the preset checks. No measurements, uncertain queue support or custom shaping favor keeping the current configuration.
+
+
 Open the network menu with **7** and review the proposed changes before applying a profile. Tuning affects the host's network stack and uses the installed kernel. Use `r4 untune` before switching profiles.
 
 | Profile | Buffer ceilings | Requirements |
@@ -167,11 +185,15 @@ Run `r4 tcp-status` to compare the system default, interface queue and handle. S
 | Command | Purpose |
 |---|---|
 | `r4 status` | List enabled protocols and services. |
-| `r4 check` | Check the site, proxy connections and any active subscription. |
+| `r4 check` | Check the site, each local proxy, landing exits and any active subscription. |
+| `r4 refresh` | Rebuild managed configurations and restart with rollback on failed checks. |
+| `r4 recommend [Mbps RTT-ms]` | Inspect the host and estimate a buffer preset without applying it. |
 | `r4 diagnose` | Review DNS, certificate and service diagnostics. |
 | `r4 repair` | Start and check the existing node or resume initial issuance. |
 | `r4 stop` | Stop node services and undo R4 tuning while retaining the configuration. |
 | `r4 uninstall` | Remove the installation and revert R4-managed network changes. |
+
+**Privacy.** Public IP detection uses local routing only. Enter the external address yourself behind NAT. Installation contacts the selected package repositories, GitHub and, for web nodes, the certificate authority. Health checks make HTTPS requests through the node to Cloudflare or Google, which can observe the egress IP. A configured front-end relay must be tested separately. Status output and system logs may include endpoint addresses. Never post raw logs, exported links or private files.
 
 Back up custom pages and any credentials you need before running `r4 uninstall`. Removal includes service accounts, certificates, subscriptions, node settings, relay rules, HY2 port-hopping rules and manager commands. Shared system packages, system logs and separately downloaded archives remain.
 
@@ -185,5 +207,7 @@ sh tools/build-acme.sh
 python3 tools/build.py
 python3 -m unittest discover -s tests
 ```
+
+With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. It does not exercise service managers, public ACME or live nftables.
 
 Release dependencies include [Xray 26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22), [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9), [Realm 2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) and [acmez 3.1.7](https://github.com/mholt/acmez/tree/v3.1.7). The ACME helper directory includes the Go and acmez licenses.

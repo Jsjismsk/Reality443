@@ -8,3 +8,18 @@ client.*
 xray.json
 sub-*
 /dist/
+# Local deployment state and test credentials
+.env
+.env.*
+*.pem
+*.p12
+*.pfx
+*.log
+peers.txt
+caddy.json
+Caddyfile
+realm.json
+routes.json
+/state/
+/subscriptions/
+/domain

@@ -34,7 +34,7 @@ else:
     from linux import Linux
 
 system = Linux.detect()
-VERSION = "1.2.11"
+VERSION = "1.2.12"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -202,9 +202,17 @@ def sub(args, stdin=None):
 
 
 def text(path, body, mode=0o600):
-    with path.open("x", encoding="utf-8") as f:
-        f.write(body)
-    path.chmod(mode)
+    # Never create a world-readable credential file, even when the caller
+    # has not set the command-line umask.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(body)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def host(x):
@@ -312,19 +320,12 @@ def detect_public_ip():
                 sock.settimeout(1)
                 sock.connect((target, 80))
                 ip = ipaddress.ip_address(sock.getsockname()[0])
-                if ip.is_global:
+                if ip.is_global and (ip.version == 4 or bind_address() == "::"):
                     return str(ip)
         except (OSError, ValueError):
             pass
-    for url in ("https://api.ipify.org", "https://ifconfig.me/ip"):
-        try:
-            with urllib.request.urlopen(url, timeout=3) as r:
-                raw = r.read(64).decode().strip()
-                ip = ipaddress.ip_address(raw)
-                if ip.is_global:
-                    return str(ip)
-        except (OSError, ValueError, urllib.error.URLError):
-            pass
+    # A NAT address cannot be inferred locally. Let the operator supply it
+    # without disclosing the source IP to an external lookup service.
     return ""
 
 
@@ -360,6 +361,24 @@ def _export_endpoint(client):
 
 def _format_netloc(addr, port):
     return (f"[{addr}]" if ":" in addr else addr) + ":" + str(int(port))
+
+
+def xhttp_extra(opts):
+    # Use one representation for URI exports and the local Xray test client.
+    reuse = _strip_conflicting_xmux(opts.get("reuse-settings") or {})
+    fields = {
+        "max-concurrency": "maxConcurrency",
+        "max-connections": "maxConnections",
+        "c-max-reuse-times": "cMaxReuseTimes",
+        "h-max-request-times": "hMaxRequestTimes",
+        "h-max-reusable-secs": "hMaxReusableSecs",
+        "h-keep-alive-period": "hKeepAlivePeriod",
+    }
+    xmux = {dst: reuse[src] for src, dst in fields.items() if src in reuse}
+    extra = {"xmux": xmux} if xmux else {}
+    if opts.get("x-padding-bytes"):
+        extra["xPaddingBytes"] = opts["x-padding-bytes"]
+    return extra
 
 
 def link_for(client):
@@ -401,7 +420,7 @@ def link_for(client):
         hop = (
             ""
             if _clean_relay_host(client.get("r4-relay-host"))
-            else parse_hop_range(client.get("ports", ""), listen_port=client["port"])
+            else parse_hop_range(client.get("ports", ""), listen_port=client["port"], stored=True)
         )
         return (
             "hysteria2://"
@@ -443,21 +462,9 @@ def link_for(client):
                 "host": xhttp["host"],
                 "mode": xhttp.get("mode", "auto"),
             }
-        if xhttp.get("reuse-settings"):
-            reuse = xhttp["reuse-settings"]
-            xmux = {}
-            for src_key, dst_key in (
-                ("max-concurrency", "maxConcurrency"),
-                ("max-connections", "maxConnections"),
-                ("c-max-reuse-times", "cMaxReuseTimes"),
-                ("h-max-request-times", "hMaxRequestTimes"),
-                ("h-max-reusable-secs", "hMaxReusableSecs"),
-                ("h-keep-alive-period", "hKeepAlivePeriod"),
-            ):
-                if src_key in reuse:
-                    xmux[dst_key] = reuse[src_key]
-            if xmux:
-                args["extra"] = json.dumps({"xmux": xmux}, separators=(",", ":"))
+        extra = xhttp_extra(xhttp)
+        if extra:
+            args["extra"] = json.dumps(extra, separators=(",", ":"))
         return (
             "vless://"
             + str(uuid.UUID(client["uuid"]))
@@ -598,7 +605,7 @@ HIGH_PORT_MAX = 59999
 HOP_SPAN = 200
 
 
-def _valid_public_port(port, allow_443=False, reserve_internal=False):
+def _valid_public_port(port, allow_443=False, reserve_internal=True):
     if not isinstance(port, int) or isinstance(port, bool):
         return False
     if allow_443 and port == 443:
@@ -612,26 +619,17 @@ def _valid_public_port(port, allow_443=False, reserve_internal=False):
 
 def port_is_free(port, tcp=True, udp=False):
     ip = bind_address()
-    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
-    checks = []
-    if tcp:
-        checks.append(socket.SOCK_STREAM)
-    if udp:
-        checks.append(socket.SOCK_DGRAM)
-    for kind in checks:
-        try:
-            with socket.socket(family, kind) as probe:
-                if kind == socket.SOCK_STREAM:
-                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind((ip, int(port)))
-                if kind == socket.SOCK_STREAM:
-                    probe.listen(1)
-        except OSError:
-            return False
-    return True
+    try:
+        if tcp:
+            check_port(ip, port)
+        if udp:
+            check_port(ip, port, socket.SOCK_DGRAM)
+    except RuntimeError:
+        return False
+    return tcp or udp
 
 
-def parse_hop_range(raw, listen_port=None):
+def parse_hop_range(raw, listen_port=None, *, stored=False):
     s = str(raw or "").strip().lower()
     if not s or s in ("-", "none", "off", "0"):
         return ""
@@ -640,7 +638,7 @@ def parse_hop_range(raw, listen_port=None):
     start, end = int(m[1]), int(m[2])
     require(
         1024 <= start < end <= 65535
-        and (end - start) <= 10000
+        and (end - start + 1) <= (10001 if stored else 10000)
         and not (start <= 8443 <= end)
         and (end < 18443 or start > 18499),
         tr("Use a port range in 1024–65535 (max span 10000) excluding internal ports."),
@@ -654,7 +652,7 @@ def parse_hop_range(raw, listen_port=None):
 
 
 def _hop_bounds(spec):
-    cleaned = parse_hop_range(spec)
+    cleaned = parse_hop_range(spec, stored=True)
     if not cleaned:
         return None
     a, b = cleaned.split("-", 1)
@@ -685,44 +683,169 @@ def _ranges_overlap(a, b):
     return a[0] <= b[1] and b[0] <= a[1]
 
 
+def _kernel_port_ranges():
+    """Read the current network namespace without changing system policy."""
+    sysctls = Path("/proc/sys/net/ipv4")
+    reserved, ephemeral = [], []
+    try:
+        for raw in (sysctls / "ip_local_reserved_ports").read_text().strip().split(","):
+            if raw:
+                first, _, last = raw.partition("-")
+                reserved.append((int(first), int(last or first)))
+    except (OSError, ValueError):
+        pass
+    try:
+        first, last = map(int, (sysctls / "ip_local_port_range").read_text().split())
+        ephemeral.append((first, last))
+    except (OSError, ValueError):
+        pass
+    return reserved, ephemeral
+
+
+def _port_candidates(exclude_ports, exclude_ranges, span=1):
+    reserved, ephemeral = _kernel_port_ranges()
+    blocked = reserved + list(exclude_ranges) + [(p, p) for p in exclude_ports]
+    # Never suggest reserved ports. Prefer to leave the ephemeral pool to
+    # outgoing connections, but handle hosts whose pool covers all high ports.
+    for avoid in ([ephemeral, []] if ephemeral else [[]]):
+        starts = []
+        first = HIGH_PORT_MIN
+        for a, b in sorted(blocked + avoid):
+            if a > HIGH_PORT_MAX:
+                break
+            starts.extend(range(first, a - span + 1))
+            first = max(first, b + 1)
+        starts.extend(range(first, HIGH_PORT_MAX - span + 2))
+        for _ in range(min(256, len(starts))):
+            i = secrets.randbelow(len(starts))
+            starts[i], starts[-1] = starts[-1], starts[i]
+            yield starts.pop()
+
+
+def _udp_listeners():
+    """NAT redirects don't bind sockets. Check both address families explicitly."""
+    ports = set()
+    for name in ("udp", "udp6"):
+        try:
+            lines = Path("/proc/net", name).read_text().splitlines()
+        except FileNotFoundError:
+            if name == "udp6":
+                continue
+            return None
+        except OSError:
+            return None
+        for line in lines[1:]:
+            fields = line.split()
+            if len(fields) >= 4 and fields[3] == "07":  # unconnected UDP socket
+                ports.add(int(fields[1].rsplit(":", 1)[-1], 16))
+    return ports
+
+
+def _check_hop_free(bounds):
+    if not bounds:
+        return
+    first, last = bounds
+    listeners = _udp_listeners()
+    if listeners is None:
+        address = bind_address()
+        for port in range(first, last + 1):
+            check_port(address, port, socket.SOCK_DGRAM)
+        return
+    for port in listeners:
+        require(
+            not first <= port <= last,
+            tr("Port {port} is unavailable. The process using it is still running.").format(
+                port=port
+            ),
+        )
+
+
+class _NoPortSuggestion(RuntimeError):
+    """Users may still specify a port outside the automatic selection range."""
+
+
 def random_high_port(tcp=True, udp=False, exclude_ports=(), exclude_ranges=()):
-    excl = set(exclude_ports)
-    ranges = list(exclude_ranges)
-    span = HIGH_PORT_MAX - HIGH_PORT_MIN + 1
-    for _ in range(256):
-        p = HIGH_PORT_MIN + secrets.randbelow(span)
-        if p in excl or _port_in_ranges(p, ranges):
-            continue
+    for p in _port_candidates(exclude_ports, exclude_ranges):
         if port_is_free(p, tcp=tcp, udp=udp):
             return p
-    raise RuntimeError(tr("No available high port found."))
+    raise _NoPortSuggestion(tr("No available high port found."))
 
 
 def random_hop_range(exclude_ports=(), exclude_ranges=(), span=HOP_SPAN):
-    excl = set(exclude_ports)
-    ranges = list(exclude_ranges)
-    max_start = HIGH_PORT_MAX - span + 1
-    for _ in range(256):
-        start = HIGH_PORT_MIN + secrets.randbelow(max_start - HIGH_PORT_MIN + 1)
+    require(2 <= span <= 10000, tr("No available HY2 port-hopping range found."))
+    listeners = _udp_listeners()
+    blocked = set(exclude_ports) | (listeners or set())
+    for start in _port_candidates(blocked, exclude_ranges, span):
         end = start + span - 1
-        if any(start <= p <= end for p in excl):
-            continue
-        if any(_ranges_overlap((start, end), r) for r in ranges):
-            continue
+        if listeners is None:
+            try:
+                _check_hop_free((start, end))
+            except RuntimeError:
+                continue
         return f"{start}-{end}"
-    raise RuntimeError(tr("No available HY2 port-hopping range found."))
+    raise _NoPortSuggestion(tr("No available HY2 port-hopping range found."))
 
 
 def pick_https_port(used_tcp=(), allow_443=True, check_live=True):
     used = set(used_tcp)
+    reserved, _ = _kernel_port_ranges()
     for p in HTTPS_PORTS:
         if p == 443 and not allow_443:
             continue
-        if p in used:
+        if p in used or _port_in_ranges(p, reserved):
             continue
         if not check_live or port_is_free(p, tcp=True, udp=False):
             return p
     return random_high_port(tcp=True, udp=False, exclude_ports=used | {443})
+
+
+def _recommended_port(mode, existing):
+    tcp, udp, ranges = _used_ports(existing)
+    if mode in (*REALITY_MODES, "xhttp"):
+        # Caddy or Xray must own public TCP 443 even when this inbound uses
+        # another port. A non-R4 service there is an installation conflict.
+        backend = 18443 if mode == "xhttp" else 8443
+        conflict = (
+            any(18443 <= p <= 18499 for p in tcp)
+            if mode == "xhttp"
+            else backend in tcp
+        )
+        if 443 not in tcp and not conflict:
+            try:
+                check_port("127.0.0.1", backend)
+            except RuntimeError:
+                # Replacing the current 443 listener can reuse its backend.
+                if web_enabled(root) and any(
+                    int(c["port"]) == 443
+                    and (profile(c) == "xhttp") == (mode == "xhttp")
+                    for c in clients(root)
+                ):
+                    return 443
+            else:
+                return 443
+        return pick_https_port(tcp, allow_443=False)
+    need_tcp = mode != "hy2"
+    need_udp = mode in ("hy2", "ss2022")
+    return random_high_port(
+        tcp=need_tcp,
+        udp=need_udp,
+        exclude_ports=(tcp if need_tcp else set()) | (udp if need_udp else set()),
+        exclude_ranges=ranges if need_udp else (),
+    )
+
+
+def _listen_port(mode, raw):
+    allow_443 = mode in (*REALITY_MODES, "xhttp")
+    if allow_443:
+        error = tr("Choose port 443 or 1024–65535, excluding 8443 and 18443–18499.")
+    elif mode == "hy2":
+        error = tr("Choose a port from 1024 to 65535, excluding 8443 and 18443–18499.")
+    else:
+        error = tr("Choose a port from 1024 to 65535.")
+    require(re.fullmatch("[0-9]{1,5}", str(raw)), error)
+    port = int(raw)
+    require(_valid_public_port(port, allow_443, mode not in DOMAINLESS_MODES), error)
+    return port
 
 
 def parse_exit_ss(raw):
@@ -735,7 +858,8 @@ def parse_exit_ss(raw):
     )
     u = urllib.parse.urlsplit(s)
     require(
-        u.scheme.lower() == "ss" and u.hostname and u.port and u.username,
+        u.scheme.lower() == "ss" and u.hostname and u.port and u.username
+        and not u.query and u.path in ("", "/"),
         tr("Enter a valid Shadowsocks 2022 ss:// link."),
     )
     require(1 <= u.port <= 65535, tr("Invalid client port."))
@@ -747,9 +871,10 @@ def parse_exit_ss(raw):
         method = urllib.parse.unquote(u.username)
         password = urllib.parse.unquote(u.password)
     else:
-        padded = u.username + "=" * ((4 - len(u.username) % 4) % 4)
+        encoded = urllib.parse.unquote(u.username)
+        padded = encoded + "=" * (-len(encoded) % 4)
         try:
-            decoded = base64.urlsafe_b64decode(padded.encode()).decode("utf-8")
+            decoded = base64.b64decode(padded, altchars=b"-_", validate=True).decode()
         except (ValueError, UnicodeDecodeError):
             raise RuntimeError(tr("Enter a valid Shadowsocks 2022 ss:// link.")) from None
         require(":" in decoded, tr("Enter a valid Shadowsocks 2022 ss:// link."))
@@ -763,6 +888,19 @@ def parse_exit_ss(raw):
         ),
         tr("Enter a valid Shadowsocks 2022 ss:// link."),
     )
+    size = {
+        "2022-blake3-aes-128-gcm": 16,
+        "2022-blake3-aes-256-gcm": 32,
+        "2022-blake3-chacha20-poly1305": 32,
+    }.get(method)
+    try:
+        valid = size and all(
+            len(base64.b64decode(key, validate=True)) == size
+            for key in password.split(":")
+        )
+    except ValueError:
+        valid = False
+    require(valid, tr("Invalid SS2022 cipher or key length."))
     userinfo = (
         base64.urlsafe_b64encode((method + ":" + password).encode())
         .decode()
@@ -1181,6 +1319,7 @@ def render(d, domain, xray, items, isolated=True, web=True):
         www.chmod(0o751)
         text(www / "index.html", SITE, 0o644)
     cs = [c for c, i in items]
+    require(web or not need_web_for(cs, False), tr("REALITY and HY2 require a domain pointing to this server."))
     r443 = has_reality_443(cs)
     has_legacy_xhttp_443 = any(
         profile(c) == "xhttp" and int(c["port"]) == 443 for c in cs
@@ -1242,7 +1381,7 @@ def render(d, domain, xray, items, isolated=True, web=True):
             )
             udp_seen.add(p)
             if c.get("ports"):
-                bounds = _hop_bounds(parse_hop_range(c["ports"], listen_port=p))
+                bounds = _hop_bounds(parse_hop_range(c["ports"], listen_port=p, stored=True))
                 require(
                     not any(bounds[0] <= up <= bounds[1] for up in udp_seen)
                     and not any(_ranges_overlap(bounds, r) for r in hop_ranges),
@@ -1255,7 +1394,19 @@ def render(d, domain, xray, items, isolated=True, web=True):
     outbounds = [
         {
             "protocol": "freedom",
-            "settings": {"firewall": [{"action": "block", "port": "25"}]},
+            "settings": {
+                "firewall": [
+                    {"action": "block", "port": "25"},
+                    # SOCKS does not inherit the private destination filter
+                    # that Xray applies to VLESS, HY2 and Shadowsocks.
+                    {"action": "block", "ip": [
+                        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+                        "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+                        "224.0.0.0/4", "240.0.0.0/4", "::/128", "::1/128",
+                        "fc00::/7", "fe80::/10", "ff00::/8",
+                    ]},
+                ]
+            },
             "tag": "direct",
         }
     ]
@@ -1279,6 +1430,7 @@ def render(d, domain, xray, items, isolated=True, web=True):
                 "127.0.0.1:8443" if r443 else "127.0.0.1:443"
             )
         if k == "xhttp" and p == 443:
+            require(xhttp_internal <= 18499, tr("No internal XHTTP ports available."))
             ib["port"] = xhttp_internal
             proxy_entries.append((c["xhttp-opts"]["path"], xhttp_internal))
             xhttp_internal += 1
@@ -1378,7 +1530,12 @@ def render(d, domain, xray, items, isolated=True, web=True):
     }
 }
 http://DOMAIN {
-    redir https://DOMAIN{uri} permanent
+    handle /sub-* {
+        respond 404
+    }
+    handle {
+        redir https://DOMAIN{uri} permanent
+    }
 }
 SITEBLOCK
     tls {
@@ -1386,19 +1543,32 @@ SITEBLOCK
             disable_tlsalpn_challenge
         }
     }
-    PROXYBLOCK
-    SUBROOT
-    header /sub-* Cache-Control "private, no-store"
-    header /sub-* Content-Type "text/yaml; charset=utf-8"
-    header /sub-* Content-Disposition "inline; filename=\"r4-mihomo.yaml\""
-    root * /opt/reality443/www
-    file_server
+    header {
+        Referrer-Policy no-referrer
+        X-Content-Type-Options nosniff
+    }
+    @subscription path_regexp ^/sub-[0-9a-f]{64}$
+    handle @subscription {
+        root * SUBROOT
+        header {
+            Cache-Control "private, no-store"
+            Content-Type "text/yaml; charset=utf-8"
+            Content-Disposition `inline; filename="subscription.yaml"`
+            match status 200 206 304
+        }
+        file_server
+    }
+    handle {
+        @private path_regexp (?i)(^|/)([.]|sub-)|[.](env|key|pem|bak|sql|swp)$
+        respond @private 404
+        PROXYBLOCK
+        root * /opt/reality443/www
+        file_server
+    }
 }
 """.replace("SITEBLOCK", site)
             .replace("PROXYBLOCK", proxy)
-            .replace(
-                "SUBROOT", "root /sub-* /opt/reality443/subscriptions" if isolated else ""
-            )
+            .replace("SUBROOT", "/opt/reality443/subscriptions" if isolated else "/opt/reality443/www")
             .replace("DOMAIN", domain),
             0o644,
         )
@@ -1511,6 +1681,10 @@ def prepare_caddy(d, bin):
 
 
 def check_port(ip, port, kind=socket.SOCK_STREAM):
+    require(
+        type(port) is int and 1 <= port <= 65535,
+        tr("Port numbers must be between 1 and 65535."),
+    )
     family = socket.AF_INET6 if ":" in ip else socket.AF_INET
     try:
         with socket.socket(family, kind) as probe:
@@ -1528,28 +1702,34 @@ def check_port(ip, port, kind=socket.SOCK_STREAM):
 
 
 def available(mode, port=None, hop_range="", need_web=True):
+    require(mode in LABELS, tr("Unsupported protocol."))
+    if port is None:
+        require(mode != "hy2", tr("HY2 requires an explicit high UDP port."))
+        port = _recommended_port(mode, [])
+    port = _listen_port(mode, port)
     address = bind_address()
     if need_web:
         check_port(address, 80)
         check_port(address, 443)
     if mode == "hy2":
-        require(port is not None, tr("HY2 requires an explicit high UDP port."))
-        check_port(address, int(port), socket.SOCK_DGRAM)
-    elif mode == "xhttp":
-        if int(port or 443) == 443:
-            check_port("127.0.0.1", 18443)
-        else:
-            check_port(address, int(port))
-    elif mode in REALITY_MODES:
-        if int(port or 443) == 443:
-            check_port("127.0.0.1", 8443)
-        else:
-            check_port(address, int(port))
-    elif mode in ("enc", "ss2022", "socks5"):
-        target = int(port or random_high_port(tcp=True, udp=(mode == "ss2022")))
-        check_port(address, target)
+        check_port(address, port, socket.SOCK_DGRAM)
+        _check_hop_free(_hop_bounds(parse_hop_range(hop_range, listen_port=port)))
+    elif port == 443:
+        check_port("127.0.0.1", 18443 if mode == "xhttp" else 8443)
+    else:
+        check_port(address, port)
         if mode == "ss2022":
-            check_port(address, target, socket.SOCK_DGRAM)
+            check_port(address, port, socket.SOCK_DGRAM)
+
+
+def restrict_openrc_binary(path, user, low_port=True):
+    # File capabilities apply to everyone who can execute the file. Set
+    # owner/group first as changing ownership clears Linux file capabilities.
+    require(path.is_file() and not path.is_symlink(), tr("Refusing to overwrite ") + str(path))
+    shutil.chown(path, user="root", group=user)
+    path.chmod(0o750)
+    if low_port:
+        sub(["setcap", "cap_net_bind_service=+ep", path])
 
 
 def setupuser(name):
@@ -1594,12 +1774,12 @@ def rc(name, action, quiet=True):
 
 def fail_reason(e):
     if isinstance(e, ssl.SSLCertVerificationError):
-        return tr("Untrusted certificate or hostname mismatch · ") + e.verify_message
+        return tr("Untrusted certificate or hostname mismatch.")
     if isinstance(e, ConnectionRefusedError):
         return tr("No listener")
     if isinstance(e, TimeoutError):
         return tr("Connection or read timeout")
-    return str(e)[:170]
+    return human_error(e)
 
 
 def page(domain, port, ctx=None):
@@ -1640,8 +1820,37 @@ def page(domain, port, ctx=None):
             return end
 
 
-def tailerror():
-    path = Path("/var/log/r443-web.log")
+def web_listeners():
+    return sorted({443, webport()} | {
+        int(c["port"]) for c in clients(root) if profile(c) in REALITY_MODES
+    })
+
+
+def check_h2(domain, port):
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.set_alpn_protocols(["h2"])
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+        with ctx.wrap_socket(raw, server_hostname=domain) as sock:
+            require(sock.selected_alpn_protocol() == "h2",
+                    tr("HTTP/2 negotiation failed on port {port}.").format(port=port))
+
+
+def check_redirect(domain, port=80):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/", headers={"Host": domain, "Connection": "close"})
+        response = conn.getresponse()
+        require(
+            response.status in (301, 308)
+            and response.getheader("Location") == "https://" + domain + "/",
+            tr("HTTP does not redirect to the configured HTTPS site."),
+        )
+    finally:
+        conn.close()
+
+
+def tailerror(path=Path("/var/log/r443-web.log")):
     if not path.is_file():
         return ""
     with path.open("rb") as h:
@@ -1667,18 +1876,18 @@ def tailerror():
             ):
                 continue
             msg = l
-        msg = re.sub(r"https?://[^ ]+", "[url]", msg)
-        msg = re.sub(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+", "[email]", msg)
-        safe = re.sub(r"[A-Za-z0-9_-]{30,}", "[hidden]", " ".join(msg.split()))
-        if "retry after" in safe.lower() and len(safe) > 420:
-            deadline = re.search(r"retry after [0-9: -]+ UTC", safe, re.I)
-            if deadline:
-                return (
-                    safe[:110]
-                    + " … "
-                    + safe[max(0, deadline.start() - 150) : deadline.end()]
-                )
-        return safe[:420]
+        # Do not copy request paths, upstream messages or client data into
+        # shareable diagnostics. Only return known categories and deadlines.
+        deadline = re.search(r"retry after \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", msg, re.I)
+        if deadline and issuance_failure(msg):
+            return "HTTP 429 " + deadline[0]
+        for hint in ("permission denied", "address already in use", "connection refused",
+                     "no such host", "i/o timeout", "certificate has expired", "http 429"):
+            if hint in msg.lower():
+                return hint
+        if "certificate not found" in msg.lower() and "downloading certificate chain" in msg.lower():
+            return "certificate not found while downloading certificate chain"
+        return tr("Check the private Caddy log on the server.")
     return ""
 
 
@@ -1814,21 +2023,9 @@ def outbound(cfg):
             "host": xhttp["host"],
             "mode": xhttp.get("mode", "auto"),
         }
-        if xhttp.get("reuse-settings"):
-            reuse = xhttp["reuse-settings"]
-            xmux = {}
-            for src_key, dst_key in (
-                ("max-concurrency", "maxConcurrency"),
-                ("max-connections", "maxConnections"),
-                ("c-max-reuse-times", "cMaxReuseTimes"),
-                ("h-max-request-times", "hMaxRequestTimes"),
-                ("h-max-reusable-secs", "hMaxReusableSecs"),
-                ("h-keep-alive-period", "hKeepAlivePeriod"),
-            ):
-                if src_key in reuse:
-                    xmux[dst_key] = reuse[src_key]
-            if xmux:
-                xhttp_settings["extra"] = {"xmux": xmux}
+        extra = xhttp_extra(xhttp)
+        if extra:
+            xhttp_settings["extra"] = extra
         if mode == "xhttp":
             tls_settings = {"serverName": cfg["servername"]}
             if cfg.get("alpn"):
@@ -1846,7 +2043,7 @@ def outbound(cfg):
                 "security": "reality",
                 "realitySettings": {
                     "serverName": cfg["servername"],
-                    "fingerprint": "chrome",
+                    "fingerprint": cfg.get("client-fingerprint", "chrome"),
                     "password": real["public-key"],
                     "shortId": real["short-id"],
                     "spiderX": "/",
@@ -1861,7 +2058,7 @@ def outbound(cfg):
             "security": "reality",
             "realitySettings": {
                 "serverName": cfg["servername"],
-                "fingerprint": "chrome",
+                "fingerprint": cfg.get("client-fingerprint", "chrome"),
                 "password": real["public-key"],
                 "shortId": real["short-id"],
                 "spiderX": "/",
@@ -1871,18 +2068,19 @@ def outbound(cfg):
 
 
 def check_proxy():
-    for c in clients(root):
-        say(tr("Checking ") + c["name"] + " · " + LABELS[profile(c)])
-        if c.get("r4-exit-ss"):
-            try:
-                verify_proxy(c)
-            except Exception as e:
-                warn(tr("Landing SS2022 check did not pass · ") + human_error(e))
-        else:
-            verify_proxy(c)
+    for i, c in enumerate(clients(root), 1):
+        say(tr("Checking ") + "#" + str(i) + " · " + LABELS[profile(c)])
+        verify_proxy(c)
 
 
-def verify_proxy(cfg):
+HTTPS_CHECKS = (
+    ("1.1.1.1", 443, "one.one.one.one", "/cdn-cgi/trace", 200),
+    ("2606:4700:4700::1111", 443, "one.one.one.one", "/cdn-cgi/trace", 200),
+    ("8.8.8.8", 443, "dns.google", "/resolve?name=example.org&type=A", 200),
+)
+
+
+def verify_proxy(cfg, targets=HTTPS_CHECKS):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         p = s.getsockname()[1]
@@ -1917,12 +2115,10 @@ def verify_proxy(cfg):
                     break
             except OSError:
                 time.sleep(0.1)
+        else:
+            raise RuntimeError(tr("The temporary proxy test process did not start."))
         errors = []
-        for ip, name, path, expect in [
-            ("1.1.1.1", "one.one.one.one", "/cdn-cgi/trace", 200),
-            ("2606:4700:4700::1111", "one.one.one.one", "/cdn-cgi/trace", 200),
-            ("8.8.8.8", "dns.google", "/resolve?name=example.org&type=A", 200),
-        ]:
+        for ip, port, name, path, expect in targets:
             try:
                 with socket.create_connection(("127.0.0.1", p), timeout=6) as s:
                     s.settimeout(8)
@@ -1932,7 +2128,7 @@ def verify_proxy(cfg):
                         b"\x05\x01\x00"
                         + (b"\x04" if ":" in ip else b"\x01")
                         + ipaddress.ip_address(ip).packed
-                        + b"\x01\xbb"
+                        + port.to_bytes(2, "big")
                     )
                     a = readn(s, 4)
                     require(a[1] == 0, tr("Proxy connection failed"))
@@ -2055,6 +2251,65 @@ def netfiles():
     body = cake_unit(need_web) if not need_web else unitcode
     managed(netunit, body, 0o644 if system.systemd else 0o755)
     system.reload()
+
+
+def tuning_advice(info, bdp=None):
+    if info.get("managed"):
+        return "", tr("A profile is already active. Review r4 tcp-status before changing it.")
+    if not info.get("bbr"):
+        return "", tr("BBR is not currently available. Keep system settings.")
+    if not info.get("safe"):
+        return "", tr("No single default queue verified. Keep current shaping and check tc.")
+    if bdp is None:
+        return "", tr("No measured bandwidth and RTT. Keep defaults or run r4 recommend Mbps RTT-ms.")
+    ceiling = min(info.get("tcp_rmem", 0), info.get("tcp_wmem", 0))
+    if not ceiling:
+        return "", tr("TCP buffer limits could not be read.")
+    if bdp <= ceiling:
+        return "", tr("Both TCP ceilings already cover one bandwidth-delay product.")
+    if bdp > 32 * 1024**2:
+        return "", tr("The measured path exceeds both presets. Review the link manually.")
+    profile = "cake" if bdp <= 8 * 1024**2 else "fq"
+    if profile == "fq" and (
+        info.get("MemTotal", 0) < 512 or info.get("MemAvailable", 0) < 128
+    ):
+        return "", tr("The fq preset requires 512 MiB total and 128 MiB available RAM.")
+    if profile not in info.get("loaded", []):
+        return "", tr("Required queue support is unverified. No kernel module was loaded.")
+    return profile, tr("Smallest preset covering one bandwidth-delay product. Preview before applying.")
+
+
+def recommend(args=()):
+    require(
+        not args or (len(args) == 2 and all(
+            re.fullmatch(r"[0-9]{1,9}(?:[.][0-9]{1,6})?", v) and float(v) > 0 for v in args
+        )),
+        tr("Usage: r4 recommend [Mbps RTT-ms]"),
+    )
+    # Mbps * ms * 1,000 / 8 = bytes in flight for one RTT.
+    bdp = float(args[0]) * float(args[1]) * 125 if args else None
+    if node_ready() and os.geteuid() == 0 and set(modes(root)) == {"hy2"}:
+        say(tr("HY2 uses QUIC. TCP settings do not change its congestion control."))
+        return
+    try:
+        raw = sub([sys.executable, "-I", "-c", netcode, "probe"])
+        info = json.loads(raw)
+    except (OSError, RuntimeError, ValueError, sp.TimeoutExpired):
+        warn(tr("TCP buffer limits could not be read."))
+        return
+    profile, reason = tuning_advice(info, bdp)
+    field("BBR", "Available" if info.get("bbr") else "Unavailable")
+    field("Queue", info.get("queue") or "Unknown")
+    if "MemAvailable" in info:
+        field("Available RAM", f'{info["MemAvailable"]} MiB')
+    if "tcp_rmem" in info and "tcp_wmem" in info:
+        field("TCP RX / TX", "{:.2f} / {:.2f} MiB".format(
+            info["tcp_rmem"] / 1024**2, info["tcp_wmem"] / 1024**2
+        ))
+    if bdp is not None:
+        field("BDP", f"{bdp / 1024**2:.2f} MiB")
+    field("Recommendation", {"cake": "r4 tcp-plan", "fq": "r4 tcp-plan-fq"}.get(profile, tr("Skip")))
+    say(reason)
 
 
 def optimize(profile="cake"):
@@ -2211,7 +2466,8 @@ def ensure_certificate(domain):
                 )
             )
         raise RuntimeError(
-            (error[:260] or tr("Certificate helper exited"))
+            (error[:260] if re.fullmatch(r"ACME HTTP [0-9]{3} urn:ietf:params:acme:error:[a-zA-Z]+", error)
+             else tr("Certificate helper exited"))
             + tr(". Check DNS and port 80. Keep the current configuration.")
         )
     require(
@@ -2228,26 +2484,26 @@ def diagnose():
     has_web = web_enabled(root)
     info = [
         ("UTC", time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())),
-        ("Domain" if has_web else "Address", name),
         ("Kernel", os.uname().release),
     ]
     if has_web:
         try:
-            addresses = sorted(
-                {
-                    addr[4][0]
-                    for addr in socket.getaddrinfo(name, 443, 0, socket.SOCK_STREAM)
-                }
-            )
-            info.append(("DNS", ", ".join(addresses)))
-        except OSError as e:
+            records = [ipaddress.ip_address(ip).version for ip in check_dns(name)]
+            info.append(("DNS", f"A × {records.count(4)} / AAAA × {records.count(6)}"))
+        except (OSError, RuntimeError) as e:
             info.append(("DNS", fail_reason(e)))
     for u in node_units(root):
         info.append((u, "Active" if rc(u, "status", True) == 0 else "Stopped"))
     if has_web:
-        for port in sorted({webport(), 443}):
+        try:
+            check_redirect(name)
+            info.append(("HTTP 80", "OK"))
+        except Exception as e:
+            info.append(("HTTP 80", fail_reason(e)))
+        for port in web_listeners():
             try:
-                info.append((f"TLS {port}", page(name, port)))
+                check_h2(name, port)
+                info.append((f"TLS {port}", "h2 · " + page(name, port)))
             except Exception as e:
                 info.append((f"TLS {port}", fail_reason(e)))
         info.append(("Caddy", tailerror() or "OK"))
@@ -2262,9 +2518,10 @@ def gates(domain):
             rc(u, "status", True) == 0, u + tr(" is down. Installation is incomplete.")
         )
     if web_enabled(root):
-        if webport() != 443:
-            waitweb(domain, 8443, 0)
-        waitweb(domain, 443, 6)
+        check_redirect(domain)
+        for port in web_listeners():
+            waitweb(domain, port, 6)
+            check_h2(domain, port)
     check_proxy()
     verify_feed(root)
 
@@ -2352,13 +2609,12 @@ def install(
     )
     need_web = needs_caddy_for(mode, primary)
     domain = host(domain) if need_web else endpoint_host(domain)
+    if not need_web and ":" in domain:
+        require(bind_address() == "::", tr("IPv6 requires dual-stack sockets."))
     if port is None:
-        if mode in ("hy2", "enc", "ss2022", "socks5"):
-            port = random_high_port(
-                tcp=(mode != "hy2"), udp=(mode in ("hy2", "ss2022"))
-            )
-        else:
-            port = 443
+        port = _recommended_port(mode, [])
+    if mode == "hy2" and hop_range is None:
+        hop_range = random_hop_range(exclude_ports={port})
     available(mode, port, hop_range or "", need_web=need_web)
     active_units = ["r443-web", "r443-xray"] if need_web else ["r443-xray"]
     for u in active_units:
@@ -2402,6 +2658,7 @@ def install(
         placed = False
         owned = []
         user_x = xray_user(clients(d))
+        installed_files = []
         try:
             for u in ["r443web", "r443x"]:
                 sub(system.group(u))
@@ -2415,12 +2672,16 @@ def install(
                 (d / "www").chmod(0o751)
                 shutil.chown(d / "www", group="r443web")
                 shutil.chown(d / "subscriptions", group="r443web")
+                for path in (d / "Caddyfile", d / "caddy.json"):
+                    shutil.chown(path, group="r443web")
+                    path.chmod(0o640)
             if primary:
                 promote(d)
             bins = ["xray", "caddy"] if need_web else ["xray"]
-            for f in bins:
-                if not system.systemd:
-                    sub(["setcap", "cap_net_bind_service=+ep", d / f])
+            if not system.systemd:
+                restrict_openrc_binary(d / "xray", user_x, has_reality_443(clients(d)))
+                if need_web:
+                    restrict_openrc_binary(d / "caddy", "r443web")
             d.chmod(0o755)
             d.rename(root)
             placed = True
@@ -2449,13 +2710,15 @@ def install(
                     unit(name, program, args, user, need_web=need_web),
                     0o644 if system.systemd else 0o755,
                 )
-                text(Path("/var/log") / (name + ".log"), "", 0o640)
-                shutil.chown(Path("/var/log") / (name + ".log"), user=user, group=user)
+                installed_files.append(system.path(name))
+                log_file = Path("/var/log") / (name + ".log")
+                text(log_file, "", 0o640)
+                installed_files.append(log_file)
+                shutil.chown(log_file, user=user, group=user)
         except BaseException:
             if placed:
-                for u in active_units:
-                    system.path(u).unlink(missing_ok=True)
-                    (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
+                for path in installed_files:
+                    path.unlink(missing_ok=True)
                 root.rename(d)
             for u in owned:
                 sp.run(system.remove(u), capture_output=True)
@@ -2465,6 +2728,8 @@ def install(
     system.reload()
     sync_before_launch()
     launch()
+    if primary:
+        ensure_sub_watcher(root)
 
 
 # Role and subscription have one source of truth. A replica owns no feed.
@@ -2523,10 +2788,21 @@ def preflight(d):
 
 def feed_dir(d):
     folder = d / "subscriptions"
+    if not os.path.lexists(folder):
+        folder = d / "www"  # Legacy installations only.
     require(
         not folder.is_symlink(), tr("The subscription directory cannot be a symlink.")
     )
-    return folder if folder.is_dir() else d / "www"
+    require(
+        not folder.exists()
+        or (
+            folder.is_dir()
+            and folder.stat().st_uid == os.geteuid()
+            and not folder.stat().st_mode & 0o022
+        ),
+        tr("Unexpected subscription directory contents. Operation stopped."),
+    )
+    return folder
 
 
 def feed(d):
@@ -2539,6 +2815,8 @@ def feed(d):
         and all(
             p.is_file()
             and not p.is_symlink()
+            and p.stat().st_nlink == 1
+            and p.stat().st_uid == os.geteuid()
             and re.fullmatch("sub-[a-f0-9]{64}", p.name)
             for p in files
         ),
@@ -2585,7 +2863,9 @@ def _yaml_scalar(v):
         and s.lower() not in _YAML_RESERVED
     ):
         return s
-    return json.dumps(s, ensure_ascii=False)
+    # An encoded URI field may contain a Unicode line break after decoding.
+    # Keep each scalar on a single YAML line even through splitlines().
+    return json.dumps(s, ensure_ascii=bool(re.search(r"[\x7f-\x9f\u2028\u2029]", s)))
 
 
 def _yaml_dump(obj, indent=0):
@@ -2663,17 +2943,11 @@ def _strip_conflicting_xmux(reuse):
 
 
 def mihomo_proxy_from_client(c):
-    p = copy.deepcopy(c)
-    p.pop("r4-source", None)
-    p.pop("r4-exit-ss", None)
-    rh = _clean_relay_host(p.pop("r4-relay-host", ""))
-    rp = p.pop("r4-relay-port", None)
-    if rh:
-        p["server"] = rh
-        if rp:
-            p["port"] = int(rp)
-        if p.get("type") == "hysteria2":
-            p.pop("ports", None)
+    # The entire r4-* namespace is local metadata, including exit credentials.
+    p = {k: copy.deepcopy(v) for k, v in c.items() if not k.startswith("r4-")}
+    p["server"], p["port"] = _export_endpoint(c)
+    if c.get("r4-relay-host") and p.get("type") == "hysteria2":
+        p.pop("ports", None)
     if p.get("encryption") in ("", "none"):
         p.pop("encryption", None)
     if isinstance(p.get("xhttp-opts"), dict) and "reuse-settings" in p["xhttp-opts"]:
@@ -2697,6 +2971,14 @@ def uri_to_mihomo(uri):
     if scheme == "vless":
         net = (_qget(qs, "type", "tcp") or "tcp").lower()
         sec = (_qget(qs, "security", "none") or "none").lower()
+        # Unknown or ambiguous security values must not become a plaintext
+        # connection just because the importer does not recognize them.
+        require(
+            sec in ("none", "tls", "reality")
+            and len(qs.get("security", [])) <= 1
+            and (sec != "reality" or _qget(qs, "pbk")),
+            tr("Invalid VLESS security or XHTTP settings."),
+        )
         p = {
             "name": name,
             "type": "vless",
@@ -2746,8 +3028,16 @@ def uri_to_mihomo(uri):
             if extra:
                 try:
                     ex = json.loads(extra)
-                    xmux = ex.get("xmux") if isinstance(ex, dict) else None
-                    if isinstance(xmux, dict) and xmux:
+                    require(
+                        isinstance(ex, dict)
+                        and isinstance(ex.get("xPaddingBytes", ""), str)
+                        and isinstance(ex.get("xmux", {}), dict),
+                        tr("Invalid VLESS security or XHTTP settings."),
+                    )
+                    if ex.get("xPaddingBytes"):
+                        xo["x-padding-bytes"] = ex["xPaddingBytes"]
+                    xmux = ex.get("xmux")
+                    if xmux:
                         key_map = {
                             "maxConcurrency": "max-concurrency",
                             "maxConnections": "max-connections",
@@ -2761,8 +3051,8 @@ def uri_to_mihomo(uri):
                         }
                         if reuse:
                             xo["reuse-settings"] = _strip_conflicting_xmux(reuse)
-                except ValueError:
-                    pass
+                except (ValueError, RecursionError):
+                    raise RuntimeError(tr("Invalid VLESS security or XHTTP settings.")) from None
             p["xhttp-opts"] = xo
         elif net == "ws":
             ws = {"path": _qget(qs, "path", "/")}
@@ -2781,7 +3071,7 @@ def uri_to_mihomo(uri):
             "type": "hysteria2",
             "server": addr,
             "port": int(port),
-            "password": urllib.parse.unquote(u.username),
+            "password": urllib.parse.unquote(u.netloc.rsplit("@", 1)[0]),
             "udp": True,
         }
         sni = _qget(qs, "sni")
@@ -2810,10 +3100,19 @@ def uri_to_mihomo(uri):
             cipher = urllib.parse.unquote(u.username)
             password = urllib.parse.unquote(u.password)
         else:
-            raw = u.username + "=" * ((4 - len(u.username) % 4) % 4)
-            decoded = base64.urlsafe_b64decode(raw.encode()).decode("utf-8")
+            raw = urllib.parse.unquote(u.username)
+            raw += "=" * (-len(raw) % 4)
+            decoded = base64.b64decode(raw, altchars=b"-_", validate=True).decode("utf-8")
             require(":" in decoded, tr("Enter a single VLESS, HY2, SS or SOCKS5 URI with credentials and a port."))
             cipher, password = decoded.split(":", 1)
+        require(
+            cipher and password,
+            tr("Enter a single VLESS, HY2, SS or SOCKS5 URI with credentials and a port."),
+        )
+        require(
+            not re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", cipher + password),
+            tr("The link contains control characters."),
+        )
         return {
             "name": name,
             "type": "ss",
@@ -2824,6 +3123,10 @@ def uri_to_mihomo(uri):
             "udp": True,
         }
     if scheme == "socks5":
+        require(
+            u.password,
+            tr("Enter a single VLESS, HY2, SS or SOCKS5 URI with credentials and a port."),
+        )
         return {
             "name": name,
             "type": "socks5",
@@ -2836,19 +3139,6 @@ def uri_to_mihomo(uri):
     raise RuntimeError(tr("Enter a single VLESS, HY2, SS or SOCKS5 URI with credentials and a port."))
 
 
-def render_mihomo_yaml(proxies):
-    seen = {}
-    unique = []
-    names = []
-    for raw in proxies:
-        p = copy.deepcopy(raw)
-        base = str(p.get("name") or f"{p.get('server')}:{p.get('port')}")
-        n = seen.get(base, 0) + 1
-        seen[base] = n
-        final_name = base if n == 1 else f"{base} ({n})"
-        p["name"] = final_name
-        unique.append(p)
-        names.append(final_name)
 DEFAULT_SUB_OVERRIDE = """# R4 Mihomo / Clash Verge YAML override template
 # Edit this file anytime with: nano /opt/reality443/sub-override.yaml
 # On systemd hosts, saving automatically regenerates the subscription via r443-sub.path.
@@ -2944,10 +3234,10 @@ dns:
 hosts:
   +.localhost:
   - 127.0.0.1
-  - ::1
+  - "::1"
   localhost:
   - 127.0.0.1
-  - ::1
+  - "::1"
 ipv6: true
 mode: rule
 profile:
@@ -2962,6 +3252,7 @@ proxy-groups:
   timeout: 5000
   url: http://www.google.com/generate_204
   proxies:
+  - __ALL_PROXIES__
   - DIRECT
 rules:
 - DOMAIN,dns.alidns.com,DIRECT
@@ -3009,55 +3300,70 @@ def override_file(d):
     return d / "sub-override.yaml"
 
 
+def _private_sub_file(path):
+    if not os.path.lexists(path):
+        return False
+    info = path.lstat()
+    require(
+        not path.is_symlink()
+        and path.is_file()
+        and info.st_uid == os.geteuid()
+        and info.st_nlink == 1
+        and not info.st_mode & 0o077,
+        tr("Use private regular files (mode 600) for peers.txt and sub-override.yaml."),
+    )
+    return True
+
+
 def ensure_override_file(d):
     path = override_file(d)
-    if not path.exists():
+    if not _private_sub_file(path):
         atomic(path, DEFAULT_SUB_OVERRIDE.encode("utf-8"), 0o600)
     return path
 
 
 def _unquote_yaml_name(raw):
     s = raw.strip()
-    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+    if s.startswith('"'):
         try:
-            return json.loads(s)
+            return json.JSONDecoder().raw_decode(s)[0]
         except ValueError:
-            return s[1:-1]
-    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
-        return s[1:-1].replace("''", "'")
-    return s
+            return s
+    quoted = re.match(r"^'((?:[^']|'')*)'", s)
+    if quoted:
+        return quoted.group(1).replace("''", "'")
+    return re.split(r"\s+#", s, maxsplit=1)[0].rstrip()
 
 
 def merge_mihomo_override(proxies, override_text):
     tpl = override_text if (override_text or "").strip() else DEFAULT_SUB_OVERRIDE
-    lines = tpl.replace("\r\n", "\n").splitlines()
+    # Keep top-level editor notes and local management paths out of downloads.
+    lines = [ln for ln in tpl.splitlines() if not ln.startswith("#")]
 
-    # Locate optional top-level `proxies:` block.
+    # Locate a single top-level block list. An inline list must never be
+    # appended as a second 'proxies:' key that would shadow managed entries.
     p_start = None
     p_end = len(lines)
     for i, line in enumerate(lines):
         if re.match(r"^proxies\s*:", line):
+            require(
+                p_start is None
+                and re.fullmatch(r"proxies\s*:\s*(?:\[\s*\])?\s*(?:#.*)?", line),
+                tr("Use one top-level proxies: block list in sub-override.yaml."),
+            )
             p_start = i
             for j in range(i + 1, len(lines)):
-                if re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\s*:", lines[j]):
+                if re.match(r"^(?:[^\s-]|---)", lines[j]):
                     p_end = j
                     break
-            break
 
-    # Collect any manual proxy names inside override's `proxies:` block for deduplication.
-    manual_lines = []
-    seen = {}
-    if p_start is not None:
-        header_val = lines[p_start].split(":", 1)[1].strip()
-        if header_val and header_val != "[]" and not header_val.startswith("#"):
-            manual_lines.append(lines[p_start])
-        for line in lines[p_start + 1 : p_end]:
-            manual_lines.append(line)
-            m = re.match(r"^\s*(?:-\s+)?name\s*:\s*(.+?)\s*$", line)
-            if m:
-                nm = _unquote_yaml_name(m.group(1))
-                if nm:
-                    seen[nm] = max(seen.get(nm, 0), 1)
+    manual_lines = lines[p_start + 1 : p_end] if p_start is not None else []
+    seen = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "GLOBAL", "COMPATIBLE"}
+    for line in lines:
+        # Reserve group names as well as manual proxies.
+        m = re.match(r"^\s*(?:-\s+)?name\s*:\s*(.+?)\s*$", line)
+        if m:
+            seen.add(_unquote_yaml_name(m.group(1)))
 
     # Deduplicate managed proxies against each other and manual names.
     unique = []
@@ -3065,17 +3371,25 @@ def merge_mihomo_override(proxies, override_text):
     for raw in proxies:
         p = copy.deepcopy(raw)
         base = str(p.get("name") or f"{p.get('server')}:{p.get('port')}")
-        n = seen.get(base, 0) + 1
-        seen[base] = n
-        final_name = base if n == 1 else f"{base} ({n})"
+        final_name = base
+        n = 1
+        while final_name in seen:
+            n += 1
+            final_name = f"{base} ({n})"
+        seen.add(final_name)
         p["name"] = final_name
         unique.append(p)
         names.append(final_name)
 
-    gen_lines = _yaml_dump(unique, indent=0).splitlines() if unique else []
     non_empty_manual = [
         ln for ln in manual_lines if ln.strip() and not ln.strip().startswith("#")
     ]
+    indent = 0
+    if non_empty_manual:
+        first = re.match(r"^( *)-(?:\s|$)", non_empty_manual[0])
+        require(first, tr("Use one top-level proxies: block list in sub-override.yaml."))
+        indent = len(first.group(1))
+    gen_lines = _yaml_dump(unique, indent=indent).splitlines() if unique else []
     if gen_lines or non_empty_manual:
         merged_proxies_lines = ["proxies:"] + gen_lines
         if non_empty_manual:
@@ -3096,11 +3410,14 @@ def merge_mihomo_override(proxies, override_text):
         else:
             out_lines = lines[:insert_at] + merged_proxies_lines + lines[insert_at:]
 
-    # Expand `- __ALL_PROXIES__` placeholders inside proxy-groups.
+    # Expand `- __ALL_PROXIES__` only inside proxy-groups.
     expanded = []
+    in_groups = False
     for line in out_lines:
+        if re.match(r"^[^\s-]", line):
+            in_groups = bool(re.match(r"^proxy-groups\s*:", line))
         m = re.match(r"^(\s*)-\s+['\"]?__ALL_PROXIES__['\"]?\s*$", line)
-        if m:
+        if in_groups and m:
             indent = m.group(1)
             for nm in names:
                 expanded.append(f"{indent}- {_yaml_scalar(nm)}")
@@ -3140,20 +3457,33 @@ def ensure_sub_watcher(d):
         "[Unit]\n"
         "Description=Watch R4 Mihomo subscription override file\n"
         "[Path]\n"
-        f"PathModified={ov}\n"
         f"PathChanged={ov}\n"
         "Unit=r443-sub.service\n"
         "[Install]\n"
         "WantedBy=multi-user.target\n"
     )
-    changed = False
-    for fp, body in ((svc_file, svc_body), (path_file, path_body)):
-        if not fp.is_file() or fp.read_text(errors="replace") != body:
+    # Avoid rebuilding from partially written overrides. PathChanged fires on
+    # close/replace. A watcher failure leaves manual sub-sync available.
+    try:
+        changes = []
+        for fp, body in ((svc_file, svc_body), (path_file, path_body)):
+            if os.path.lexists(fp):
+                require(not fp.is_symlink() and fp.is_file(), "Unexpected watcher file.")
+                current = fp.read_text(errors="replace")
+                require(current.startswith("# Managed by Reality443\n"), "Unmanaged watcher.")
+                if current == body:
+                    continue
+            changes.append((fp, body))
+        for fp, body in changes:
             atomic(fp, body.encode("utf-8"), 0o644)
-            changed = True
-    if changed:
-        sp.run(["systemctl", "daemon-reload"], capture_output=True)
-    sp.run(["systemctl", "enable", "--now", "r443-sub.path"], capture_output=True)
+        if changes:
+            system.reload()
+        sub(["systemctl", "enable", "--now", "r443-sub.path"])
+    except (OSError, RuntimeError, sp.TimeoutExpired):
+        print(
+            tr("Subscription watcher unavailable. Run r4 sub-sync after editing."),
+            file=sys.stderr,
+        )
 
 
 def remove_sub_watcher():
@@ -3199,33 +3529,21 @@ def peers_file(d):
 
 
 def _legacy_peers(d):
-    raw = primary_file(d).read_bytes()
-    text_body = raw.decode("utf-8", errors="ignore")
-    if (
-        "mixed-port:" in text_body
-        or "\nproxies:" in text_body
-        or text_body.startswith("proxies:")
-        or "\ndns:" in text_body
-        or text_body.startswith("dns:")
-    ):
-        return []
+    # Only a complete legacy Base64 feed can reconstruct missing peer state.
+    # Never replace a YAML feed with local-only data on a failed recovery.
+    raw = b"".join(primary_file(d).read_bytes().split())
+    local_eps = {endpoint(u) for u in local_links(d)}
     try:
         lines = [
             line.strip()
             for line in base64.b64decode(raw, validate=True).decode().splitlines()
             if line.strip()
         ]
-    except Exception:
-        return []
-    local_eps = {endpoint(u) for u in local_links(d)}
-    out = []
-    for u in lines:
-        try:
-            if endpoint(u) not in local_eps:
-                out.append(u)
-        except (RuntimeError, ValueError):
-            continue
-    return out
+        return [u for u in lines if endpoint(u) not in local_eps]
+    except (ValueError, RuntimeError):
+        raise RuntimeError(
+            tr("Cannot recover peers. Restore peers.txt before rebuilding the subscription.")
+        ) from None
 
 
 def encode(links):
@@ -3238,22 +3556,38 @@ def records(d):
 
 
 def publish(d, peers):
-    primary = primary_file(d)
-    atomic(
-        peers_file(d),
-        ("\n".join(peers) + ("\n" if peers else "")).encode("utf-8"),
-        0o600,
-    )
+    _publish_feed(d, peers, primary_file(d))
+
+
+def _publish_feed(d, peers, primary):
+    # Validate and render before changing either the private or public state.
+    pf = peers_file(d)
+    previous = pf.read_bytes() if _private_sub_file(pf) else None
+    peer_data = "".join(u + "\n" for u in peers).encode("utf-8")
     ov_text = ensure_override_file(d).read_text(encoding="utf-8")
     proxies = [mihomo_proxy_from_client(c) for c in clients(d)] + [
         uri_to_mihomo(u) for u in peers
     ]
-    atomic(
-        primary,
-        render_mihomo_yaml(proxies, ov_text).encode("utf-8"),
-        0o640,
-        "r443web",
-    )
+    rendered = render_mihomo_yaml(proxies, ov_text).encode("utf-8")
+    if previous == peer_data:
+        atomic(primary, rendered, 0o640, "r443web")
+        return
+
+    # Save the rollback copy outside the web roots before the first write.
+    # Restoring by rename works even if publishing failed due to low disk space.
+    with tempfile.TemporaryDirectory(dir=d) as tmp:
+        backup = Path(tmp) / pf.name
+        if previous is not None:
+            atomic(backup, previous)
+        try:
+            atomic(pf, peer_data)
+            atomic(primary, rendered, 0o640, "r443web")
+        except BaseException:
+            if previous is None:
+                pf.unlink(missing_ok=True)
+            else:
+                os.replace(backup, pf)
+            raise
 
 
 def sync_feed(d):
@@ -3264,13 +3598,7 @@ def sync_feed(d):
 
 def promote(d):
     require(not feed(d), tr("This node is already primary."))
-    atomic(
-        feed_dir(d) / ("sub-" + secrets.token_hex(32)),
-        b"proxies: []\n",
-        0o640,
-        "r443web",
-    )
-    publish(d, [])
+    _publish_feed(d, [], feed_dir(d) / ("sub-" + secrets.token_hex(32)))
     ensure_sub_watcher(d)
 
 
@@ -3320,22 +3648,23 @@ def endpoint(uri):
 def peers_of(d):
     primary_file(d)
     pf = peers_file(d)
-    if pf.is_file():
+    if _private_sub_file(pf):
         return [line.strip() for line in pf.read_text().splitlines() if line.strip()]
     return _legacy_peers(d)
 
 
 def add_peer(d, uri):
-    links = records(d)
+    peers = peers_of(d)
+    links = local_links(d) + peers
     key = endpoint(uri)
     require(
-        key not in [endpoint(x) for x in links + local_links(d)],
+        key not in {endpoint(x) for x in links},
         tr("Local or duplicate address. Remove the old entry before updating it."),
     )
     require(
         len(links) < 128, tr("The subscription has reached its limit of 128 entries.")
     )
-    publish(d, peers_of(d) + [uri])
+    publish(d, peers + [uri])
 
 
 def remove_peer(d, n):
@@ -3351,6 +3680,7 @@ def remove_peer(d, n):
 def verify_feed(d):
     if not feed(d):
         return
+    expected = primary_file(d).read_bytes()
     uri = urllib.parse.urlsplit(subscription(d))
     ctx = ssl.create_default_context()
     with socket.create_connection(("127.0.0.1", 443), timeout=6) as raw:
@@ -3361,18 +3691,24 @@ def verify_feed(d):
             res = http.client.HTTPResponse(s)
             res.begin()
             require(
-                res.status == 200 and res.read(2**21) == primary_file(d).read_bytes(),
+                res.status == 200 and res.read(len(expected) + 1) == expected,
                 tr("Subscription contents differ. Check the website and permissions."),
             )
     ok(tr("HTTPS subscription download verified."))
 
 
-def reload_node():
+def reload_node(*, previous=None):
     system.reload()
-    for name in reversed(units):
+    # A domainless node does not own any web service on the host.
+    for name in reversed(node_units(root)):
         if system.exists(name) and (system.systemd or rc(name, "status", True) == 0):
             require(rc(name, "stop") == 0, tr("Could not stop the service."))
-    launch()
+    if previous is None:
+        launch()
+    else:
+        # Rollback must not retry issuance, change boot policy or depend on
+        # the same external health check that just failed.
+        restore_services(*previous)
 
 
 def keep_issuer(d):
@@ -3400,15 +3736,24 @@ def retarget(items, old, new):
     for c, ib in items:
         if c["server"] == old:
             c["server"] = new
-        if c["name"].startswith(old):
-            c["name"] = new + c["name"][len(old) :]
+        kind = profile(c)
+        default_name = {
+            "x25519": "REALITY",
+            "mlkem": "REALITY",
+            "xhttp-x25519": "XHTTP + REALITY",
+            "xhttp-mlkem": "XHTTP + REALITY",
+            "xhttp": "XHTTP",
+            "hy2": "HY2",
+        }.get(kind, LABELS[kind])
+        if c["name"] == f"{old} · {default_name}":
+            c["name"] = f"{new} · {default_name}"
         if not is_domain(new):
             continue
         for field_name in ("sni", "servername"):
             if field_name in c:
                 c[field_name] = new
         settings = ib["streamSettings"]
-        if profile(c) in ("xhttp", "xhttp-x25519", "xhttp-mlkem"):
+        if kind in ("xhttp", "xhttp-x25519", "xhttp-mlkem"):
             c["xhttp-opts"]["host"] = new
             settings["xhttpSettings"]["host"] = new
         if "realitySettings" in settings:
@@ -3445,7 +3790,7 @@ def change_domain():
     )
     if feed(root):
         warn(tr("The subscription domain will change. Copy the new URL afterward."))
-    change_protocol(None, None, new_domain=name)
+    change_protocol(None, None, new_domain=name, force_web=web_enabled(root))
     ok(
         tr(
             "Domain updated. Run r4 link for a node URI or r4 sub for the primary's subscription URL."
@@ -3454,17 +3799,36 @@ def change_domain():
 
 
 def restore_services(active, enabled):
-    for u in reversed(list(active)):
-        if system.exists(u) and (system.systemd or rc(u, "status", True) == 0):
-            require(
-                rc(u, "stop") == 0, tr("Could not stop the service during rollback.")
-            )
-    system.reload()
     for u, was_active in active.items():
         if system.enabled(u) != enabled[u]:
             sub(system.boot(u, enabled[u]))
         if was_active:
             require(rc(u, "start") == 0, tr("Could not restore the previous service."))
+
+
+def _stage_node_backups(paths, stack):
+    # Keep a complete rollback copy on each filesystem before the first
+    # replacement. A full disk must not prevent restoring by rename.
+    folders, backups = {}, {}
+    for i, p in enumerate(paths):
+        require(not p.is_symlink(), tr("Refusing to overwrite ") + str(p))
+        if not p.exists():
+            continue
+        require(p.is_file(), tr("Refusing to overwrite ") + str(p))
+        folder = p.parent
+        if folder in (root / "www", root / "subscriptions"):
+            folder = root
+        if folder not in folders:
+            folders[folder] = Path(
+                stack.enter_context(tempfile.TemporaryDirectory(dir=folder))
+            )
+        backup = folders[folder] / str(i)
+        shutil.copy2(p, backup)
+        old, saved = p.stat(), backup.stat()
+        if (old.st_uid, old.st_gid) != (saved.st_uid, saved.st_gid):
+            os.chown(backup, old.st_uid, old.st_gid)
+        backups[p] = backup
+    return backups
 
 
 def change_protocol(
@@ -3489,38 +3853,17 @@ def change_protocol(
     if new_domain:
         retarget(current, domain, new_domain)
         domain = new_domain
-    peers = peers_of(root) if feed(root) else []
+    primary = feed(root)
+    peers = peers_of(root) if primary else []
     if index is not None:
         require(0 <= index < len(current), tr("Select a protocol to modify."))
         del current[index]
     if mode:
         existing_cs = [c for c, _ in current]
-        used_tcp, used_udp, used_ranges = _used_ports(existing_cs)
         if port is None:
-            if mode in (*REALITY_MODES, "xhttp"):
-                vless_443 = any(
-                    profile(c) in (*REALITY_MODES, "xhttp", "enc")
-                    and int(c["port"]) == 443
-                    for c in existing_cs
-                )
-                port = (
-                    443
-                    if (not vless_443 and 443 not in used_tcp)
-                    else pick_https_port(used_tcp | {443}, allow_443=False)
-                )
-            else:
-                excl = (
-                    (used_tcp if mode != "hy2" else set())
-                    | (used_udp if mode in ("hy2", "ss2022") else set())
-                    | {443}
-                )
-                port = random_high_port(
-                    tcp=(mode != "hy2"),
-                    udp=(mode in ("hy2", "ss2022")),
-                    exclude_ports=excl,
-                    exclude_ranges=used_ranges if mode in ("hy2", "ss2022") else (),
-                )
+            port = _recommended_port(mode, existing_cs)
         if mode == "hy2" and hop_range is None:
+            _, used_udp, used_ranges = _used_ports(existing_cs)
             hop_range = random_hop_range(
                 exclude_ports=used_udp | {int(port)},
                 exclude_ranges=used_ranges,
@@ -3541,43 +3884,44 @@ def change_protocol(
             ),
         )
     was_web = web_enabled(root)
-    need_web = force_web or need_web_for([c for c, _ in current], bool(feed(root)))
-    if need_web and not was_web:
+    need_web = force_web or need_web_for([c for c, _ in current], bool(primary))
+    adding_web = need_web and not was_web
+    removing_web = was_web and not need_web
+    web_unit = system.path("r443-web")
+    web_log = XRAY_LOG.with_name("r443-web.log")
+    if removing_web and system.exists("r443-web"):
+        require(
+            web_unit.is_file()
+            and not web_unit.is_symlink()
+            and web_unit.read_text().startswith(
+                "# Managed by Reality443\n"
+                if system.systemd
+                else '#!/sbin/openrc-run\ndescription="Reality443 caddy"'
+            ),
+            tr("Unrecognized service files. Removal stopped."),
+        )
+    if adding_web:
         domain = host(domain)
         address = bind_address()
         check_port(address, 80)
         check_port(address, 443)
         check_dns(domain)
-        if not (root / "caddy").is_file():
-            fetch_caddy(root)
-            if not system.systemd:
-                sub(["setcap", "cap_net_bind_service=+ep", root / "caddy"])
-            system.restore_labels(root / "caddy")
-        if not (root / "state").exists():
-            (root / "state").mkdir(mode=0o700)
-            shutil.chown(root / "state", user="r443web", group="r443web")
-        web_unit = system.path("r443-web")
-        if not web_unit.exists():
-            text(
-                web_unit,
-                unit(
-                    "r443-web",
-                    "caddy",
-                    "run --config /opt/reality443/caddy.json",
-                    "r443web",
-                    need_web=True,
-                ),
-                0o644 if system.systemd else 0o755,
+        require(
+            not system.exists("r443-web"), tr("Service already exists · ") + "r443-web"
+        )
+        if os.path.lexists(web_log):
+            # A previous web → IP-only transition can leave the R4 log.
+            require(
+                web_log.is_file()
+                and not web_log.is_symlink()
+                and web_log.stat().st_uid == pwd.getpwnam("r443web").pw_uid,
+                tr("Refusing to overwrite ") + str(web_log),
             )
-        web_log = Path("/var/log/r443-web.log")
-        if not web_log.exists():
-            text(web_log, "", 0o640)
-            shutil.chown(web_log, user="r443web", group="r443web")
     require(
         not ({endpoint(link_for(c)) for c, i in current} & set(map(endpoint, peers))),
         tr("A peer already uses this address and protocol."),
     )
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
+    with tempfile.TemporaryDirectory(dir=root) as tmp, contextlib.ExitStack() as stack:
         d = Path(tmp)
         render(
             d,
@@ -3587,41 +3931,26 @@ def change_protocol(
             isolated=(root / "subscriptions").is_dir() or not was_web,
             web=need_web,
         )
-        contact = False
         if need_web:
-            contact = keep_issuer(d) if not new_domain else False
-            prepare_caddy(d, root / "caddy")
-        if new_domain and need_web:
-            prev_units = ["r443-web", "r443-xray"] if was_web else ["r443-xray"]
-            active = {u: rc(u, "status", True) == 0 for u in prev_units}
-            enabled = {u: system.enabled(u) for u in prev_units}
-            if not existing_cert(domain_of(root)):
-                active = {u: False for u in prev_units}
-        else:
+            caddy = root / "caddy"
+            if adding_web and not caddy.is_file():
+                fetch_caddy(d)
+                caddy = d / "caddy"
+            if not new_domain:
+                keep_issuer(d)
+            prepare_caddy(d, caddy)
+        issue = need_web and (bool(new_domain) or adding_web)
+        if not issue:
             preflight(d)
+
         user = xray_user(clients(d))
+        unit_mode = 0o644 if system.systemd else 0o755
         paths = {
             root / n: ((d / n).read_bytes(), 0o600, None)
             for n in ["client.txt", "client.yaml"]
         }
         if new_domain:
             paths[root / "domain"] = ((d / "domain").read_bytes(), 0o600, None)
-        paths[root / "xray.json"] = ((d / "xray.json").read_bytes(), 0o640, user)
-        if need_web:
-            if not (root / "www").exists():
-                (d / "www").rename(root / "www")
-                (root / "www").chmod(0o751)
-                shutil.chown(root / "www", group="r443web")
-            if not (root / "subscriptions").exists() and (d / "subscriptions").is_dir():
-                (d / "subscriptions").rename(root / "subscriptions")
-                (root / "subscriptions").chmod(0o750)
-                shutil.chown(root / "subscriptions", group="r443web")
-            for n in ["Caddyfile", "caddy.json"]:
-                paths[root / n] = (
-                    (d / n).read_bytes(),
-                    0o640 if contact else 0o644,
-                    "r443web" if contact else None,
-                )
         paths[XRAY_UNIT] = (
             unit(
                 "r443-xray",
@@ -3630,63 +3959,140 @@ def change_protocol(
                 user,
                 need_web=need_web,
             ).encode(),
-            0o644 if system.systemd else 0o755,
+            unit_mode,
             None,
         )
-        log = XRAY_LOG
-        original = {
-            p: (
-                p.read_bytes(),
-                p.stat().st_mode & 0o777,
-                grp.getgrgid(p.stat().st_gid).gr_name,
+        if adding_web:
+            paths[web_unit] = (
+                unit(
+                    "r443-web",
+                    "caddy",
+                    "run --config /opt/reality443/caddy.json",
+                    "r443web",
+                ).encode(),
+                unit_mode,
+                None,
             )
-            for p in paths
-            if p.exists()
-        }
-        created_paths = [p for p in paths if not p.exists()]
-        oldlog = log.stat()
+        web_files = [root / "Caddyfile", root / "caddy.json"]
+        if need_web:
+            for dest in web_files:
+                paths[dest] = (
+                    (d / dest.name).read_bytes(),
+                    0o640,
+                    "r443web",
+                )
+        if was_web != need_web and netunit.is_file() and not netunit.is_symlink():
+            if netunit.read_text() == cake_unit(was_web):
+                paths[netunit] = (cake_unit(need_web).encode(), unit_mode, None)
+
+        removed = [web_unit, *web_files] if removing_web else []
+        tracked = [*paths, root / "xray.json", *removed]
+        publication = []
+        if primary:
+            # Restore the previous feed even when regeneration itself fails.
+            publication = [primary, peers_file(root)]
+            if not _private_sub_file(override_file(root)):
+                publication.append(override_file(root))
+        original = _stage_node_backups(tracked + publication, stack)
+        oldlog = XRAY_LOG.stat()
+        active = {u: rc(u, "status", True) == 0 for u in node_units(root)}
+        enabled = {u: system.exists(u) and system.enabled(u) for u in active}
+        old_openrc = None
+        moved, changed = [], []
+        services_changed = temporary_rules = created_log = False
         try:
-            if (new_domain or not was_web) and need_web:
+            if issue:
+                state = root / "state"
+                if not state.exists():
+                    state.mkdir(mode=0o700)
+                    shutil.chown(state, user="r443web", group="r443web")
+                if adding_web and (guard / "enabled").exists():
+                    # Only HTTP-01 needs an extra port before the switch.
+                    temporary_rules = True
+                    nft_apply(ruleset({*ssh_ports(), 80}, clients(root), web=False))
+                # Keep saved orders even when a download fails. An IP-only
+                # node has no old certificate and its Xray may still be live.
+                services_changed = was_web
                 ensure_certificate(domain)
                 preflight(d)
-                paths[root / "xray.json"] = (
-                    (d / "xray.json").read_bytes(),
-                    0o640,
-                    user,
-                )
+            paths[root / "xray.json"] = ((d / "xray.json").read_bytes(), 0o640, user)
+            if need_web:
+                for n in ("www", "subscriptions"):
+                    if not (root / n).exists() and (d / n).is_dir():
+                        shutil.chown(d / n, group="r443web")
+                        (d / n).rename(root / n)
+                        moved.append(n)
+            if adding_web:
+                if caddy == d / "caddy":
+                    if not system.systemd:
+                        restrict_openrc_binary(caddy, "r443web")
+                    caddy.rename(root / "caddy")
+                    moved.append("caddy")
+                    system.restore_labels(root / "caddy")
+                if not web_log.exists():
+                    text(web_log, "", 0o640)
+                    created_log = True
+                    shutil.chown(web_log, user="r443web", group="r443web")
+            if system.id == "alpine":
+                old_clients = clients(root)
+                old_openrc = (xray_user(old_clients), has_reality_443(old_clients))
+                restrict_openrc_binary(root / "xray", user, has_reality_443(clients(d)))
+                if need_web and "caddy" not in moved:
+                    restrict_openrc_binary(root / "caddy", "r443web")
             for p, data in paths.items():
+                changed.append(p)
                 atomic(p, *data)
-            if was_web and not need_web:
+            if removing_web:
+                services_changed = True
+                if rc("r443-xray", "status", True) == 0:
+                    require(
+                        rc("r443-xray", "stop") == 0, tr("Could not stop the service.")
+                    )
                 if system.exists("r443-web"):
                     forget("r443-web")
-                    system.path("r443-web").unlink(missing_ok=True)
-                (root / "caddy.json").unlink(missing_ok=True)
-                (root / "Caddyfile").unlink(missing_ok=True)
-            shutil.chown(log, user=user, group=user)
+                for p in removed:
+                    changed.append(p)
+                    p.unlink(missing_ok=True)
+            shutil.chown(XRAY_LOG, user=user, group=user)
+            services_changed = True
             reload_node()
             sync_firewall()
             sync_hy2_hop()
-            if feed(root):
+            if primary:
+                changed.extend(publication)
                 publish(root, peers)
                 verify_feed(root)
         except BaseException:
             warn(tr("Checks failed. Restoring the previous configuration."))
-            for p in created_paths:
-                p.unlink(missing_ok=True)
-            for p, data in original.items():
-                atomic(p, *data)
-            os.chown(log, oldlog.st_uid, oldlog.st_gid)
-            if feed(root):
-                publish(root, peers)
-            if need_web and not was_web:
-                forget("r443-web")
-                system.path("r443-web").unlink(missing_ok=True)
-            if new_domain and need_web:
-                restore_services(active, enabled)
-            else:
-                reload_node()
-            sync_firewall()
-            sync_hy2_hop()
+            # Run every undo step even if another recovery action fails.
+            # Callbacks unwind in reverse order, files before service startup.
+            with contextlib.ExitStack() as undo:
+                if changed:
+                    undo.callback(sync_hy2_hop)
+                if changed or temporary_rules:
+                    undo.callback(sync_firewall)
+                if services_changed:
+                    undo.callback(reload_node, previous=(active, enabled))
+                if old_openrc:
+                    undo.callback(restrict_openrc_binary, root / "xray", *old_openrc)
+                for n in moved:
+                    undo.callback((root / n).rename, d / n)
+                if created_log:
+                    undo.callback(web_log.unlink, missing_ok=True)
+                if changed:
+                    undo.callback(os.chown, XRAY_LOG, oldlog.st_uid, oldlog.st_gid)
+                    for p in changed:
+                        if p in original:
+                            undo.callback(os.replace, original[p], p)
+                        else:
+                            undo.callback(p.unlink, missing_ok=True)
+                if adding_web and services_changed and web_unit.exists():
+                    if rc("r443-xray", "status", True) == 0:
+                        require(
+                            rc("r443-xray", "stop") == 0,
+                            tr("Could not stop the service during rollback."),
+                        )
+                    forget("r443-web")
             ok(tr("Previous configuration restored."))
             raise
     summary(root, bool(mode or new_domain))
@@ -3776,15 +4182,7 @@ def summary(d, share=False):
     facts(d)
     if share and clients(d):
         rule()
-        if sys.stdout.isatty() and os.environ.get("REALITY443_HIDE_LINK") != "1":
-            warn(
-                tr(
-                    "This link includes credentials. Copy the full line and keep it private."
-                )
-            )
-            logline(link_for(client(d)))
-        else:
-            say(tr("Run r4 link in a private terminal to view the local link."))
+        say(tr("Run r4 link in a private terminal to view the local link."))
         if feed(d):
             say(tr("Run r4 sub to view your subscription URL."))
     rule()
@@ -3793,6 +4191,12 @@ def summary(d, share=False):
 
 def ask(label):
     return input(paint("  › " + tr(label) + "  ", "cyan")).strip()
+
+
+def ask_secret(label):
+    if not sys.stdin.isatty():
+        return ask(label)
+    return getpass.getpass(paint("  › " + tr(label) + "  ", "cyan")).strip()
 
 
 def choose(title, options):
@@ -3859,6 +4263,10 @@ def wizard():
     need_web = needs_caddy_for(mode, role == "1")
     banner(tr("Before you install"))
     if need_web:
+        # Fail before collecting secrets if another service owns the site ports.
+        address = bind_address()
+        check_port(address, 80)
+        check_port(address, 443)
         say(tr("Point your A or AAAA records directly to this server."))
         say(tr("Allow inbound TCP 80 and 443 plus the selected protocol ports."))
         domain = host(ask(tr("Full domain name")))
@@ -3878,6 +4286,8 @@ def wizard():
     options = protocol_options(mode)
     tuning = False
     if mode != "hy2":
+        if sys.platform.startswith("linux"):
+            recommend()
         prof = ask(
             "Tuning after checks · 1 CAKE / 8 MiB · 2 fq / 32 MiB · Enter to skip"
         )
@@ -3934,8 +4344,12 @@ def switch():
             dom = host(raw)
             change_protocol(None, None, new_domain=dom, force_web=True)
         promote(root)
+        try:
+            verify_feed(root)
+        except BaseException:
+            demote(root)
+            raise
         ok(tr("This node is now primary."))
-        verify_feed(root)
 
 
 def manage_peers():
@@ -3997,7 +4411,13 @@ def manage_peers():
         elif a == "6":
             with locked():
                 current = primary_file(root)
-                os.replace(current, current.with_name("sub-" + secrets.token_hex(32)))
+                rotated = current.with_name("sub-" + secrets.token_hex(32))
+                os.replace(current, rotated)
+                try:
+                    verify_feed(root)
+                except BaseException:
+                    os.replace(rotated, current)
+                    raise
             ok(tr("URL rotated. Export the subscription again."))
         elif a == "7":
             edit_sub_override()
@@ -4040,55 +4460,48 @@ def protocol_options(mode, existing=None):
     opts = {}
     existing = list(existing or [])
     used_tcp, used_udp, used_ranges = _used_ports(existing)
-    if mode in (*REALITY_MODES, "xhttp"):
-        vless_443 = any(
-            profile(c) in (*REALITY_MODES, "xhttp", "enc")
-            and int(c["port"]) == 443
-            for c in existing
-        )
-        default_port = (
-            443
-            if (not vless_443 and 443 not in used_tcp)
-            else pick_https_port(used_tcp | {443}, allow_443=False)
-        )
-    else:
-        excl = (
-            (used_tcp if mode != "hy2" else set())
-            | (used_udp if mode in ("hy2", "ss2022") else set())
-            | {443}
-        )
-        default_port = random_high_port(
-            tcp=(mode != "hy2"),
-            udp=(mode in ("hy2", "ss2022")),
-            exclude_ports=excl,
-            exclude_ranges=used_ranges if mode in ("hy2", "ss2022") else (),
-        )
-    allow_443 = mode in (*REALITY_MODES, "xhttp")
-    reserve_internal = mode not in DOMAINLESS_MODES
-    port = int(
-        ask(tr("Listen port, default {port}").format(port=default_port))
-        or default_port
+    try:
+        default_port = _recommended_port(mode, existing)
+    except _NoPortSuggestion as exc:
+        warn(str(exc))
+        default_port = None
+    label = (
+        tr("Listen port, default {port}").format(port=default_port)
+        if default_port else tr("Listen port")
     )
-    require(
-        _valid_public_port(port, allow_443=allow_443, reserve_internal=reserve_internal),
-        tr("Choose port 443 or 1024–65535, excluding 8443 and 18443–18499.")
-        if allow_443
-        else tr("Choose a port from 1024 to 65535."),
-    )
+    port = _listen_port(mode, ask(label) or default_port)
+    if mode != "hy2":
+        require(port not in used_tcp, tr("Two protocols use the same port."))
+    if mode in ("hy2", "ss2022"):
+        require(
+            port not in used_udp and not _port_in_ranges(port, used_ranges),
+            tr("Two protocols use the same UDP port or hopping range."),
+        )
     opts["port"] = port
     if mode == "hy2":
-        default_hop = random_hop_range(
-            exclude_ports=used_udp | {port},
-            exclude_ranges=used_ranges,
-        )
+        try:
+            default_hop = random_hop_range(
+                exclude_ports=used_udp | {port},
+                exclude_ranges=used_ranges,
+            )
+        except _NoPortSuggestion as exc:
+            warn(str(exc))
+            default_hop = "-"
         hop_in = ask(
             tr("HY2 port-hopping range (start-end, - to disable), default {hop}").format(
                 hop=default_hop
             )
         )
-        opts["hop_range"] = (
-            default_hop if not hop_in else parse_hop_range(hop_in, listen_port=port)
-        )
+        hop = parse_hop_range(hop_in or default_hop, listen_port=port)
+        bounds = _hop_bounds(hop)
+        if bounds:
+            require(
+                not any(bounds[0] <= p <= bounds[1] for p in used_udp)
+                and not any(_ranges_overlap(bounds, r) for r in used_ranges),
+                tr("Two protocols use the same UDP port or hopping range."),
+            )
+            _check_hop_free(bounds)
+        opts["hop_range"] = hop
     if mode == "socks5":
         warn(
             tr(
@@ -4097,7 +4510,10 @@ def protocol_options(mode, existing=None):
         )
         source = ask(tr("Source IP or CIDR, blank for any source"))
         if source:
-            opts["source"] = str(ipaddress.ip_network(source, strict=False))
+            source = ipaddress.ip_network(source, strict=False)
+            if source.version == 6:
+                require(bind_address() == "::", tr("IPv6 requires dual-stack sockets."))
+            opts["source"] = str(source)
     custom_name = _clean_display_name(ask(tr("Node display name, blank for default")))
     if custom_name:
         opts["name"] = custom_name
@@ -4111,7 +4527,7 @@ def protocol_options(mode, existing=None):
         require(1 <= rp <= 65535, tr("Invalid client port."))
         opts["relay_host"] = rh
         opts["relay_port"] = rp
-    exit_ss = ask(tr("Landing SS2022 link (ss://...), blank for direct exit"))
+    exit_ss = ask_secret(tr("Landing SS2022 link (ss://...), blank for direct exit"))
     if exit_ss:
         opts["exit_ss"] = parse_exit_ss(exit_ss)["uri"]
     return opts
@@ -4141,19 +4557,7 @@ def rename_protocol(index, new_name):
     items = clients(root)
     require(0 <= index < len(items), tr("Select a protocol to modify."))
     items[index]["name"] = cleaned
-    atomic(
-        root / "client.yaml",
-        (json.dumps({"proxies": items}, ensure_ascii=False, indent=2) + "\n").encode(
-            "utf-8"
-        ),
-        0o600,
-    )
-    atomic(
-        root / "client.txt",
-        "".join(link_for(c) + "\n" for c in items).encode("utf-8"),
-        0o600,
-    )
-    sync_feed(root)
+    save_client_exports(items)
 
 
 def set_protocol_relay(index, relay_host="", relay_port=None):
@@ -4168,19 +4572,37 @@ def set_protocol_relay(index, relay_host="", relay_port=None):
     else:
         items[index].pop("r4-relay-host", None)
         items[index].pop("r4-relay-port", None)
-    atomic(
-        root / "client.yaml",
-        (json.dumps({"proxies": items}, ensure_ascii=False, indent=2) + "\n").encode(
-            "utf-8"
-        ),
-        0o600,
+    save_client_exports(items)
+
+
+def save_client_exports(items):
+    # Read legacy peers before the old links change, so those local links
+    # cannot be mistaken for secondary nodes during migration.
+    primary = feed(root)
+    peers = peers_of(root) if primary else []
+    links = [link_for(c) for c in items]
+    require(
+        not (set(map(endpoint, peers)) & set(map(endpoint, links))),
+        tr("A peer already uses this address and protocol."),
     )
-    atomic(
-        root / "client.txt",
-        "".join(link_for(c) + "\n" for c in items).encode("utf-8"),
-        0o600,
-    )
-    sync_feed(root)
+    changes = {
+        root / "client.yaml": (json.dumps({"proxies": items}, ensure_ascii=False, indent=2) + "\n").encode(),
+        root / "client.txt": "".join(link + "\n" for link in links).encode(),
+    }
+    with contextlib.ExitStack() as stack:
+        backups = _stage_node_backups(changes, stack)
+        try:
+            for path, data in changes.items():
+                atomic(path, data)
+            if primary:
+                publish(root, peers)
+        except BaseException:
+            for path in changes:
+                if path in backups:
+                    os.replace(backups[path], path)
+                else:
+                    path.unlink(missing_ok=True)
+            raise
 
 
 def set_protocol_exit(index, exit_ss=""):
@@ -4204,6 +4626,7 @@ def set_protocol_exit(index, exit_ss=""):
             root / "xray",
             current,
             isolated=(root / "subscriptions").is_dir(),
+            web=web_enabled(root),
         )
         preflight(d)
         user = xray_user(clients(d))
@@ -4211,25 +4634,24 @@ def set_protocol_exit(index, exit_ss=""):
             root / "client.yaml": ((d / "client.yaml").read_bytes(), 0o600, None),
             root / "xray.json": ((d / "xray.json").read_bytes(), 0o640, user),
         }
-        original = {
-            p: (
-                p.read_bytes(),
-                p.stat().st_mode & 0o777,
-                grp.getgrgid(p.stat().st_gid).gr_name,
-            )
-            for p in paths
-        }
-        try:
-            for p, data in paths.items():
-                atomic(p, *data)
-            reload_node()
-        except BaseException:
-            warn(tr("Checks failed. Restoring the previous configuration."))
-            for p, data in original.items():
-                atomic(p, *data)
-            reload_node()
-            ok(tr("Previous configuration restored."))
-            raise
+        active = {u: rc(u, "status", True) == 0 for u in node_units(root)}
+        enabled = {u: system.exists(u) and system.enabled(u) for u in active}
+        with contextlib.ExitStack() as stack:
+            original = _stage_node_backups(paths, stack)
+            restarting = False
+            try:
+                for p, data in paths.items():
+                    atomic(p, *data)
+                restarting = True
+                reload_node()
+            except BaseException:
+                warn(tr("Checks failed. Restoring the previous configuration."))
+                for p, backup in original.items():
+                    os.replace(backup, p)
+                if restarting:
+                    reload_node(previous=(active, enabled))
+                ok(tr("Previous configuration restored."))
+                raise
 
 
 def protocol_menu():
@@ -4294,7 +4716,7 @@ def protocol_menu():
         idx = pick_index()
         if idx is None:
             return
-        raw_exit = ask(tr("Landing SS2022 link (ss://...), blank for direct exit"))
+        raw_exit = ask_secret(tr("Landing SS2022 link (ss://...), blank for direct exit"))
         with locked():
             set_protocol_exit(idx, raw_exit)
         ok(tr("Landing SS2022 exit updated."))
@@ -4392,10 +4814,15 @@ def ports_for(cs, forward=None, web=None):
 def ruleset(ssh, cs, forward=None, web=None):
     tcp, udp, allow = ports_for(cs, forward, web=web)
     tcp.update(ssh)
+    # An unrestricted rule must never precede and bypass a source filter.
+    require(
+        all(port not in tcp for port, _ in allow),
+        tr("Two protocols use the same port."),
+    )
 
     def numbers(ports):
         require(
-            all(isinstance(p, int) and 0 < p <= 65535 for p in ports),
+            all(type(p) is int and 0 < p <= 65535 for p in ports),
             "Port numbers must be between 1 and 65535.",
         )
         return ", ".join(map(str, sorted(ports)))
@@ -4437,16 +4864,26 @@ def desired_rules(ssh=None):
     )
 
 
-def nft_apply(data):
-    for args in (["-c"], []):
-        sub(["nft", *args, "-f", "-"], data.encode())
+def nft_apply(data, save=None):
+    payload = data.encode()
+    sub(["nft", "-c", "-f", "-"], payload)
+    if save is not None:
+        previous = save.read_bytes() if save.exists() else None
+        atomic(save, payload)
+    try:
+        sub(["nft", "-f", "-"], payload)
+    except BaseException:
+        if save is not None:
+            if previous is None:
+                save.unlink(missing_ok=True)
+            else:
+                atomic(save, previous)
+        raise
 
 
 def sync_firewall():
     if (guard / "enabled").exists():
-        data = desired_rules()
-        nft_apply(data)
-        atomic(guard / "input.nft", data.encode())
+        nft_apply(desired_rules(), guard / "input.nft")
 
 
 GUARD_INIT = """#!/sbin/openrc-run
@@ -4491,12 +4928,23 @@ if system.systemd:
 
 def hy2_hop_ruleset(cs):
     rules = []
+    _, udp, _ = _used_ports(cs or [])
+    seen = []
     for c in cs or []:
         if profile(c) == "hy2" and c.get("ports"):
-            hop = parse_hop_range(c["ports"], listen_port=c["port"])
+            hop = parse_hop_range(c["ports"], listen_port=c["port"], stored=True)
             if hop:
+                bounds = _hop_bounds(hop)
+                require(
+                    not any(bounds[0] <= p <= bounds[1] for p in udp)
+                    and not any(_ranges_overlap(bounds, r) for r in seen),
+                    tr("Two protocols use the same UDP port or hopping range."),
+                )
+                seen.append(bounds)
+                # Prerouting also sees traffic forwarded through this server.
                 rules.append(
-                    f'  iifname != "lo" udp dport {hop} redirect to :{int(c["port"])}'
+                    f'  fib daddr type local iifname != "lo" udp dport {hop} '
+                    f'redirect to :{int(c["port"])}'
                 )
     if not rules:
         return ""
@@ -4514,13 +4962,30 @@ def hy2_hop_ruleset(cs):
     return "\n".join(lines)
 
 
-def clear_hy2_hop():
+def managed_nft_unit(path, expected):
+    if path.is_symlink() or not path.is_file():
+        return False
+    # Accommodate old systemd versions generated before or after usr-merge.
+    def normalize(body):
+        return re.sub(r"(?m)^(Exec(?:Start|Stop)=-?)/(?:usr/)?sbin/nft ", r"\1/usr/sbin/nft ", body)
+
+    return normalize(path.read_text(errors="replace")) == normalize(expected)
+
+
+def _hop_files():
     unit_path = system.path("r4-hy2-hop")
     hf = root / "hy2-hop.nft"
-    has_unit = unit_path.is_file() and "r4_hy2_hop" in unit_path.read_text(
-        errors="replace"
+    has_unit = managed_nft_unit(unit_path, HOP_INIT)
+    has_file = (
+        not hf.is_symlink()
+        and hf.is_file()
+        and hf.read_bytes().startswith(b"add table inet r4_hy2_hop\n")
     )
-    has_file = hf.exists()
+    return unit_path, hf, has_unit, has_file
+
+
+def clear_hy2_hop():
+    unit_path, hf, has_unit, has_file = _hop_files()
     if not has_unit and not has_file:
         return
     if has_unit:
@@ -4529,30 +4994,53 @@ def clear_hy2_hop():
         system.reload()
     if shutil.which("nft") and "table inet r4_hy2_hop" in sub(
         ["nft", "list", "tables"]
-    ):
+    ).splitlines():
         sub(["nft", "delete", "table", "inet", "r4_hy2_hop"])
-    hf.unlink(missing_ok=True)
+    if has_file:
+        hf.unlink(missing_ok=True)
 
 
 def sync_hy2_hop():
     active = (
         node_ready() and not (root / ".stopped").exists() and not front_active()
     )
-    data = hy2_hop_ruleset(clients(root)) if active else ""
+    cs = clients(root) if active else []
+    data = hy2_hop_ruleset(cs)
     if not data:
         clear_hy2_hop()
         return
+    for bounds in _used_ports(cs)[2]:
+        _check_hop_free(bounds)
+    unit_path, hf, has_unit, has_file = _hop_files()
+    require(
+        has_unit or not (os.path.lexists(unit_path) or system.exists("r4-hy2-hop")),
+        tr("Service already exists · ") + "r4-hy2-hop",
+    )
+    require(has_file or not os.path.lexists(hf), tr("Refusing to overwrite ") + hf.name)
     if not shutil.which("nft"):
         system.install("guard")
-    nft_apply(data)
-    atomic(root / "hy2-hop.nft", data.encode())
-    unit_path = system.path("r4-hy2-hop")
-    changed = not unit_path.is_file() or unit_path.read_text(errors="replace") != HOP_INIT
-    if changed:
-        text(unit_path, HOP_INIT, 0o644 if system.systemd else 0o755)
-        system.reload()
-    if not system.enabled("r4-hy2-hop"):
-        sub(system.boot("r4-hy2-hop", True))
+    if not has_unit and not has_file:
+        require(
+            "table inet r4_hy2_hop" not in sub(["nft", "list", "tables"]).splitlines(),
+            tr("An existing R4 table was found. No changes made."),
+        )
+    created = enabled = False
+    try:
+        if not has_unit:
+            text(unit_path, HOP_INIT, 0o644 if system.systemd else 0o755)
+            created = True
+            system.reload()
+        if not system.enabled("r4-hy2-hop"):
+            sub(system.boot("r4-hy2-hop", True))
+            enabled = True
+        nft_apply(data, hf)
+    except BaseException:
+        if enabled:
+            sub(system.boot("r4-hy2-hop", False))
+        if created:
+            unit_path.unlink(missing_ok=True)
+            system.reload()
+        raise
 
 
 def table(headers, rows):
@@ -4845,7 +5333,7 @@ def start_guard():
         if not shutil.which("nft"):
             system.install("guard")
         require(
-            "table inet r4_guard" not in sub(["nft", "list", "tables"]),
+            "table inet r4_guard" not in sub(["nft", "list", "tables"]).splitlines(),
             "An existing R4 table was found. No changes made.",
         )
         text(guard_unit, GUARD_INIT, 0o644 if system.systemd else 0o755)
@@ -4866,7 +5354,8 @@ def start_guard():
 
 
 def clear_guard():
-    has_unit = guard_unit.is_file() and guard_unit.read_text() == GUARD_INIT
+    has_unit = managed_nft_unit(guard_unit, GUARD_INIT)
+    require(has_unit or not os.path.lexists(guard_unit), tr("Refusing to overwrite ") + str(guard_unit))
     if not has_unit and not (guard / "enabled").exists() and not (guard / "input.nft").exists():
         say("No R4 firewall rules to remove.")
         return
@@ -4874,7 +5363,7 @@ def clear_guard():
         forget("r4-guard")
         guard_unit.unlink()
         system.reload()
-    if shutil.which("nft") and "table inet r4_guard" in sub(["nft", "list", "tables"]):
+    if shutil.which("nft") and "table inet r4_guard" in sub(["nft", "list", "tables"]).splitlines():
         sub(["nft", "delete", "table", "inet", "r4_guard"])
     for key in ("enabled", "input.nft"):
         (guard / key).unlink(missing_ok=True)
@@ -5121,12 +5610,12 @@ def provision_relay():
             with a.extractfile(member) as f, (d / "realm").open("xb") as out:
                 shutil.copyfileobj(f, out)
         (d / "realm").chmod(0o755)
-        if not system.systemd:
-            sub(["setcap", "cap_net_bind_service=+ep", d / "realm"])
         sub([d / "realm", "-v"])
         sub(system.group("r4relay"))
         try:
             sub(system.user("r4relay"))
+            if not system.systemd:
+                restrict_openrc_binary(d / "realm", "r4relay")
             relay.mkdir()
             relay.chmod(0o755)
             (d / "realm").rename(relay / "realm")
@@ -5324,13 +5813,14 @@ def uninstall():
         )
     )
     warn(tr("Shared packages, system logs and other apps are preserved."))
-    installed_units = [u for u in units if system.path(u).exists() or system.exists(u)]
+    installed_units = [u for u in node_units(root) if system.exists(u)]
     if node_ready():
         require(
             not root.is_symlink()
+            and "r443-xray" in installed_units
             and all(
-                system.path(u)
-                .read_text()
+                not system.path(u).is_symlink()
+                and system.path(u).read_text()
                 .startswith(
                     "# Managed by Reality443\n"
                     if system.systemd
@@ -5360,12 +5850,6 @@ def uninstall():
         if uf.is_file() and "Managed by Reality443" in uf.read_text(errors="replace")[:140]:
             forget(svc)
             uf.unlink()
-    for d in (Path("/opt/reality443/controller"), Path("/opt/reality443/agent")):
-        if d.exists() and not d.is_symlink():
-            shutil.rmtree(d)
-    for b in (Path("/usr/local/bin/r4-controller"), Path("/usr/local/bin/r4-agent")):
-        if b.is_file() and not b.is_symlink():
-            b.unlink()
     if node_ready():
         if netunit.exists() and "Managed by Reality443" in netunit.read_text()[:140]:
             forget("r443-cake")
@@ -5374,6 +5858,14 @@ def uninstall():
             system.path(u).unlink(missing_ok=True)
             (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
             (Path("/run") / (u + ".pid")).unlink(missing_ok=True)
+        # A previous transition to IP-only can leave a web log. Never
+        # remove an unrelated log, even if it shares the old unit name.
+        old_web_log = Path("/var/log/r443-web.log")
+        if "r443-web" not in installed_units and not system.exists("r443-web"):
+            with contextlib.suppress(FileNotFoundError, KeyError):
+                if (not old_web_log.is_symlink() and old_web_log.is_file()
+                        and old_web_log.stat().st_uid == pwd.getpwnam("r443web").pw_uid):
+                    old_web_log.unlink()
         shutil.rmtree(root)
         for user in ("r443x", "r443web"):
             remove_user(user)
@@ -5502,6 +5994,8 @@ def action(name):
     require((root / "domain").is_file(), tr("Install a node first."))
     if name == "domain":
         return change_domain()
+    if name == "refresh":
+        return change_protocol(None, None, force_web=web_enabled(root))
     if name == "site":
         return site_menu()
     if name == "role":
@@ -5612,6 +6106,7 @@ def menu():
                 help_text()
                 continue
             if name == "network":
+                recommend()
                 table(
                     ("Profile", "Queue", "Buffer ceiling"),
                     [("1 / 2", "BBR + CAKE", "8 MiB"), ("3 / 4", "BBR + fq", "32 MiB")],
@@ -5689,7 +6184,9 @@ def help_text():
             ("r4 check", tr("Verify the proxy")),
             ("r4 diagnose", tr("Diagnose issues")),
             ("r4 repair", tr("Start and verify services")),
+            ("r4 refresh", tr("Rebuild managed configs and restart services")),
             ("r4 stop", tr("Stop services")),
+            ("r4 recommend", tr("Read-only tuning advice")),
             ("r4 tcp-plan", tr("Preview settings")),
             ("r4 tcp-plan-fq", "Preview 32 MiB TCP settings"),
             ("r4 tcp-status", "Network and TCP status"),
@@ -5718,7 +6215,7 @@ def ip_test_link(d, index=None):
     ]
     require(len(addresses) == 1, "The site needs exactly one local public IPv4 record.")
     url = urllib.parse.urlsplit(link_for(c))
-    target = url.netloc.rsplit("@", 1)[0] + "@" + addresses[0] + ":" + str(url.port)
+    target = url.netloc.rsplit("@", 1)[0] + "@" + addresses[0] + ":" + str(c["port"])
     return url._replace(netloc=target, fragment=url.fragment + "%20%5BIPv4%5D").geturl()
 
 
@@ -5734,6 +6231,8 @@ def main(args):
         return logline(VERSION)
     if name in ("help", "--help", "-h"):
         return help_text()
+    if name == "recommend":
+        return recommend(args[1:])
     if name == "generate" and len(args) == 5:
         domain = host(args[1])
         d = Path(args[2]).resolve()
@@ -5761,7 +6260,7 @@ def main(args):
     if name == "web":
         return site_info()
     if name == "webroot":
-        require(node_ready(), tr("No local website found."))
+        require(node_ready() and web_enabled(root) and (root / "www").is_dir(), tr("No local website found."))
         return logline(str(root / "www"))
     if name == "menu":
         return menu()

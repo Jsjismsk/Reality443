@@ -303,6 +303,36 @@ def restore(saved):
         set_queue(dev, saved["q"], implicit)
 
 
+def tuning_snapshot():
+    # Do not load modules, install packages or change the egress queue here.
+    bbr, _, _ = probe_bbr()
+    info = {"bbr": bbr, "queue": "", "safe": False, "loaded": []}
+    if state.exists():
+        info["managed"] = True
+    for target in ("cake", "fq"):
+        if Path("/sys/module/sch_" + target).is_dir() or read(QD) == target:
+            info["loaded"].append(target)
+    for line in read("/proc/meminfo").splitlines():
+        key, _, data = line.partition(":")
+        if key in ("MemTotal", "MemAvailable") and data.split():
+            info[key] = int(data.split()[0]) // 1024
+    for name in ("tcp_rmem", "tcp_wmem"):
+        values = read("/proc/sys/net/ipv4/" + name).split()
+        if len(values) == 3 and values[-1].isdigit():
+            info[name] = int(values[-1])
+    if shutil.which("tc"):
+        try:
+            current = snapshot(devname())
+            info["queue"] = current["q"]
+            info["safe"] = (
+                current["q"] in QUEUES and current["q"] == current["default"]
+                and (current["handle"] in (None, "0:") or current["plain_pfifo"])
+            )
+        except (RuntimeError, OSError, ValueError, KeyError, sp.TimeoutExpired):
+            pass
+    return info
+
+
 def tune(action):
     saved = load()
     if action == "boot":
@@ -455,6 +485,9 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) != 2:
             raise RuntimeError(t("Pass one network action."))
+        if sys.argv[1] == "probe":
+            print(json.dumps(tuning_snapshot()))
+            sys.exit(0)
         lock = os.open(str(state.parent), os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
