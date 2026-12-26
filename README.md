@@ -1,8 +1,8 @@
 # R4 · Reality443
 
-R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
+Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains. Secondary nodes can report to the primary through an authenticated Komari Agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[Download v1.3.2](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.2/Reality443-v1.3.2.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.2/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.3.2)
+[Download v1.4.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.4.0/Reality443-v1.4.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.4.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.4.0)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -14,13 +14,11 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 |---|---|---|---|
 | Alpine Linux 3.24 | apk | OpenRC | `apk add --no-cache ca-certificates curl` |
 | Debian 12 or 13 | APT | systemd | `apt-get update && apt-get install -y ca-certificates curl` |
-| Ubuntu 22.04, 24.04 or 26.04 LTS | APT | systemd | `apt-get update && apt-get install -y ca-certificates curl` |
-| Rocky Linux 9 or 10 | DNF | systemd | `dnf install -y ca-certificates curl` |
 
-The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
+Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.3.2/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.4.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -39,17 +37,44 @@ The menu opens in English by default. Press **L** or run `r4 lang` to choose Eng
 
 ## Using the menu
 
-The menu adapts to setup, a running or stopped node, and Realm mode. The initial view omits endpoint addresses and credentials. Press **S** on a configured node for the detailed status, **H** for commands, **A** to rebuild a running node, or **0** to return. The unconfigured menu uses **2** for help. All letter shortcuts and command names accept either case. Enter `:q` or `:Q` to cancel a form. **Input is visible**, including passwords and links. Use a private terminal and avoid recording the session. In an interactive terminal, a formatting error repeats only the affected field.
+The address box lists the website, panels, enabled projects and public endpoints. When a front-end relay is configured, the protocol row shows the relay address that clients use. **C** or `r4 links` shows complete, sensitive URIs. **P** opens panels and monitoring. **M** opens Caddy projects. Use **S** for detailed service status, **H** for commands or **0** to return.
+
+Letter shortcuts accept either case. Enter `:q` or `:Q` to cancel a form. **Input is visible**, including passwords and pairing links. Avoid recording or sharing your terminal. Set `R4_NO_MOTION=1` to turn off animated progress or `NO_COLOR=1` for plain output.
 
 Long operations show their current step. A failed check identifies the step and affected protocol numbers. `r4 check` verifies the existing files and services without rewriting a subscription. Use `r4 sub-sync` to rebuild a primary's subscription. `r4 link`, `r4 sub` and `r4 webroot` remain suitable for capturing a single result on stdout.
 
 ## Set up a node
 
-1. For **Primary**, **REALITY**, or **HY2** nodes: point a domain's A or AAAA records directly at the server and allow TCP ports 80 and 443. For **Secondary** nodes using **VLESS · TCP + ENC (NAT / IX)**, **SS2022**, or **SOCKS5**, **no domain, Caddy web server, or ports 80/443 are required** — R4 uses any high port (`1024–65535`, random `20000–59999` by default), suggests a public source address from the local routing table when available, and runs only `r443-xray`.
-2. Run `r4 install`. Choose **Primary** to publish a subscription or **Secondary** to share individual links. Select a protocol and enter the domain (or accept/enter the public IP for Secondary VLESS+ENC / SS2022 / SOCKS5).
-3. After the checks pass, explicitly request the link in a private terminal and copy the entire URI into a compatible client. `r4 status` lists the protocol numbers. `r4 link` prints the first URI and `r4 link 2` prints the second. If you later promote an IP-only node to Primary or add REALITY/HY2, R4 prompts for a domain and provisions Caddy automatically.
+### Primary
 
-**Keep all links private.** A node URI contains credentials. Anyone with a subscription URL can download every URI it contains.
+Prepare **three distinct hostnames**. Direct each A or AAAA record to this server. Allow public TCP 80 and 443 plus the chosen protocol ports.
+
+| Input | Example | Purpose |
+|---|---|---|
+| Website | `www.example.org` | Public site and the optional R4 subscription path |
+| Miaomiaowu | `lists.example.org` | Subscription management application |
+| Komari | `status.example.org` | Monitoring dashboard |
+
+1. Run `r4 install`, select **Primary** and choose a protocol. Enter the three hostnames without a scheme or port.
+2. R4 selects two different unused high TCP ports, binds each panel to `127.0.0.1`, installs separate service accounts and configures Caddy for the public hostnames. Keep the high ports private. R4 checks the sites over TLS, including when REALITY shares TCP 443.
+3. Open both HTTPS links and complete each application's own first-run setup. Use strong, different passwords. Enable **Private Site** in Komari before connecting an agent if monitoring data should be restricted to signed-in users. R4 does not create panel administrators or save their passwords.
+
+The panel services are `r4-mmw` and `r4-komari`. Their working directories are `/opt/reality443/panels/mmw/work` and `/opt/reality443/panels/komari/work`. Back up the application data before uninstalling. Demotion stops both services and removes their public routes while keeping their data. Re-promotion reuses it. On a primary without panels, open **P → 3** to install them. On a primary with panels, the same option changes their domains. Updating the R4 manager alone does not replace running applications.
+
+At installation, R4 requests the latest stable release for each application from its official GitHub repository. It verifies the asset name, download origin and SHA-256 digest. If the API is unavailable, it announces a fallback to the verified [Miaomiaowu v0.10.1](https://github.com/iluobei/miaomiaowu/releases/tag/v0.10.1), [Komari 1.7.0](https://github.com/komari-monitor/komari/releases/tag/1.7.0) or [Komari Agent 1.7.0](https://github.com/komari-monitor/komari-agent/releases/tag/1.7.0) build. A mismatched digest stops installation.
+
+### Secondary
+
+For VLESS + ENC, SS2022 or SOCKS5, a secondary can use an IP and a high port without a website. REALITY and HY2 also require a website domain and inbound TCP 80/443.
+
+1. Add a server in Komari and copy that server’s **Agent token**. Use a separate token for each host.
+2. During `r4 install` on the secondary, enter the HTTPS panel URL and the token. Alternatively, run `r4 pair` on the primary, paste that node token and copy the resulting private pairing link into the first prompt. Enter on a blank field skips monitoring.
+3. R4 starts `r4-komari-agent` as a separate unprivileged user, checks the authenticated WebSocket connection and enables it at boot. The agent initiates the connection, so the secondary needs no extra inbound port. Remote shell, remote command execution and automatic agent upgrades are disabled. See the [Agent settings](https://github.com/komari-monitor/komari-agent/blob/1.7.0/readme.md).
+4. Use **P → 2** to retry or change the connection, **P → 3** to disconnect and erase the local token, and `r4 check` to verify the connection. Revoke unused tokens in Komari. The pairing link contains that node’s token and remains sensitive until revoked.
+
+Monitoring exchanges machine and performance data with the designated dashboard. R4 does not give it local proxy credentials. Miaomiaowu, Komari and the built-in R4 subscription maintain independent data. To import protocols, use **C** in a private terminal.
+
+**Keep links private.** Anyone with a node or subscription URL may be able to use the credentials it contains.
 
 ### Protocols and ports
 
@@ -118,7 +143,7 @@ Use **I** or `r4 link-ip` for the first XHTTP node. Use `r4 link-ip 2` to select
 
 ## Certificates and domain changes
 
-On an IP-only secondary, `r4 domain` updates the advertised IP or hostname without starting Caddy. On a web node, run `r4 domain` to check and switch to a new domain. R4 updates the server address, SNI, XHTTP Host and share links. It preserves UUIDs, keys, XHTTP paths, website files and peer entries. After a successful switch, reimport the node links and update the subscription URL on clients.
+On an IP-only secondary, `r4 domain` updates the advertised IP or hostname without starting Caddy. On a web node, run `r4 domain` to check and switch to a new domain. R4 updates the server address, SNI, XHTTP Host and share links. It preserves UUIDs, keys, XHTTP paths, custom site files and peer entries. Unmodified pages of the bundled site adopt the new domain label. After a successful switch, reimport the node links and update the subscription URL on clients.
 
 For initial issuance and domain changes, R4 verifies the release helper's SHA-256 digest and runs it under the web service account. The helper uses HTTP-01, saves the key and tracks the order per domain. Caddy handles subsequent renewals.
 
@@ -142,7 +167,7 @@ Run **`r4 web`** to see the site's HTTPS URL, document root, index file and Cadd
 | Command or path | Purpose |
 |---|---|
 | `r4 webroot` | Print only the document root for use in shell commands. |
-| `r4 site` | Replace the home page from a local HTML file or restore the bundled gallery. |
+| `r4 site` | Replace the home page from a local HTML file or restore the bundled landscape guide. |
 | `/opt/reality443/www/index.html` | Default public home page. |
 | `/opt/reality443/subscriptions/` | Subscription files on new installations. Keep these separate from public assets. |
 
@@ -157,7 +182,25 @@ r4 site
 
 Choose the import option and enter `/root/my-site/index.html`. R4 checks the page over HTTPS and restores the previous index on failure. Static asset changes take effect without a restart. Keep private keys, configuration files and environment files outside the document root.
 
-![Built-in landscape gallery](docs/gallery.png)
+### Built-in website
+
+The bundled English-language guide has 12 landscape guides, three photo essays, a place index, photo credits, search and a browser-local reading list. Pages, fonts and photographs ship with R4. No third-party script, tracking pixel or remote image is needed to browse the guide. The name is derived offline from the registrable domain using the [Public Suffix List](https://publicsuffix.org/list/). For example, `www.pineatlas.com` becomes **Pineatlas**, while `blog.sand-river.co.uk` becomes **Sand River**. No DNS provider name is used.
+
+Only unmodified bundled pages follow a domain change. Keep `www/field/` for the guide’s static assets. Restoring the guide will stop if the folder conflicts with different files. A customized homepage remains in place during a routine refresh.
+
+![Built-in landscape guide with an example domain label](docs/gallery.png)
+
+[Mobile preview](docs/mobile.png) · [Photograph and font credits](docs/website-sources.md)
+
+## Caddy projects
+
+Use **M** or `r4 misc`, even before you install a node. Choose **1** for static sites or **2** for reverse proxies. Each list supports creation, editing, activation, deactivation, removal and HTTPS checks.
+
+- **Static websites** use a new folder under `/home`. Accept the domain as the default folder name or enter a single folder name. R4 creates `index.html` and `404.html` and serves missing paths with status 404. Keep public assets readable and directories traversable. Avoid symlinks. Removing a route preserves that folder. A previously managed folder can be reattached by its original name.
+- **Reverse proxies** accept a port such as `3000`, an address such as `127.0.0.1:3000` or an HTTP/HTTPS origin. Point the domain to this host first. A bare port selects a loopback upstream. An unavailable application can return 502 even when HTTPS is working. Check the upstream separately.
+- **Hosting** uses the node's Caddy service when a web node exists. Otherwise R4 provisions `r4-sites` and saves project records in `/opt/r4-sites/sites.json`. When you later add a web node, R4 transfers the routes and reuses available certificates. Projects hosted by the node stop with the node. Uninstalling removes the managed hosting configuration and keeps the static files under `/home`.
+
+R4 validates staged files before asking Caddy to load the configuration, verifies HTTPS, and restores the previous routes on failure. A shared Caddy reload can briefly interrupt WebSocket connections. Agents reconnect automatically. See [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https) and [configuration reloads](https://caddyserver.com/docs/command-line#signals).
 
 ## Realm relay
 
@@ -188,7 +231,7 @@ R4 derives automatic rules from detected SSH ports, local listeners, HTTP/HTTPS 
 
 ### SSH allowlist and permanent bans
 
-The sixth OpenSSH `Failed password` event from the same address within 600 seconds triggers a permanent ban on the detected SSH ports. Separate PAM, unknown-user and public-key messages do not add a second failure. R4 configures the Fail2ban `sshd` jail using a reversible local override and checks the live policy. It reads the journal on systemd and `/var/log/messages` on Alpine. Rocky Linux may require EPEL.
+The sixth OpenSSH `Failed password` event from the same address within 600 seconds triggers a permanent ban on the detected SSH ports. Separate PAM, unknown-user and public-key messages do not add a second failure. R4 configures the Fail2ban `sshd` jail using a reversible local override and checks the live policy. It reads the journal on systemd and `/var/log/messages` on Alpine.
 
 Check the detected source before pressing **Enter** in **3**. This trusts the source as seen by the SSH server. If you connect through a shared gateway or jump host, other users may share that address. Enter `-` to skip it. If no source was detected, Enter cancels. R4 retains existing configured exemptions, adds loopback and respects the server's own addresses. Adding a trusted address also attempts to clear matching existing SSH bans. An SSH exemption does not open other ports or override unrelated security tools. Remove stale entries if your address changes.
 
@@ -245,11 +288,11 @@ Legacy `pfifo_fast` roots with a kernel-assigned handle from an older R4 rollbac
 
 **Privacy.** Public IP detection uses local routing only. Enter the external address yourself behind NAT. Installation contacts the selected package repositories, GitHub and, for web nodes, the certificate authority. Health checks make HTTPS requests through the node to Cloudflare or Google, which can observe the egress IP. A configured front-end relay must be tested separately. Status output and system logs may include endpoint addresses. Never post raw logs, exported links or private files.
 
-Back up custom pages and credentials before uninstalling. The **U** menu opens a separate removal screen. The explicit `r4 uninstall` command starts removal immediately. Removal includes service accounts, certificates, subscriptions, node settings, relay rules, HY2 port-hopping rules and manager commands. Shared system packages, system logs and separately downloaded archives remain.
+Back up panel databases, custom pages and credentials before uninstalling. The **U** menu opens a separate removal screen. The explicit `r4 uninstall` command starts removal immediately. Removal includes managed panels, panel databases, local Agent credentials, service accounts, certificates, subscriptions, node settings, relay rules, HY2 port-hopping rules and manager commands. Shared system packages, system logs and separately downloaded archives remain.
 
 ## Development
 
-The editable sources are in `src/` and `tools/acme-recovery/`. Build the ACME helpers with Go 1.26.4, then regenerate the manager and installer. The test CA runs locally.
+The editable sources are in `src/` and `tools/acme-recovery/`. The site is compiled from `src/index.html`, `src/site_build.py` and the resources in `src/site/`. Build the optional static preview with `python3 tools/preview-site.py www.pineatlas.example dist/preview`. Build the ACME helpers with Go 1.26.4, then regenerate the manager and installer. The test CA runs locally.
 
 ```sh
 (cd tools/acme-recovery && go test ./...)

@@ -1,12 +1,31 @@
 """Build standalone manager and pinned installer from the checked-in sources."""
 
+import base64
 import hashlib
+import io
 import json
 import re
 from pathlib import Path
+import sys
+import zipfile
+import zlib
 
 base = Path(__file__).resolve().parents[1]
 src = base / "src"
+sys.path.insert(0, str(src))
+from site_build import compile_site
+
+bundle = io.BytesIO()
+with zipfile.ZipFile(bundle, "w") as archive:
+    for rel, content in sorted(compile_site().items()):
+        kind = zipfile.ZIP_STORED if rel.endswith((".webp", ".woff2")) else zipfile.ZIP_DEFLATED
+        item = zipfile.ZipInfo(rel, date_time=(2024, 1, 1, 0, 0, 0))
+        item.create_system = 3
+        archive.writestr(item, content, compress_type=kind, compresslevel=9)
+website = (src / "website.py").read_text()
+website = website.replace("BUNDLED_SITE = None", "BUNDLED_SITE = " + repr(base64.b64encode(bundle.getvalue())))
+suffixes = (src / "public_suffix_list.dat").read_bytes()
+website = website.replace("BUNDLED_SUFFIXES = None", "BUNDLED_SUFFIXES = " + repr(base64.b64encode(zlib.compress(suffixes, 9))))
 body = (src / "manager.py").read_text()
 # Bundle the distro adapter so the remote installation stays one file.
 body = (
@@ -14,6 +33,10 @@ body = (
     + (src / "linux.py").read_text()
     + "\n"
     + (src / "terminal.py").read_text()
+    + "\n"
+    + website + "\n"
+    + (src / "projects.py").read_text() + "\n"
+    + (src / "panels.py").read_text()
     + "\n"
     + body[body.index("system = Linux.detect()") :]
 )
@@ -28,7 +51,7 @@ body = (
     + body[body.index("def preferred_language()") :]
 )
 version = re.search(r'^VERSION = "([\d.]+)"$', body, re.M)[1]
-for name in ("acme-sha256.json", "index.html", "tcp-tune.sh", "network.py", "ss_runtime.py"):
+for name in ("acme-sha256.json", "tcp-tune.sh", "network.py", "ss_runtime.py", "monitor_runtime.py"):
     expression = f'Path(__file__).with_name("{name}").read_text()'
     assert body.count(expression) == 1
     body = body.replace(expression, repr((src / name).read_text()))

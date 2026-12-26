@@ -119,6 +119,7 @@ class Audit(unittest.TestCase):
     def test_ip_node_exit_can_change_and_roll_back(self):
         m.generate(self.d, "192.0.2.2", "xray", "ss2022", port=25000, web=False)
         link = m.local_links(self.d)
+        (self.d / "xray").touch()
         self.mock(m, "XRAY_LOG", self.d / "log").touch()
         self.mock(m, "XRAY_UNIT", self.d / "unit").touch()
         self.mock(m, "netunit", self.d / "queue")
@@ -154,6 +155,8 @@ class Audit(unittest.TestCase):
     def test_failed_promotion_revokes_new_url(self):
         self.site()
         self.mock(m, "verify_feed", side_effect=RuntimeError("failed"))
+        self.mock(m.apps, "prompt_domains", return_value={"mmw": "lists.example.org", "komari": "stats.example.org"})
+        self.mock(m, "check_dns")
         with self.assertRaisesRegex(RuntimeError, "failed"):
             m.switch()
         self.assertIsNone(m.feed(self.d))

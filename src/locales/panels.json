@@ -1,0 +1,262 @@
+{
+  "A managed panel or agent binary is missing or has changed.": [
+    "面板或探针程序缺失或已更改。",
+    "Программа панели или агента отсутствует или изменена."
+  ],
+  "A website is required for primary panels.": [
+    "部署主节点面板需要配置网站域名。",
+    "Укажите домен сайта для размещения панелей."
+  ],
+  "Addresses": [
+    "访问地址",
+    "Адреса"
+  ],
+  "Agent stopped and its local token removed. Revoke the node in Komari if needed.": [
+    "已停用探针并删除本机令牌。如需撤销服务器授权，请在 Komari 后台移除对应节点。",
+    "Агент остановлен, локальный токен удалён. При необходимости удалите узел в Komari."
+  ],
+  "C · Full links": [
+    "C · 完整链接",
+    "C · Все ссылки"
+  ],
+  "Change address": [
+    "更换地址",
+    "Сменить адрес"
+  ],
+  "Change the two panel domains": [
+    "修改面板域名",
+    "Изменить домены панелей"
+  ],
+  "Connect or replace the Komari Agent": [
+    "接入或更换主 Komari 面板",
+    "Подключить или сменить панель Komari"
+  ],
+  "Connecting": [
+    "连接中",
+    "Подключение"
+  ],
+  "Connections use WebSocket. Remote shell and command execution are off.": [
+    "通过 WebSocket 双向通信，默认关闭远程终端和命令执行。",
+    "Связь по WebSocket. Терминал и выполнение команд отключены."
+  ],
+  "Copy full links": [
+    "复制完整链接",
+    "Все ссылки"
+  ],
+  "Copy these links privately. They include credentials.": [
+    "下面的完整链接包含凭据，请在私密终端复制。",
+    "Ссылки содержат ключи. Копируйте их в приватном терминале."
+  ],
+  "Could not start ": [
+    "启动失败 · ",
+    "Не удалось запустить "
+  ],
+  "Could not verify the official panel release or its SHA-256 digest.": [
+    "无法核验官方发行版或 SHA-256 摘要，已停止安装。",
+    "Не удалось проверить официальный выпуск или SHA-256. Установка остановлена."
+  ],
+  "Create a Komari pairing link from a node token": [
+    "用节点令牌生成从节点配对链接",
+    "Создать ссылку для узла по токену"
+  ],
+  "Debian / Alpine Linux · x86_64 / aarch64 · root": [
+    "Debian / Alpine Linux · x86_64 / aarch64 · 需要 root",
+    "Debian / Alpine Linux · x86_64 / aarch64 · требуется root"
+  ],
+  "Disconnect Komari Agent": [
+    "断开 Komari 并移除本机令牌",
+    "Отключить агент Komari и удалить токен"
+  ],
+  "Downloading and checking {app} {version}.": [
+    "正在下载并校验 {app} {version}。",
+    "Загрузка и проверка {app} {version}."
+  ],
+  "Enter the HTTPS Komari address or a complete R4 pairing link.": [
+    "请输入 Komari 的 HTTPS 地址或完整的 R4 配对链接。",
+    "Введите HTTPS-адрес Komari или полную ссылку сопряжения R4."
+  ],
+  "HTTP fallback": [
+    "已回退至 HTTP 上报",
+    "Резервный режим HTTP"
+  ],
+  "Help": [
+    "帮助",
+    "Справка"
+  ],
+  "In Komari, add a server and copy its Agent token. Input is visible.": [
+    "在 Komari 后台添加服务器，复制该服务器的 Agent 令牌。输入时会直接显示。",
+    "Добавьте сервер в Komari и скопируйте его токен агента. Ввод виден."
+  ],
+  "Install Miaomiaowu and Komari": [
+    "安装妙妙屋和 Komari",
+    "Установить Miaomiaowu и Komari"
+  ],
+  "Install the primary panels first.": [
+    "请先安装主节点面板。",
+    "Сначала установите панели основного узла."
+  ],
+  "Komari Agent": [
+    "Komari 探针",
+    "Агент Komari"
+  ],
+  "Komari Agent is connected. No inbound monitoring port is required.": [
+    "探针已连接 Komari，无需开放额外的监控端口。",
+    "Агент Komari подключён. Открывать входящий порт не требуется."
+  ],
+  "Komari did not confirm a WebSocket connection. Check the address, TLS and node token.": [
+    "未能建立 Komari 双向连接。请检查面板地址、HTTPS 证书和节点令牌。",
+    "Не удалось установить WebSocket. Проверьте адрес, сертификат TLS и токен узла."
+  ],
+  "Komari node token, Enter to skip": [
+    "Komari 节点令牌，回车跳过",
+    "Токен узла Komari, Enter пропустить"
+  ],
+  "Local link": [
+    "本机链接",
+    "Ссылка узла"
+  ],
+  "Local listener": [
+    "本机监听",
+    "Локальный адрес"
+  ],
+  "Miaomiaowu": [
+    "妙妙屋",
+    "Miaomiaowu"
+  ],
+  "Open each panel to complete its own setup. For private monitoring, turn on Private Site in Komari.": [
+    "请分别打开两个面板完成首次设置。如需仅自己查看监控，请在 Komari 开启私有站点。",
+    "Завершите настройку в каждой панели. Для закрытого мониторинга включите приватный сайт в Komari."
+  ],
+  "Optional monitoring. Paste a pairing link or enter your Komari HTTPS address.": [
+    "监控可选。粘贴主节点生成的配对链接，或输入主 Komari 面板的 HTTPS 地址。",
+    "Мониторинг по желанию. Вставьте ссылку сопряжения или HTTPS-адрес панели Komari."
+  ],
+  "Panel": [
+    "面板",
+    "Панель"
+  ],
+  "Panel check failed for {app}. Check DNS, service status and port 443.": [
+    "{app} 访问检查失败，请核对域名解析、服务状态和 443 端口。",
+    "Проверка {app} не прошла. Проверьте DNS, службу и порт 443."
+  ],
+  "Panel services will stop. Their local data is retained.": [
+    "面板服务将停用，数据保留在本机。",
+    "Службы панелей остановятся. Данные сохранятся на сервере."
+  ],
+  "Panels and Agent": [
+    "面板与探针",
+    "Панели и агент"
+  ],
+  "Panels and addresses": [
+    "面板与访问地址",
+    "Панели и адреса"
+  ],
+  "Panels, links and monitoring": [
+    "面板地址与探针管理",
+    "Панели, ссылки и мониторинг"
+  ],
+  "Primary Komari": [
+    "主 Komari",
+    "Основная Komari"
+  ],
+  "Primary Komari address, Enter to skip": [
+    "主 Komari 面板地址或配对链接，回车跳过",
+    "Адрес Komari или ссылка сопряжения, Enter пропустить"
+  ],
+  "Primary · Website, subscription, Miaomiaowu and Komari": [
+    "主节点 · 网站、订阅、妙妙屋和 Komari",
+    "Основной узел · сайт, подписка, Miaomiaowu и Komari"
+  ],
+  "Private pairing link. Paste it only into the matching secondary node.": [
+    "配对链接包含节点令牌，只能粘贴到对应的从节点。",
+    "Ссылка содержит токен. Используйте её только для этого узла."
+  ],
+  "Rebuild and restart": [
+    "重建并重启",
+    "Пересоздать"
+  ],
+  "Release API unavailable. Using the verified build {version}.": [
+    "暂时无法查询最新版，使用已核验的官方版本 {version}。",
+    "Данные о последней версии недоступны. Используется проверенный выпуск {version}."
+  ],
+  "Revoke subscription": [
+    "降级并撤销订阅",
+    "Отозвать подписку"
+  ],
+  "Run checks": [
+    "完整自检",
+    "Проверить"
+  ],
+  "Secondary · Node links and optional Komari monitoring": [
+    "从节点 · 协议链接，可选接入 Komari",
+    "Дополнительный узел · ссылки и мониторинг Komari по желанию"
+  ],
+  "Show full links for copying": [
+    "查看完整订阅与协议链接",
+    "Ссылки для копирования"
+  ],
+  "Start or repair": [
+    "启动或修复",
+    "Восстановить"
+  ],
+  "Starting {app} on loopback.": [
+    "正在启动 {app}，仅监听本机。",
+    "Запуск {app} на локальном интерфейсе."
+  ],
+  "Stop node": [
+    "停止节点",
+    "Остановить"
+  ],
+  "Subscription": [
+    "订阅链接",
+    "Подписка"
+  ],
+  "Subscriptions": [
+    "订阅管理",
+    "Подписки"
+  ],
+  "The node is running. Use P to retry Komari without reinstalling.": [
+    "节点已运行。用 P 重新接入 Komari，无需重装。",
+    "Узел работает. Для повторного подключения Komari нажмите P."
+  ],
+  "The website and both panels must use different domains.": [
+    "网站、妙妙屋、Komari 必须使用三个不同的域名。",
+    "Для сайта, Miaomiaowu и Komari нужны три разных домена."
+  ],
+  "This port is used by a local panel. Choose another port.": [
+    "此端口由本机面板占用，请更换端口。",
+    "Порт занят локальной панелью. Выберите другой порт."
+  ],
+  "Unrecognized panel files or service. Check the R4 installation.": [
+    "面板文件或服务与 R4 安装记录不一致，请检查配置。",
+    "Файлы или службы панели не соответствуют установке R4."
+  ],
+  "Use the node token from Komari, not the administrator password.": [
+    "请填写 Komari 为这台从节点分配的 Agent 令牌，不能使用管理员密码。",
+    "Введите токен агента для этого узла. Пароль администратора не подходит."
+  ],
+  "Use two distinct panel domains pointing to this server. HTTPS shares TCP 443.": [
+    "请为两个面板分别填写指向本机的域名。网站和面板共用 HTTPS 443。",
+    "Укажите два отдельных домена для панелей на этом сервере. Все сайты используют HTTPS на порту 443."
+  ],
+  "Verifying the WebSocket connection to Komari.": [
+    "正在验证与 Komari 面板的 WebSocket 双向连接。",
+    "Проверка двустороннего соединения с Komari по WebSocket."
+  ],
+  "Version": [
+    "版本",
+    "Версия"
+  ],
+  "WebSocket connected": [
+    "WebSocket 已连接",
+    "WebSocket подключён"
+  ],
+  "Website URL": [
+    "网站",
+    "Сайт"
+  ],
+  "XHTTP IPv4 test": [
+    "XHTTP 测试",
+    "Тест XHTTP"
+  ]
+}

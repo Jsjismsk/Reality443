@@ -33,6 +33,7 @@ class SecurityUI(unittest.TestCase):
         self.guard = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.mock = lambda *a, **kw: stack.enter_context(patch.object(*a, **kw))
+        self.mock(m, "root", self.guard / "node")
         self.mock(m, "guard", self.guard)
         self.mock(m, "guard_unit", self.guard / "r4-guard")
         self.mock(m, "node_ready", return_value=False)

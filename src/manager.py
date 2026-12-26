@@ -29,16 +29,23 @@ from pathlib import Path
 
 if __package__:
     from .linux import Linux
+    from .projects import CaddyProjects, SITES_MARKER, SITES_UNIT
+    from .panels import PANEL_MARKER, PANEL_USER, PanelServices
+    from .website import create_gallery, site_brand, site_documents
     from .terminal import cell_width, plain_text, screen_width, wrap_cells
 else:
     from linux import Linux
+    from projects import CaddyProjects, SITES_MARKER, SITES_UNIT
+    from panels import PANEL_MARKER, PANEL_USER, PanelServices
+    from website import create_gallery, site_brand, site_documents
     from terminal import cell_width, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.3.2"
+VERSION = "1.4.0"
+apps = PanelServices(sys.modules[__name__])
+projects = CaddyProjects(sys.modules[__name__])
 
 # Embedded at build time. Dev runs read adjacent assets.
-SITE = Path(__file__).with_name("index.html").read_text()
 ACME_HASHES = json.loads(Path(__file__).with_name("acme-sha256.json").read_text())
 cmd = "menu"
 root = Path("/opt/reality443")
@@ -121,28 +128,99 @@ def logline(s):
     print(s, flush=True)
 
 
+def interactive_colors():
+    return sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ
+
+
 def paint(s, tone):
-    if (
-        not sys.stdout.isatty()
-        or os.environ.get("TERM") == "dumb"
-        or "NO_COLOR" in os.environ
-    ):
+    if not interactive_colors():
         return s
-    codes = {
-        "cyan": "1;36",
-        "green": "1;32",
-        "white": "1;37",
-        "amber": "1;33",
-        "red": "1;31",
-        "muted": "2;37",
-        "purple": "1;35",
-        "badge": "1;30;46",
-    }
-    return "\033[" + codes.get(tone, "1;37") + "m" + s + "\033[0m"
+    light = os.environ.get("COLORFGBG", "").split(";")[-1] in ("7", "15")
+    if "256" in os.environ.get("TERM", "") or os.environ.get("COLORTERM"):
+        # Contrast on both common light terminals and dark SSH consoles.
+        palette = {
+            "cyan": (80, 30), "green": (114, 28), "white": (255, 235),
+            "amber": (222, 130), "red": (210, 160), "muted": (246, 242),
+            "purple": (147, 61), "blue": (111, 25), "rule": (60, 249),
+        }
+        badges = {"badge": 80, "nav": 111, "support": 147, "warning": 222}
+        if tone in badges:
+            code = f"1;38;5;234;48;5;{badges[tone]}"
+        elif tone in palette:
+            strength = "" if tone in ("muted", "rule") else "1;"
+            code = strength + f"38;5;{palette[tone][int(light)]}"
+        else:
+            code = "1;37"
+    else:
+        code = {
+            "cyan": "1;36", "green": "1;32", "white": "1;39", "amber": "1;33",
+            "red": "1;31", "muted": "2;39", "purple": "1;35", "blue": "1;34",
+            "badge": "1;30;46", "nav": "1;37;44", "support": "1;37;45",
+            "warning": "1;30;43", "rule": "2;36",
+        }.get(tone, "1;37")
+    return "\033[" + code + "m" + s + "\033[0m"
+
+
+@contextlib.contextmanager
+def busy(title):
+    """Animate only real blocking work. Never draw over an input field."""
+    if not interactive_colors() or os.environ.get("R4_NO_MOTION") == "1":
+        yield
+        return
+    import threading
+    done = threading.Event()
+    start = time.monotonic()
+    label = wrap_cells(plain_text(tr(title)), max(4, screen_width() - 19))[0]
+
+    def tick():
+        frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+        i = 0
+        while not done.wait(0.14):
+            elapsed = time.monotonic() - start
+            line = paint("  " + frames[i % len(frames)] + "  ", "cyan") + label
+            line += paint(f"   {elapsed:.1f}s", "muted")
+            print("\r\033[K" + line, end="", flush=True)
+            i += 1
+        if i:
+            print("\r\033[K", end="", flush=True)
+
+    animation = threading.Thread(target=tick, daemon=True)
+    animation.start()
+    try:
+        yield
+    finally:
+        done.set()
+        animation.join()
+
+
+MENU_ICONS = {
+    "1": "↗", "2": "⇄", "3": "◇", "4": "✓", "5": "◎", "6": "↻",
+    "7": "≋", "8": "■", "9": "▤", "S": "◉", "P": "▦", "C": "▣",
+    "D": "✦", "W": "◫", "I": "↗", "A": "⟳", "M": "✚", "F": "◆",
+    "R": "⇆", "L": "文", "U": "×", "H": "?", "0": "←",
+}
+
+
+def button_label(key, width=1, *, main=False):
+    if key in ("U", "8") and main:
+        tone, icon_color = "warning", "amber"
+    elif key == "0":
+        tone, icon_color = "muted", "muted"
+    elif key in ("M", "P", "C", "F", "W"):
+        tone, icon_color = "support", "purple"
+    elif key.isalpha():
+        tone, icon_color = "nav", "blue"
+    else:
+        tone, icon_color = "badge", "cyan"
+    keycap = paint(f" {key:>{width}} ", tone)
+    icon = MENU_ICONS.get(key, "·") if main else ("←" if key == "0" else "›")
+    if not sys.stdout.isatty() or os.environ.get("TERM") == "dumb":
+        return keycap + "    "
+    return keycap + " " + paint(icon, icon_color) + " " * (3 - cell_width(icon))
 
 
 def rule():
-    logline(paint("─" * screen_width(), "muted"))
+    logline(paint("─" * screen_width(), "rule"))
 
 
 def banner(title):
@@ -213,6 +291,8 @@ def phase(number, total, title):
     global _phase_depth
     nested = _phase_depth > 0
     badge = "·" if nested else f"[{number}/{total}]"
+    if not nested and interactive_colors() and screen_width() >= 52:
+        badge += "  " + "━" * number + "┄" * (total - number)
     prefix = "  " + badge + "  "
     label = plain_text(tr(title))
     lines = wrap_cells(label, max(6, screen_width() - len(prefix)))
@@ -397,8 +477,12 @@ def web_enabled(d=None):
     return (target / "caddy.json").is_file() or (target / "Caddyfile").is_file()
 
 
-def node_units(d=None):
+def core_units(d=None):
     return ["r443-web", "r443-xray"] if web_enabled(d) else ["r443-xray"]
+
+
+def node_units(d=None):
+    return core_units(d) + apps.units(d or root)
 
 
 DOMAINLESS_MODES = ("enc", "ss2022", "socks5")
@@ -1378,6 +1462,7 @@ def generate(
     exit_ss="",
     hop_range=None,
     web=True,
+    panels=None,
 ):
     render(
         d,
@@ -1398,20 +1483,29 @@ def generate(
             )
         ],
         web=web,
+        panels=panels,
     )
 
 
-def render(d, domain, xray, items, isolated=True, web=True):
+def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_home=True):
     domain = host(domain) if web else endpoint_host(domain)
+    if web:
+        projects.guard_names([domain])
     if web and isolated:
         (d / "subscriptions").mkdir(mode=0o750)
         (d / "subscriptions").chmod(0o750)
-    if web:
+    if web and build_home:
         www = d / "www"
         www.mkdir(mode=0o755)
         www.chmod(0o751)
-        text(www / "index.html", SITE, 0o644)
+        create_gallery(www, domain)
     cs = [c for c, i in items]
+    if panels:
+        require(web, tr("A website is required for primary panels."))
+        apps.check_domains(domain, {k: item["domain"] for k, item in panels.items()}, dns=False)
+        tcp, _, _ = _used_ports(cs)
+        require(not any(item["port"] in tcp for item in panels.values()),
+                tr("This port is used by a local panel. Choose another port."))
     require(web or not need_web_for(cs, False), tr("REALITY and HY2 require a domain pointing to this server."))
     r443 = has_reality_443(cs)
     has_legacy_xhttp_443 = any(
@@ -1522,9 +1616,9 @@ def render(d, domain, xray, items, isolated=True, web=True):
         ib["tag"] = tag
         used_tags.add(tag)
         if k in REALITY_MODES:
-            ib["streamSettings"]["realitySettings"]["target"] = (
-                "127.0.0.1:8443" if r443 else "127.0.0.1:443"
-            )
+            settings = ib["streamSettings"]["realitySettings"]
+            settings["target"] = "127.0.0.1:8443" if r443 else "127.0.0.1:443"
+            settings["xver"] = 1 if r443 else 0
         if k == "xhttp" and p == 443:
             require(xhttp_internal <= 18499, tr("No internal XHTTP ports available."))
             ib["port"] = xhttp_internal
@@ -1615,9 +1709,7 @@ def render(d, domain, xray, items, isolated=True, web=True):
             for xp, xport in proxy_entries
         ]
         proxy = "\n    ".join(proxy_blocks)
-        text(
-            d / "Caddyfile",
-            """{
+        body = """{
     admin off
     auto_https disable_redirects
     servers {
@@ -1667,12 +1759,12 @@ SITEBLOCK
         file_server
     }
 }
-""".replace("SITEBLOCK", site)
-            .replace("PROXYBLOCK", proxy)
-            .replace("SUBROOT", "/opt/reality443/subscriptions" if isolated else "/opt/reality443/www")
-            .replace("DOMAIN", domain),
-            0o644,
-        )
+"""
+        body = (body.replace("SITEBLOCK", site)
+                .replace("PROXYBLOCK", proxy)
+                .replace("SUBROOT", "/opt/reality443/subscriptions" if isolated else "/opt/reality443/www")
+                .replace("DOMAIN", domain))
+        text(d / "Caddyfile", apps.render_sites(body, panels, r443), 0o644)
     if not needs_cert(cs) and not needs_shadowsocks(cs):
         check_core(d, xray, cfg)
 
@@ -1695,7 +1787,7 @@ artifacts = {
 
 def download(link, expected, output):
     h = hashlib.sha256()
-    with urllib.request.urlopen(link, timeout=45) as r, output.open("xb") as f:
+    with busy("Receiving and verifying files"), urllib.request.urlopen(link, timeout=45) as r, output.open("xb") as f:
         require(r.url.startswith("https://"), tr("Unsafe download redirect"))
         for b in iter(lambda: r.read(262144), b""):
             h.update(b)
@@ -1728,7 +1820,7 @@ def needs_shadowsocks(cs):
     return any(c["type"] == "ss" or c.get("r4-exit-ss") for c in cs)
 
 
-def ss_binary_ok(path, digest):
+def verified_executable(path, digest):
     if path.is_symlink() or not path.is_file():
         return False
     info = path.stat()
@@ -1739,6 +1831,10 @@ def ss_binary_ok(path, digest):
         for chunk in iter(lambda: f.read(262144), b""):
             h.update(chunk)
     return h.hexdigest() == digest
+
+
+def ss_binary_ok(path, digest):
+    return verified_executable(path, digest)
 
 
 def stage_shadowsocks(d, cs):
@@ -1842,6 +1938,11 @@ def fetch(d, need_web=True):
 
 
 def prepare_caddy(d, bin):
+    source = d / "Caddyfile"
+    original = source.read_text()
+    routed = projects.routes(original)
+    if routed != original:
+        atomic(source, routed.encode(), 0o644)
     env = dict(
         os.environ, XDG_CONFIG_HOME=str(d / "state"), XDG_DATA_HOME=str(d / "state")
     )
@@ -1853,6 +1954,16 @@ def prepare_caddy(d, bin):
     )
     require(r.returncode == 0, tr("Caddyfile validation failed"))
     cfg = json.loads(r.stdout)
+    if PANEL_MARKER in routed or SITES_MARKER in routed:
+        # Upstream connection errors can contain a Komari Agent token in
+        # the request URI. Keep ACME diagnostics, exclude HTTP request logs.
+        cfg.setdefault("logging", {}).setdefault("logs", {})["default"] = {
+            "exclude": ["http.log.access", "http.log.error", "http.handlers.reverse_proxy"],
+        }
+    # Only the dedicated loopback TLS socket may use PROXY protocol.
+    for server in cfg["apps"]["http"]["servers"].values():
+        if server.get("listen") != ["127.0.0.1:8443"]:
+            server.pop("listener_wrappers", None)
     # The HTTPS listener is local only. The ACME HTTP-01 listener must be public.
     for p in cfg["apps"]["tls"]["automation"]["policies"]:
         for iss in p.get("issuers", []):
@@ -1895,7 +2006,7 @@ def available(mode, port=None, hop_range="", need_web=True, *, ss_exit=False):
         port = _recommended_port(mode, [])
     port = _listen_port(mode, port)
     address = bind_address()
-    if need_web:
+    if need_web and not projects.standalone():
         check_port(address, 80)
         check_port(address, 443)
     if mode == "hy2":
@@ -1961,7 +2072,7 @@ depend() {{
 
 
 OPENRC_CRASHED = 32
-R4_DAEMONS = frozenset((*units, "r4-relay"))
+R4_DAEMONS = frozenset((*units, SITES_UNIT, "r4-relay", *("r4-" + k for k in PANEL_USER)))
 
 
 def must_stop(name):
@@ -2723,7 +2834,7 @@ def ensure_certificate(domain):
                 require(rc(u, "stop") == 0, tr("Could not stop the previous service."))
     say(tr("Checking saved orders. HTTP-01 requires inbound TCP port 80."))
     family = socket.AF_INET6 if bind_address() == "::" else socket.AF_INET
-    with socket.socket(family, socket.SOCK_STREAM) as sock:
+    with busy("Waiting for certificate issuance"), socket.socket(family, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("::" if family == socket.AF_INET6 else "0.0.0.0", 80))
         sock.listen(64)
@@ -2825,11 +2936,12 @@ def resume_node():
     with phase(1, 3, "Check local files and rebuild the subscription if enabled"):
         pairs(root)
         sync_feed(root)
-    with phase(2, 3, "Restore managed network rules"):
-        sync_before_launch()
     try:
-        with phase(3, 3, "Start services and test the node"):
-            launch()
+        with projects.handoff(web_enabled(root)):
+            with phase(2, 3, "Restore managed network rules"):
+                sync_before_launch()
+            with phase(3, 3, "Start services and test the node"):
+                launch()
     except BaseException:
         if was_stopped:
             warn("Startup failed. Returning to the stopped state.")
@@ -2850,6 +2962,7 @@ def gates(domain):
             for port in web_listeners():
                 waitweb(domain, port, 6)
                 check_h2(domain, port)
+            apps.check_panels()
     with phase(2 + int(has_web), total, "Test each proxy and configured exit"):
         check_proxy()
     if has_feed:
@@ -2860,9 +2973,14 @@ def gates(domain):
 def launch():
     domain = domain_of(root)
     has_web = web_enabled(root)
+    config = apps.active(root)
     if has_web:
+        projects.transfer_certificates()
         if "issuer acme {" in (root / "Caddyfile").read_text():
             ensure_certificate(domain)
+            for info in config.values():
+                ensure_certificate(info["domain"])
+        apps.start_panels(config)
         if rc("r443-web", "status", True) != 0:
             require(
                 rc("r443-web", "start") == 0,
@@ -2880,6 +2998,7 @@ def launch():
             rc("r443-xray", "start") == 0,
             tr("Xray failed to start. Run r4 diagnose."),
         )
+    apps.start_agent()
     time.sleep(0.6)
     gates(domain)
     for name in node_units(root):
@@ -2925,6 +3044,8 @@ def install(
     exit_ss="",
     hop_range=None,
     tuning_profile=None,
+    panel_domains=None,
+    monitor=None,
 ):
     with phase(1, 5, "Check the host, ports and service accounts"):
         system.validate()
@@ -2953,7 +3074,11 @@ def install(
         for user in ["r443web", "r443x"]:
             setupuser(user)
         if need_web:
+            projects.guard_names([domain])
             check_dns(domain)
+        if primary:
+            apps.check_available("panels")
+            apps.check_domains(domain, panel_domains)
         if not system.systemd and not shutil.which("setcap"):
             system.install("caps")
         if not root.parent.exists():
@@ -2966,6 +3091,7 @@ def install(
         d.mkdir()
         with phase(2, 5, "Download and verify service binaries"):
             fetch(d, need_web=need_web)
+            config = apps.stage(d, "panels", domains=panel_domains, exclude={port}) if primary else {}
         with phase(3, 5, "Build and validate node files"):
             generate(
                 d,
@@ -2980,6 +3106,7 @@ def install(
                 exit_ss,
                 hop_range,
                 web=need_web,
+                panels=config,
             )
             installed_clients = clients(d)
             rust_files = stage_shadowsocks(d, installed_clients)
@@ -3021,6 +3148,8 @@ def install(
                 d.chmod(0o755)
                 d.rename(root)
                 placed = True
+                if config:
+                    apps.register("panels", config, created, owned, installed_files)
                 system.restore_labels(*(root / f for f in bins))
                 specs = [
                     (
@@ -3065,8 +3194,9 @@ def install(
     try:
         with phase(5, 5, "Start services and test the node"):
             system.reload()
-            sync_before_launch()
-            launch()
+            with projects.handoff(need_web):
+                sync_before_launch()
+                launch()
     except BaseException:
         warn("Installation files retained. Run r4 diagnose, then r4 repair. Do not reinstall.")
         raise
@@ -3077,7 +3207,16 @@ def install(
             optimize(tuning_profile)
         except Exception as exc:
             warn(tr("Node ready. Optional tuning failed.") + " " + human_error(exc))
+    if monitor and not primary:
+        try:
+            apps.connect(monitor)
+        except (RuntimeError, OSError, ValueError, sp.SubprocessError) as exc:
+            warn(human_error(exc))
+            warn("The node is running. Use P to retry Komari without reinstalling.")
     summary(root, share=True)
+    apps.address_box(root)
+    if primary:
+        apps.first_run_note()
 
 
 # Role and subscription have one source of truth. A replica owns no feed.
@@ -3094,6 +3233,8 @@ def atomic(path, data, mode=0o600, group=None):
     # Never stage a feed inside the public document root.
     if folder.name in ("www", "subscriptions"):
         folder = folder.parent
+    elif root / "www" in folder.parents:
+        folder = root
     with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
         tmp = Path(f.name)
         try:
@@ -4188,7 +4329,8 @@ def demote(d):
         old = Path(tmp) / "previous"
         os.replace(primary, old)
         try:
-            pf.unlink(missing_ok=True)
+            with apps.detach(d):
+                pf.unlink(missing_ok=True)
         except BaseException:
             os.replace(old, primary)
             raise
@@ -4299,7 +4441,7 @@ def verify_feed(d):
 def reload_node(*, previous=None):
     system.reload()
     # A domainless node does not own any web service on the host.
-    for name in reversed(node_units(root)):
+    for name in reversed(core_units(root)):
         if must_stop(name):
             require(rc(name, "stop") == 0, tr("Could not stop the service."))
     # Change port ownership after the old sockets are closed and before
@@ -4331,10 +4473,10 @@ def keep_issuer(d):
     path = d / "Caddyfile"
     body = path.read_text()
     require(
-        body.count("        issuer acme {") == 1,
+        body.partition(PANEL_MARKER)[0].partition(SITES_MARKER)[0].count("        issuer acme {") == 1,
         tr("Could not preserve the previous certificate settings. Operation stopped."),
     )
-    path.write_text(body.replace("        issuer acme {", match[0]))
+    path.write_text(body.replace("        issuer acme {", match[0], 1))
     return True
 
 
@@ -4431,7 +4573,7 @@ def _stage_node_backups(paths, stack):
             continue
         require(p.is_file(), tr("Refusing to overwrite ") + str(p))
         folder = p.parent
-        if folder in (root / "www", root / "subscriptions"):
+        if folder in (root / "www", root / "subscriptions") or root / "www" in folder.parents:
             folder = root
         if folder not in folders:
             folders[folder] = Path(
@@ -4626,7 +4768,8 @@ def change_protocol(
         if primary:
             check_subscription_size(len(current), len(peers))
         was_web = web_enabled(root)
-        need_web = force_web or need_web_for([c for c, _ in current], bool(primary))
+        need_web = (force_web or need_web_for([c for c, _ in current], bool(primary))
+                    or (was_web and bool(projects.active())))
         adding_web = need_web and not was_web
         removing_web = was_web and not need_web
         web_unit = system.path("r443-web")
@@ -4645,8 +4788,9 @@ def change_protocol(
         if adding_web:
             domain = host(domain)
             address = bind_address()
-            check_port(address, 80)
-            check_port(address, 443)
+            if not projects.standalone():
+                check_port(address, 80)
+                check_port(address, 443)
             check_dns(domain)
             require(
                 not system.exists("r443-web"), tr("Service already exists · ") + "r443-web"
@@ -4673,6 +4817,8 @@ def change_protocol(
                 current,
                 isolated=(root / "subscriptions").is_dir() or not was_web,
                 web=need_web,
+                panels=apps.active(root),
+                build_home=not (root / "www").is_dir(),
             )
             if need_web:
                 caddy = root / "caddy"
@@ -4687,7 +4833,8 @@ def change_protocol(
                 # Reject a bad rule or an unowned firewall before stopping
                 # services, touching certificates or modifying node files.
                 require_guard()
-                proposed = ruleset(ssh_ports(), clients(d), web=need_web, manual=manual_ports())
+                proposed = ruleset(ssh_ports(), clients(d), web=need_web or projects.standalone(),
+                                   manual=manual_ports())
                 sub(["nft", "-c", "-f", "-"], proposed.encode())
             issue = need_web and (bool(new_domain) or adding_web)
             if not issue:
@@ -4733,6 +4880,20 @@ def change_protocol(
                     0o640,
                     "r443web",
                 )
+        if new_domain and need_web and (root / "www").is_dir():
+            # Only update stock documents that still match the prior site.
+            # The same transaction restores every changed page if TLS fails.
+            www = root / "www"
+            require(not www.is_symlink(), tr("Invalid homepage path."))
+            old_domain = domain_of(root)
+            if site_brand(old_domain) != site_brand(domain):
+                old_site = site_documents(old_domain, html_only=True)
+                new_site = site_documents(domain, html_only=True)
+                for rel, expected in old_site.items():
+                    current_file = www / rel
+                    if (not current_file.parent.is_symlink() and not current_file.is_symlink()
+                            and current_file.is_file() and current_file.read_bytes() == expected):
+                        paths[current_file] = (new_site[rel], 0o644, None)
         if was_web != need_web and netunit.is_file() and not netunit.is_symlink():
             if netunit.read_text() == cake_unit(was_web):
                 paths[netunit] = (cake_unit(need_web).encode(), unit_mode, None)
@@ -4749,11 +4910,12 @@ def change_protocol(
             tracked.append(guard / "manual.json")
         original = _stage_node_backups(tracked + publication, stack)
         oldlog = XRAY_LOG.stat()
-        active = {u: rc(u, "status", True) == 0 for u in node_units(root)}
+        active = {u: rc(u, "status", True) == 0 for u in core_units(root)}
         enabled = {u: system.exists(u) and system.enabled(u) for u in active}
         old_openrc = None
         moved, changed = [], []
         services_changed = temporary_rules = created_log = False
+        stack.enter_context(projects.handoff(adding_web))
         try:
             with phase(3, 4, "Apply configuration and verify services"):
                 if issue:
@@ -4917,6 +5079,7 @@ def facts(d):
                 for u in node_units(d)
             )
     table(("Field", "Value"), details)
+    apps.details(d)
     if items:
         def _exit_label(c):
             raw = c.get("r4-exit-ss")
@@ -5056,7 +5219,6 @@ def choose(title, options, sections=None, subtitle=""):
     banner(title)
     if subtitle:
         say(subtitle)
-    keys = {key.casefold(): key for key in options}
     width = max(map(len, options))
     # Measure translated cells before choosing a layout. Short windows
     # pair adjacent options only when both labels fit without truncation.
@@ -5069,12 +5231,11 @@ def choose(title, options, sections=None, subtitle=""):
         if sections and key in sections:
             heading = ["   " + paint(x, "cyan") for x in wrap_cells(tr(sections[key]), limit - 3)]
             entries.append(("group", heading, limit))
-        tone = "muted" if key == "0" else "amber" if key == "U" else "badge"
-        button = paint(f" {key:>{width}} ", tone)
+        button = button_label(key, width, main=title == "Reality443  /  Main menu")
         parts = wrap_cells(label, max(2, limit - margin))
         row = []
         for i, part in enumerate(parts):
-            lead = "   " + button + "    " if i == 0 else " " * margin
+            lead = "   " + button if i == 0 else " " * margin
             row.append(lead + paint(part, "muted" if key == "0" else "white"))
         entries.append(("back" if key == "0" else "item", row, margin + cell_width(label)))
 
@@ -5106,6 +5267,11 @@ def choose(title, options, sections=None, subtitle=""):
     if spaces > 0:
         logline("")
     rule()
+    return read_choice(options)
+
+
+def read_choice(options):
+    keys = {key.casefold(): key for key in options}
     while True:
         key = ask(tr("Select")).casefold()
         if key in keys:
@@ -5147,8 +5313,8 @@ def wizard():
         role = choose(
             "Choose a role",
             {
-                "1": "Primary · HTTPS subscription, domain required",
-                "2": "Secondary · Individual links only",
+                "1": "Primary · Website, subscription, Miaomiaowu and Komari",
+                "2": "Secondary · Node links and optional Komari monitoring",
                 "0": "Back",
             },
         )
@@ -5163,8 +5329,9 @@ def wizard():
     if need_web:
         # Fail before collecting secrets if another service owns the site ports.
         address = bind_address()
-        check_port(address, 80)
-        check_port(address, 443)
+        if not projects.standalone():
+            check_port(address, 80)
+            check_port(address, 443)
         say(tr("Point your A or AAAA records directly to this server."))
         say(tr("Allow inbound TCP 80 and 443 plus the selected protocol ports."))
         domain = prompt_value("Full domain name", host)
@@ -5180,7 +5347,14 @@ def wizard():
             if detected else tr("Server public IP or domain")
         )
         domain = prompt_value(label, lambda raw: endpoint_host(raw or detected))
+    panels = apps.prompt_domains(domain) if role == "1" else None
     options = protocol_options(mode)
+    if panels:
+        options["panel_domains"] = panels
+    else:
+        target = apps.prompt_agent()
+        if target:
+            options["monitor"] = target
     tuning = None
     if mode != "hy2" and os.environ.get("REALITY443_NO_TUNE") != "1":
         if sys.platform.startswith("linux"):
@@ -5213,6 +5387,11 @@ def wizard():
             _format_netloc(parsed["address"], parsed["port"]),
         )
     field(tr("Domain" if need_web else "Address"), domain, "cyan")
+    if panels:
+        field("Miaomiaowu", "https://" + panels["mmw"])
+        field("Komari", "https://" + panels["komari"])
+    elif options.get("monitor"):
+        field("Primary Komari", options["monitor"][0])
     field(
         tr("Tuning"),
         ("BBR + fq / 32 MiB" if tuning == "fq" else "BBR + CAKE / 8 MiB")
@@ -5231,6 +5410,8 @@ def switch():
                 "Switching to secondary revokes the subscription and deletes all {count} secondary links. Local links stay intact."
             ).format(count=len(peers_of(root)))
         )
+        if apps.active(root):
+            say("Panel services will stop. Their local data is retained.")
         demote(root)
         ok(tr("Now secondary. The old subscription URL has expired."))
     else:
@@ -5238,7 +5419,9 @@ def switch():
             not (root / ".stopped").exists(),
             tr("Start the node with r4 repair before promoting it."),
         )
-        if not web_enabled(root) or not is_domain(domain_of(root)):
+        want_site = not web_enabled(root) or not is_domain(domain_of(root))
+        dom = domain_of(root)
+        if want_site:
             say(
                 tr(
                     "Primary mode publishes HTTPS subscriptions and requires a domain pointing to this server."
@@ -5247,13 +5430,28 @@ def switch():
             dom = prompt_value("Full domain name", lambda value: host(value) if value else "")
             if not dom:
                 return
+        # Finish all prompts before changing a secondary or publishing a feed.
+        prior_panels = apps.load(root, "panels")
+        proposed = None
+        if not prior_panels:
+            proposed = apps.prompt_domains(dom)
+            apps.check_domains(dom, proposed)
+        else:
+            apps.check_domains(dom, {k: row["domain"] for k, row in prior_panels.items()})
+        if want_site:
             change_protocol(None, None, new_domain=dom, force_web=True)
         promote(root)
         try:
             verify_feed(root)
+            if apps.active(root):
+                change_protocol(None, None, force_web=True)
+            else:
+                apps.configure_primary(proposed)
         except BaseException:
             demote(root)
             raise
+        if (root / "monitor").exists() and not (root / "monitor/paused").exists():
+            apps.disconnect()
         ok(tr("This node is now primary."))
 
 
@@ -5802,6 +6000,9 @@ def port_plan(ssh, cs, forward=None, web=None):
     for port in ssh:
         add("TCP", port, "SSH")
     if forward is not None:
+        if web:
+            add("TCP", 80, "HTTP")
+            add("TCP", 443, "HTTPS")
         for route in forward:
             for proto in ("tcp", "udp"):
                 if route[proto]:
@@ -5827,11 +6028,12 @@ def port_plan(ssh, cs, forward=None, web=None):
 
 
 def current_inputs():
+    solo = projects.standalone()
     if front_active():
-        return None, relay_records(), False
+        return None, relay_records(), solo
     if node_ready() and not (root / ".stopped").exists():
-        return clients(root), None, web_enabled(root)
-    return None, None, False
+        return clients(root), None, web_enabled(root) or solo
+    return ([] if solo else None), None, solo
 
 
 def independent_ports(entries, owned, hops):
@@ -5981,6 +6183,10 @@ def edit_manual_ports(entries, remove=False):
     plan = port_plan(ssh, *inputs)
     require(independent_ports(entries, *plan) == entries,
             tr("An automatic port cannot be edited here. Change the service instead."))
+    if not remove and node_ready():
+        for info in apps.load(root, "panels").values():
+            require(("TCP", info["port"]) not in entries,
+                    tr("Panel listeners are local only. Use the HTTPS address."))
     if not remove and node_ready() and (root / ".stopped").exists():
         # Do not reopen stopped listeners or create an exception that will
         # disappear if a subsequent attempt to start the node fails.
@@ -7472,7 +7678,11 @@ def _check_uninstall():
     # Validate every installation before stopping even the first service.
     reason = tr("Unrecognized service files. Removal stopped.")
     require(not root.is_symlink() and (not root.exists() or node_ready()), reason)
-    installed_units = [u for u in node_units(root) if system.exists(u)]
+    projects.uninstall_check()
+    installed_units = [u for u in core_units(root) if system.exists(u)]
+    if node_ready():
+        for group in ("panels", "monitor"):
+            apps.check_ownership(group)
     if node_ready():
         require(
             not (root / "domain").is_symlink()
@@ -7516,6 +7726,8 @@ def uninstall():
         )
     )
     warn(tr("Shared packages, system logs and other apps are preserved."))
+    if (root / "panels").exists():
+        warn("Uninstalling deletes both panels and their databases. Back up panel data first.")
     with phase(2, 3, "Stop services and restore network settings"):
         if node_ready():
             stop_node()
@@ -7529,6 +7741,7 @@ def uninstall():
             (guard / "managed").unlink()
             guard.rmdir()
     with phase(3, 3, "Remove managed files and service accounts"):
+        projects.remove()
         Path("/run/r4-guard-pending").unlink(missing_ok=True)
         for svc in ("r4-controller", "r4-controller-web", "r4-agent"):
             uf = system.path(svc)
@@ -7551,6 +7764,7 @@ def uninstall():
                     if (not old_web_log.is_symlink() and old_web_log.is_file()
                             and old_web_log.stat().st_uid == pwd.getpwnam("r443web").pw_uid):
                         old_web_log.unlink()
+            apps.remove_units()
             shutil.rmtree(root)
             for user in ("r443x", "r443web"):
                 remove_user(user)
@@ -7617,13 +7831,25 @@ def site_info():
     )
 
 
+def same_gallery(current, prepared):
+    if current.is_symlink() or not current.is_dir():
+        return False
+    for source in prepared.rglob("*"):
+        target = current / source.relative_to(prepared)
+        if target.is_symlink() or target.is_dir() != source.is_dir():
+            return False
+        if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
+            return False
+    return True
+
+
 def site_menu():
     site_info()
     v = choose(
         tr("Website"),
         {
             "1": tr("Import a local HTML file"),
-            "2": tr("Restore the built-in gallery"),
+            "2": tr("Restore the built-in landscape guide"),
             "0": tr("Back"),
         },
     )
@@ -7645,23 +7871,41 @@ def site_menu():
         )
         data = src.read_bytes()
     else:
-        data = SITE.encode()
+        data = None
     path = root / "www/index.html"
     require(
         path.is_file() and not path.is_symlink() and not path.parent.is_symlink(),
         tr("Invalid homepage path."),
     )
-    before = path.read_bytes()
-    try:
-        with phase(1, 2, "Install the homepage"):
-            atomic(path, data, 0o644)
-        with phase(2, 2, "Verify HTTPS and any published subscription"):
-            page(domain_of(root), 443)
-            verify_feed(root)
-    except BaseException:
-        atomic(path, before, 0o644)
-        warn(tr("Verification failed. Original homepage restored."))
-        raise
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        backup = Path(tmp) / "index.html"
+        shutil.copy2(path, backup)
+        library = path.parent / "field"
+        created = False
+        if data is None:
+            prepared = Path(tmp) / "new"
+            prepared.mkdir()
+            create_gallery(prepared, domain_of(root))
+            data = (prepared / "index.html").read_bytes()
+            if os.path.lexists(library):
+                # Never overwrite someone else's folder or edited assets.
+                require(same_gallery(library, prepared / "field"),
+                        tr("The field directory contains different files. Back it up and move it before restoring the built-in site."))
+        try:
+            with phase(1, 2, "Install the homepage"):
+                if v == "2" and not library.exists():
+                    (prepared / "field").rename(library)
+                    created = True
+                atomic(path, data, 0o644)
+            with phase(2, 2, "Verify HTTPS and any published subscription"):
+                page(domain_of(root), 443)
+                verify_feed(root)
+        except BaseException:
+            os.replace(backup, path)
+            if created:
+                library.rename(prepared / "field")
+            warn(tr("Verification failed. Original homepage restored."))
+            raise
     ok(tr("Homepage updated and verified."))
 
 
@@ -7670,6 +7914,8 @@ def action(name):
     cmd = name
     if name == "uninstall":
         return uninstall()
+    if name == "misc":
+        return projects.menu()
     if name == "security":
         return security_menu()
     if name == "relay":
@@ -7690,6 +7936,12 @@ def action(name):
     if name == "install":
         return wizard()
     require((root / "domain").is_file(), tr("Install a node first."))
+    if name == "panels":
+        return apps.menu()
+    if name == "links":
+        return apps.links()
+    if name == "pair":
+        return apps.pair()
     if name == "domain":
         return change_domain()
     if name == "refresh":
@@ -7721,6 +7973,7 @@ def action(name):
         pairs(root)
         gates(domain_of(root))
         if name == "check":
+            apps.start_agent(verify=True)
             ok("All requested checks passed.")
         else:
             require(clients(root), tr("Add a protocol first."))
@@ -7783,6 +8036,8 @@ def main_choices():
                 entries["8"] = ("stop", "Stop services and undo R4 tuning")
             if primary:
                 entries["9"] = ("peers", "Subscription and secondary links")
+            entries["P"] = ("panels", "Panels, links and monitoring")
+            entries["C"] = ("links", "Show full links for copying")
             sections[next(iter(entries))] = "Node"
             sections["S"] = "Maintenance"
             entries["S"] = ("status", "Node overview")
@@ -7807,7 +8062,8 @@ def main_choices():
     if not front_active():
         entries["R"] = ("relay", "Realm relay mode")
     if not node_ready() or front_active():
-        sections["F"] = "System"
+        sections["M"] = "System"
+    entries["M"] = ("misc", "Miscellaneous · Caddy projects")
     entries["F"] = ("security", "Firewall and Fail2ban")
     if "2" not in entries or entries["2"][0] != "help":
         entries["H"] = ("help", "Requirements and commands")
@@ -7839,12 +8095,79 @@ def network_menu():
 BACK = object()
 
 
+def node_menu(entries, sections, subtitle):
+    """Fit the address box and common actions together on a short terminal."""
+    options = {key: action[1] for key, action in entries.items()}
+    used = 0
+    try:
+        if "P" in entries or projects.standalone():
+            used = apps.address_box(root)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        warn("Configuration needs attention")
+    height = shutil.get_terminal_size((80, 24)).lines
+    width = screen_width()
+    if used and not node_ready() and not front_active():
+        subtitle = tr("Caddy · Standalone hosting")
+    if not used or height >= used + len(entries) + 13 or width < 42:
+        return choose("Reality443  /  Main menu", options, sections, subtitle)
+    # Keep destructive labels explicit even in the compact layout.
+    short = {
+        "export": "Local link", "role": "Revoke subscription" if "9" in entries else "Promote to primary",
+        "protocol": "Protocols", "check": "Run checks", "diagnose": "Diagnostics", "repair": "Start or repair",
+        "network": "Network tuning", "stop": "Stop node", "peers": "Subscriptions",
+        "panels": "Panels and Agent", "links": "Copy full links", "status": "Node overview",
+        "domain": "Change address", "site": "Website", "link-ip": "XHTTP IPv4 test",
+        "refresh": "Rebuild and restart", "relay": "Realm relay", "security": "Security",
+        "help": "Help", "lang": "Language", "uninstall": "Uninstall", "quit": "Exit",
+        "misc": "Miscellaneous",
+    }
+    version = "v" + VERSION
+    for part in wrap_cells(subtitle, width - 7):
+        space = width - 6 - cell_width(part) - len(version)
+        tail = " " * space + paint(version, "muted") if space >= 2 else ""
+        styled = paint(part, "white")
+        for status, color in (("Active", "green"), ("Stopped", "amber"), ("Service check needed", "red")):
+            text = tr(status)
+            if part.endswith(text):
+                styled = paint(part[:-len(text)], "white") + paint(text, color)
+                break
+        logline(paint(" R4 ", "badge") + "  " + styled + tail)
+    columns = 3 if width >= 74 and height - used < 5 + (len(entries) + 1) // 2 else 2
+    cell = width // columns
+    keys = list(options)
+    groups = [keys]
+    if "S" in options and height - used >= 7 + (len(keys) + 1) // 2:
+        split = keys.index("S")
+        groups = [keys[:split], keys[split:]]
+    for group in groups:
+        if len(groups) > 1:
+            text = " " + tr(sections[group[0]]) + " "
+            logline(paint("──", "rule") + paint(text, "blue") + paint("─" * (width - cell_width(text) - 2), "rule"))
+        else:
+            rule()
+        for i in range(0, len(group), columns):
+            parts = []
+            for key in group[i:i + columns]:
+                label = plain_text(tr(options[key]))
+                if cell_width(label) > cell - 7:
+                    label = tr(short.get(entries[key][0], label))
+                parts.append((button_label(key, main=True), wrap_cells(label, cell - 7)))
+            for n in range(max(len(row) for _, row in parts)):
+                line = ""
+                for button, row in parts:
+                    word = row[n] if n < len(row) else ""
+                    line += (button if n == 0 else "       ") + word
+                    line += " " * (cell - 7 - cell_width(word))
+                logline(line.rstrip())
+    rule()
+    return read_choice(options)
+
+
 def menu():
     while True:
         try:
             entries, sections, subtitle = main_choices()
-            choice = choose("Reality443  /  Main menu",
-                            {k: v[1] for k, v in entries.items()}, sections, subtitle)
+            choice = node_menu(entries, sections, subtitle)
             name = entries[choice][0]
             if name == "quit":
                 return
@@ -7856,6 +8179,10 @@ def menu():
                 if not name:
                     continue
             elif name == "uninstall":
+                if (root / "panels").exists():
+                    warn("Uninstalling deletes both panels and their databases. Back up panel data first.")
+                if projects.active():
+                    warn("Project hosting will stop. Files under /home will remain.")
                 warn("Removing credentials, subscriptions, site, certificates, Realm and R4 files. Restoring prior network settings.")
                 if choose("Uninstall R4", {"1": "Remove R4 and its data now", "0": "Back"}) != "1":
                     continue
@@ -7864,7 +8191,7 @@ def menu():
                 help_text()
             elif name == "status":
                 summary(root)
-            elif name in ("security", "peers", "relay", "protocol"):
+            elif name in ("security", "peers", "relay", "protocol", "misc"):
                 result = action(name)
             else:
                 with locked():
@@ -7888,7 +8215,7 @@ def menu():
 
 def help_text():
     banner(tr("Command reference"))
-    say("Alpine / Debian / Ubuntu / Rocky Linux · x86_64 / aarch64 · root")
+    say("Debian / Alpine Linux · x86_64 / aarch64 · root")
     say("Web nodes require a domain and TCP 80/443. IP-only secondary nodes use the chosen ports.")
     say("Enter :q in a prompt to cancel. Export links only in a private terminal.")
     table(
@@ -7899,8 +8226,12 @@ def help_text():
             ("r4 relay", tr("Realm relay")),
             ("r4 node", tr("Return to node mode")),
             ("r4 security", tr("Inbound firewall and SSH bans")),
+            ("r4 misc", "Miscellaneous · Caddy projects"),
             ("r4 uninstall", tr("Uninstall")),
             ("r4 install", tr("Setup wizard")),
+            ("r4 panels", "Panels, links and monitoring"),
+            ("r4 links", "Show full links for copying"),
+            ("r4 pair", "Create a Komari pairing link from a node token"),
             ("r4 link [N]", tr("Print one local link")),
             ("r4 link-ip", "XHTTP test link with an IPv4 endpoint"),
             ("r4 role", tr("Change role")),
@@ -7958,7 +8289,7 @@ def main(args):
     os.environ["R4_LANG"] = language
     name = args[0].lower() if args else "menu"
     if name in ("menu", "lang", "install", "node", "role", "domain", "site",
-                "security", "relay", "protocol", "peers", "export"):
+                "security", "relay", "protocol", "peers", "export", "panels", "pair", "misc"):
         _enable_line_editing()
     if name == "lang":
         require(len(args) <= 2, "Use r4 lang en, zh or ru.")
@@ -8028,9 +8359,12 @@ def main(args):
             field("Realm routes", len(relay_records()))
             return field("Realm", "Active" if front_active() and rc("r4-relay", "status") == 0 else "Stopped")
         if not node_ready():
+            if projects.standalone():
+                apps.address_box(root)
+                return field("Caddy", service_state(SITES_UNIT))
             return say("No node configuration found.")
         return summary(root)
-    if name in ("security", "peers", "relay", "protocol"):
+    if name in ("security", "peers", "relay", "protocol", "misc"):
         return action(name)
     with locked():
         action(name)

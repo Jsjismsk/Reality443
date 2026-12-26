@@ -202,4 +202,5 @@ class WebTests(unittest.TestCase):
         self.mock(m, "choose", return_value="2")
         self.mock(m, "page")
         m.site_menu()
-        self.assertEqual(self.home.read_text(), m.SITE)
+        self.assertEqual(self.home.read_bytes(), m.site_documents("site.example.org")["index.html"])
+        self.assertTrue((self.web / "field/images/tetons.webp").is_file())

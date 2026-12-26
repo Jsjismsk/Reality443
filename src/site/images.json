@@ -1,0 +1,114 @@
+{
+  "tetons": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/769E01AF-98C8-ECA3-7799030A09A7F685.jpg",
+    "credit": "NPS Photo/Tobiason",
+    "park": "grte",
+    "width": 2000,
+    "height": 1072
+  },
+  "canyon": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/6DB76AE7-D151-6009-38541DF5F185BA0F.jpg",
+    "credit": "NPS/M. Quinn",
+    "park": "grca",
+    "width": 2000,
+    "height": 1168
+  },
+  "rainier": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/3C7C68E6-1DD8-B71B-0B42E9A3C7ECA52D.jpg",
+    "credit": "NPS Photo / Emily Brouwer",
+    "park": "mora",
+    "width": 2000,
+    "height": 1333
+  },
+  "arches": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/3C7A0B2B-1DD8-B71B-0BE0E26B0740AA6B.jpg",
+    "credit": "NPS Photo",
+    "park": "arch",
+    "width": 1280,
+    "height": 854
+  },
+  "olympic": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/3C7B1A8C-1DD8-B71B-0B15D930BD8214F5.jpg",
+    "credit": "NPS Photo",
+    "park": "olym",
+    "width": 1140,
+    "height": 1520
+  },
+  "crater-lake": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/3C7B227E-1DD8-B71B-0BEECDD24771C381.jpg",
+    "credit": "NPS Photo",
+    "park": "crla",
+    "width": 1280,
+    "height": 960
+  },
+  "dunes": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/BC4ACB4C-0A6D-0188-E9A6AA1217827461.jpg",
+    "credit": "NPS/Patrick Myers",
+    "park": "grsa",
+    "width": 1280,
+    "height": 807
+  },
+  "smokies": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/3C80F1CC-1DD8-B71B-0B784AC1BCA74166.jpg",
+    "credit": "NPS Photo",
+    "park": "grsm",
+    "width": 1280,
+    "height": 850
+  },
+  "yellowstone": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/3C7D5920-1DD8-B71B-0B83F012ED802CEA.jpg",
+    "credit": "NPS/Jim Peaco",
+    "park": "yell",
+    "width": 1280,
+    "height": 853
+  },
+  "yosemite": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/3C84CAEC-1DD8-B71B-0BA0EEA50BB40F8B.jpg",
+    "credit": "NPS / Cindy Jacoby",
+    "park": "yose",
+    "width": 1280,
+    "height": 853
+  },
+  "redwood": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/CD69DD56-E050-4F4E-DDF622317D38250E.jpg",
+    "credit": "NPS Photo / Steve Olson",
+    "park": "redw",
+    "width": 1280,
+    "height": 848
+  },
+  "bryce": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/600067EF-E1B2-18B1-6120394EC23521DB.jpg",
+    "credit": "NPS Photo / Keith Moore",
+    "park": "brca",
+    "width": 1280,
+    "height": 853
+  },
+  "oxbow": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/7731FAAA-E0B0-ED7E-AF6B0510B3C67D0D.jpg",
+    "credit": "NPS Photo",
+    "park": "grte",
+    "width": 1280,
+    "height": 843
+  },
+  "shore": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/6B306966-1DD8-B71B-0B36E955A7B3205F.jpg",
+    "credit": "NPS: John Chao",
+    "park": "redw",
+    "width": 1280,
+    "height": 853
+  },
+  "moonrise": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/6D4E8EE9-CBB3-C067-D68889233F7AAF8F.jpg",
+    "credit": "NPS/M. Quinn",
+    "park": "grca",
+    "width": 1280,
+    "height": 857
+  },
+  "tenaya": {
+    "source": "https://www.nps.gov/common/uploads/structured_data/3C84C97E-1DD8-B71B-0B5DD2112C58C175.jpg",
+    "credit": "NPS",
+    "park": "yose",
+    "width": 1280,
+    "height": 848
+  }
+}

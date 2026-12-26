@@ -1,0 +1,814 @@
+"""Miaomiaowu and Komari integration for the standalone R4 manager."""
+
+import contextlib
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import shutil
+import socket
+import ssl
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+MONITOR_RUNTIME = Path(__file__).with_name("monitor_runtime.py").read_text()
+# A release lookup is made only at install time. A pinned, verified build
+# remains available if anonymous GitHub API access is rate-limited.
+PANEL_BINARIES = {
+    "mmw": ("iluobei/miaomiaowu", "v0.10.1", {
+        "amd64": "363096f7acea908634c1e0d65ce04f65538dd4a7d222b774ce4ff07671d6deeb",
+        "arm64": "c37f11fe9425644ef24d36b1e8f6f3add40b86bdcfce808f05f9e461c87feff7",
+    }),
+    "komari": ("komari-monitor/komari", "1.7.0", {
+        "amd64": "86d29588d92c0346caf2cdc90c325f4912d18d6813a5a39109769b3850bf1a4d",
+        "arm64": "adf7f25aa5c4a0d5cc35902ecfdf56bcfc472e741672942a2ed5da0241899ee8",
+    }),
+    "komari-agent": ("komari-monitor/komari-agent", "1.7.0", {
+        "amd64": "e30eb797f02c5850b6ba04d792e405ce5fb4ba12a8b0fb3d8bae7b71ed982187",
+        "arm64": "82f385e36b60916c3c480ae589cee5e72d9415b8772ff43cf29e5a73a02ca046",
+    }),
+}
+PANEL_LABEL = {"mmw": "Miaomiaowu", "komari": "Komari", "komari-agent": "Komari Agent"}
+PANEL_USER = {"mmw": "r443mmw", "komari": "r443kom", "komari-agent": "r443mon"}
+PANEL_GROUPS = {"panels": ("mmw", "komari"), "monitor": ("komari-agent",)}
+PANEL_MARKER = "\n# R4 managed panel hosts\n"
+PANEL_FILE_ERROR = "Unrecognized panel files or service. Check the R4 installation."
+PANEL_TAG = r"v?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}"
+MONITOR_INVALID = "Enter the HTTPS Komari address or a complete R4 pairing link."
+TOKEN_INVALID = "Use the node token from Komari, not the administrator password."
+
+
+class PanelServices:
+    """Use the same distro adapter, lock and ownership checks as the node."""
+
+    def __init__(self, manager):
+        self.m = manager
+
+    def require(self, value, reason=PANEL_FILE_ERROR):
+        self.m.require(value, self.m.tr(reason))
+
+    def prompt_domains(self, site, previous=None):
+        m = self.m
+        m.say("Use two distinct panel domains pointing to this server. HTTPS shares TCP 443.")
+        chosen = {}
+        for key in PANEL_GROUPS["panels"]:
+            default = previous[key]["domain"] if previous else ""
+            label = m.tr(PANEL_LABEL[key]) + " · " + m.tr("Full domain name")
+            if default:
+                label += " [" + default + "]"
+
+            def parse(value):
+                name = m.host(value or default)
+                self.require(name != site and name not in chosen.values(),
+                             "The website and both panels must use different domains.")
+                return name
+
+            chosen[key] = m.prompt_value(label, parse)
+        return chosen
+
+    def check_domains(self, site, domains, dns=True):
+        self.require(isinstance(domains, dict) and set(domains) == {"mmw", "komari"})
+        self.require(all(isinstance(value, str) and value == self.m.host(value) for value in domains.values()))
+        self.require(len({site, *domains.values()}) == 3,
+                     "The website and both panels must use different domains.")
+        self.m.projects.guard_names([site, *domains.values()])
+        if dns:
+            for key, name in domains.items():
+                self.m.field(PANEL_LABEL[key], name)
+                self.m.check_dns(name)
+
+    def release(self, key):
+        m = self.m
+        repo, pinned, hashes = PANEL_BINARIES[key]
+        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+        self.require(arch in hashes, "Supported architectures are x86_64 and aarch64.")
+        file = f"{key}-linux-{arch}"
+        url = f"https://api.github.com/repos/{repo}/releases/latest"
+        request = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json", "User-Agent": "Reality443/" + m.VERSION,
+        })
+        error = "Could not verify the official panel release or its SHA-256 digest."
+        try:
+            with urllib.request.urlopen(request, timeout=18) as response:
+                self.require(response.url == url, error)
+                body = response.read(2 * 1024**2 + 1)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+            m.warn(m.tr("Release API unavailable. Using the verified build {version}.").format(version=pinned))
+            return pinned, hashes[arch], f"https://github.com/{repo}/releases/download/{pinned}/{file}"
+        self.require(len(body) <= 2 * 1024**2, error)
+        try:
+            info = json.loads(body)
+            version = info["tag_name"]
+            self.require(info["prerelease"] is False and info["draft"] is False
+                         and re.fullmatch(PANEL_TAG, version), error)
+            def number(s):
+                return tuple(map(int, s.lstrip("v").split(".")))
+            self.require(number(version) >= number(pinned), error)
+            asset, = [a for a in info["assets"] if a["name"] == file]
+            link = f"https://github.com/{repo}/releases/download/{version}/{file}"
+            self.require(asset["browser_download_url"] == link and asset["state"] == "uploaded"
+                         and re.fullmatch("sha256:[a-f0-9]{64}", asset["digest"]), error)
+            digest = asset["digest"][7:]
+            if number(version) == number(pinned):
+                self.require(digest == hashes[arch], error)
+            return version, digest, link
+        except (TypeError, KeyError, ValueError):
+            raise RuntimeError(m.tr(error)) from None
+
+    def check_available(self, group):
+        m = self.m
+        self.require(not os.path.lexists(m.root / group))
+        for key in PANEL_GROUPS[group]:
+            unit = "r4-" + key
+            m.require(not m.system.exists(unit) and not os.path.lexists(m.system.path(unit)),
+                      m.tr("Service already exists · ") + unit)
+            m.setupuser(PANEL_USER[key])
+
+    def stage(self, d, group, *, domains=None, exclude=(), target=None):
+        m = self.m
+        path = d / group
+        path.mkdir(mode=0o755)
+        path.chmod(0o755)
+        reserved = set(exclude)
+        if group == "panels":
+            reserved.update(port for proto, port in m.manual_ports() if proto == "TCP")
+            reserved.update(m.projects.upstream_ports())
+        config = {}
+        for key in PANEL_GROUPS[group]:
+            dest = path / key
+            dest.mkdir(mode=0o755)
+            dest.chmod(0o755)
+            (dest / "work").mkdir(mode=0o700)
+            version, digest, link = self.release(key)
+            label = m.tr(PANEL_LABEL[key])
+            m.say(m.tr("Downloading and checking {app} {version}.").format(app=label, version=version))
+            m.download(link, digest, dest / "program")
+            (dest / "program").chmod(0o755)
+            info = config[key] = {"version": version, "sha256": digest}
+            if group == "panels":
+                # Local TCP ports only. Do not add these ports to the firewall.
+                port = m.random_high_port(exclude_ports=reserved)
+                m.check_port("127.0.0.1", port)
+                reserved.add(port)
+                info.update(domain=domains[key], port=port)
+                m.field(label, "127.0.0.1:" + str(port))
+            else:
+                info["endpoint"] = target[0]
+                m.text(dest / "monitor.py", MONITOR_RUNTIME, 0o644)
+                m.text(dest / "config.json", self.agent_config(target))
+        m.text(path / "managed.json", json.dumps(config, indent=2) + "\n")
+        return config
+
+    def load(self, d, group):
+        path = d / group
+        if not os.path.lexists(path):
+            return {}
+        file = path / "managed.json"
+        self.require(not path.is_symlink() and path.is_dir() and not file.is_symlink() and file.is_file()
+                     and file.stat().st_uid == os.geteuid() and not file.stat().st_mode & 0o077)
+        try:
+            config = json.loads(file.read_text())
+            self.require(isinstance(config, dict) and set(config) == set(PANEL_GROUPS[group]))
+            seen = set()
+            for key in PANEL_GROUPS[group]:
+                row = config[key]
+                self.require(re.fullmatch(PANEL_TAG, row["version"]) and re.fullmatch("[a-f0-9]{64}", row["sha256"]))
+                if group == "panels":
+                    domain, port = row["domain"], row["port"]
+                    self.require(self.m.host(domain) == domain and type(port) is int
+                                 and self.m.HIGH_PORT_MIN <= port <= self.m.HIGH_PORT_MAX
+                                 and port not in seen and domain not in seen)
+                    seen.update([port, domain])
+                else:
+                    self.require(self.parse_target(row["endpoint"]) == (row["endpoint"], ""))
+            return config
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise RuntimeError(self.m.tr(PANEL_FILE_ERROR)) from None
+
+    def active(self, d):
+        if (d / "panels").is_dir() and self.m.feed(d):
+            return self.load(d, "panels")
+        return {}
+
+    def units(self, d):
+        keys = list(self.active(d))
+        if (d / "monitor").is_dir() and not (d / "monitor/paused").exists():
+            keys.extend(self.load(d, "monitor"))
+        return ["r4-" + key for key in keys]
+
+    def unit(self, key, info):
+        m = self.m
+        group = "monitor" if key == "komari-agent" else "panels"
+        base = m.root / group / key
+        name, user = "r4-" + key, PANEL_USER[key]
+        program = base / "program"
+        args, env = "", {}
+        if key == "mmw":
+            env = {"HOST": "127.0.0.1", "PORT": str(info["port"])}
+        elif key == "komari":
+            args = f'server --listen 127.0.0.1:{info["port"]}'
+        else:
+            program = Path("/usr/bin/python3")
+            args = f'-I {base}/monitor.py'
+        work = base / "work"
+        env["HOME"] = str(work)
+        if m.system.systemd:
+            variables = "".join(f"Environment={k}={v}\n" for k, v in env.items())
+            command = (str(program) + " " + args).rstrip()
+            return f"""# Managed by Reality443
+[Unit]
+Description=Reality443 {key}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={user}
+Group={user}
+WorkingDirectory={work}
+{variables}ExecStart={command}
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths={work}
+CapabilityBoundingSet=
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
+"""
+        variables = "".join(f'export {k}="{v}"\n' for k, v in env.items())
+        return f"""#!/sbin/openrc-run
+# Managed by Reality443
+description="Reality443 {key}"
+command="{program}"
+command_args="{args}"
+command_user="{user}:{user}"
+directory="{work}"
+command_background="yes"
+pidfile="/run/{name}.pid"
+no_new_privs="yes"
+output_log="/dev/null"
+error_log="/dev/null"
+umask 077
+{variables}depend() {{
+    need net
+}}
+"""
+
+    def register(self, group, config, created, owned, files):
+        m = self.m
+        for key, info in config.items():
+            user = PANEL_USER[key]
+            m.sub(m.system.group(user))
+            created.append(user)
+            m.sub(m.system.user(user))
+            owned.append(user)
+            base = m.root / group / key
+            shutil.chown(base / "work", user=user, group=user)
+            if group == "monitor":
+                shutil.chown(base / "config.json", group=user)
+                (base / "config.json").chmod(0o640)
+            unit = m.system.path("r4-" + key)
+            m.text(unit, self.unit(key, info), 0o644 if m.system.systemd else 0o755)
+            files.append(unit)
+            m.system.restore_labels(unit, base / "program")
+
+    def check_ownership(self, group):
+        m = self.m
+        config = self.load(m.root, group)
+        for key, info in config.items():
+            base = m.root / group / key
+            path = m.system.path("r4-" + key)
+            self.require(not base.is_symlink() and not (base / "work").is_symlink()
+                         and not path.is_symlink() and path.is_file()
+                         and path.read_text() == self.unit(key, info))
+        return config
+
+    def check_binary(self, group, key, info):
+        folder = self.m.root / group / key
+        file = folder / "program"
+        self.require(self.m.verified_executable(file, info["sha256"]),
+                     "A managed panel or agent binary is missing or has changed.")
+        if group == "monitor":
+            runner, config = folder / "monitor.py", folder / "config.json"
+            self.require(runner.is_file() and not runner.is_symlink() and runner.read_text() == MONITOR_RUNTIME)
+            if (self.m.root / "monitor/paused").exists() and not os.path.lexists(config):
+                return
+            self.require(config.is_file() and not config.is_symlink() and not config.stat().st_mode & 0o037)
+            data = json.loads(config.read_text())
+            expected = self.agent_config((info["endpoint"], self.token(data.get("token", ""))))
+            self.require(data == json.loads(expected))
+
+    @staticmethod
+    def render_sites(body, config, shared):
+        if not config and not shared:
+            return body
+        # Only the loopback TLS socket accepts PROXY metadata from Xray.
+        # Caddy receives the real source address for login rate limiting.
+        opts = "        strict_sni_host on\n"
+        if shared:
+            opts += """        listener_wrappers {
+            proxy_protocol {
+                allow 127.0.0.1/32
+                fallback_policy reject
+            }
+            tls
+        }
+"""
+        body = body.replace("    servers {\n", "    servers {\n" + opts, 1)
+        if not config:
+            return body
+        body += PANEL_MARKER
+        for key in PANEL_GROUPS["panels"]:
+            name, port = config[key]["domain"], config[key]["port"]
+            site = f"https://{name}:8443 {{\n    bind 127.0.0.1" if shared else f"https://{name} {{"
+            body += f"""http://{name} {{
+    redir https://{name}{{uri}} permanent
+}}
+{site}
+    tls {{
+        issuer acme {{
+            disable_tlsalpn_challenge
+        }}
+    }}
+    header {{
+        Referrer-Policy no-referrer
+        X-Content-Type-Options nosniff
+    }}
+    reverse_proxy 127.0.0.1:{port} {{
+        header_up X-Real-IP {{http.request.remote.host}}
+        header_up -CF-Connecting-IP
+        header_up -True-Client-IP
+        header_up -Forwarded
+    }}
+}}
+"""
+        return body
+
+    def token(self, value):
+        self.require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._~-]{12,256}", value), TOKEN_INVALID)
+        return value
+
+    def parse_target(self, raw):
+        if not raw:
+            return None
+        self.require(len(raw) <= 1024 and not re.search(r"[\s\x00-\x1f\x7f\\%]", raw), MONITOR_INVALID)
+        try:
+            parsed = urllib.parse.urlsplit(raw if "://" in raw else "https://" + raw)
+            self.require(parsed.scheme == "https" and parsed.hostname and parsed.username is None
+                         and not parsed.query and parsed.path in ("", "/", "/admin", "/admin/"), MONITOR_INVALID)
+            hostname = parsed.hostname
+            try:
+                addr = ipaddress.ip_address(hostname)
+            except ValueError:
+                hostname = self.m.host(hostname)
+            else:
+                self.require(not (addr.is_multicast or addr.is_unspecified), MONITOR_INVALID)
+                hostname = str(addr)
+            port = 443 if parsed.port is None else parsed.port
+            self.require(0 < port < 65536 and not parsed.netloc.endswith(":"), MONITOR_INVALID)
+            authority = self.m._format_netloc(hostname, port)
+            if port == 443:
+                authority = authority[:-4]
+            token = ""
+            if parsed.fragment:
+                self.require(parsed.fragment.startswith("r4-token="), MONITOR_INVALID)
+                token = self.token(parsed.fragment[9:])
+            return "https://" + authority, token
+        except (ValueError, UnicodeError):
+            raise RuntimeError(self.m.tr(MONITOR_INVALID)) from None
+
+    def prompt_agent(self):
+        m = self.m
+        m.say("Optional monitoring. Paste a pairing link or enter your Komari HTTPS address.")
+        m.say("Connections use WebSocket. Remote shell and command execution are off.")
+        target = m.prompt_value("Primary Komari address, Enter to skip", self.parse_target)
+        if not target:
+            return None
+        address, token = target
+        if not token:
+            m.say("In Komari, add a server and copy its Agent token. Input is visible.")
+            token = m.prompt_value("Komari node token, Enter to skip", lambda v: self.token(v) if v else "")
+        return (address, token) if token else None
+
+    def agent_config(self, target):
+        address, token = target
+        self.require(self.parse_target(address) == (address, ""), MONITOR_INVALID)
+        return json.dumps({
+            "endpoint": address, "token": self.token(token),
+            "disable_web_ssh": True, "disable_auto_update": True, "ignore_unsafe_cert": False,
+            # Use local interface data. Avoid contacting IP lookup sites if
+            # no interface has a public address (e.g. behind a NAT).
+            "get_ip_addr_from_nic": True, "custom_ipv4": "0.0.0.0", "custom_ipv6": "::",
+        }, indent=2) + "\n"
+
+    def pair(self):
+        m = self.m
+        config = self.active(m.root)
+        self.require(config, "Install the primary panels first.")
+        m.say("In Komari, add a server and copy its Agent token. Input is visible.")
+        token = m.prompt_value("Komari node token, Enter to skip", lambda v: self.token(v) if v else "")
+        if not token:
+            return
+        m.warn("Private pairing link. Paste it only into the matching secondary node.")
+        m.logline("https://" + config["komari"]["domain"] + "/#r4-token=" + token)
+
+    @staticmethod
+    def local_only(port, uid):
+        listeners = []
+        for name in ("tcp", "tcp6"):
+            path = Path("/proc/net") / name
+            if not path.exists():
+                continue
+            for row in path.read_text().splitlines()[1:]:
+                fields = row.split()
+                if fields[3] != "0A":
+                    continue
+                ip, number = fields[1].split(":")
+                if int(number, 16) == port:
+                    listeners.append((ip, int(fields[7])))
+        return listeners == [("0100007F", uid)]
+
+    def check_site(self, key, info, public):
+        # Test the actual 443 path with the right SNI, including a shared
+        # REALITY listener. Never replace certificate verification with -k.
+        host, port = info["domain"], info["port"]
+        if public:
+            connection = http.client.HTTPSConnection(host, 443, timeout=5)
+            connection._create_connection = lambda *a, **kw: socket.create_connection(("127.0.0.1", 443), 5)
+        else:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        try:
+            connection.request("GET", "/", headers={"Host": host, "Connection": "close"})
+            response = connection.getresponse()
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.getheader("Location", "")
+                return location.startswith("/") and not location.startswith("//")
+            # MMW can intentionally return 404 after its owner enables silent mode.
+            return ((response.status == 200 and bool(response.read(1)))
+                    or (key == "mmw" and response.status == 404))
+        finally:
+            connection.close()
+
+    def wait_site(self, key, info, *, public=False):
+        m = self.m
+        uid = pwd.getpwnam(PANEL_USER[key]).pw_uid
+        until = time.monotonic() + (12 if public else 65)
+        while True:
+            try:
+                if self.local_only(info["port"], uid) and self.check_site(key, info, public):
+                    return
+            except (OSError, http.client.HTTPException):
+                pass
+            if time.monotonic() >= until or m.rc("r4-" + key, "status") != 0:
+                raise RuntimeError(m.tr("Panel check failed for {app}. Check DNS, service status and port 443.").format(
+                    app=m.tr(PANEL_LABEL[key])))
+            time.sleep(0.5)
+
+    def start_panels(self, config):
+        m = self.m
+        if config:
+            self.check_ownership("panels")
+        for key, info in config.items():
+            name = "r4-" + key
+            if m.rc(name, "status") != 0:
+                self.check_binary("panels", key, info)
+                m.check_port("127.0.0.1", info["port"])
+                m.say(m.tr("Starting {app} on loopback.").format(app=m.tr(PANEL_LABEL[key])))
+                m.require(m.rc(name, "start") == 0, m.tr("Could not start ") + name)
+            self.wait_site(key, info)
+
+    def check_panels(self):
+        m = self.m
+        for key, info in self.active(m.root).items():
+            m.check_redirect(info["domain"])
+            self.wait_site(key, info, public=True)
+            m.ok(m.tr(PANEL_LABEL[key]) + " · https://" + info["domain"])
+
+    def agent_state(self):
+        m = self.m
+        if not (m.root / "monitor").exists() or (m.root / "monitor/paused").exists():
+            return "Off"
+        if m.rc("r4-komari-agent", "status") != 0:
+            return "Stopped"
+        path = m.root / "monitor/komari-agent/work/connection"
+        try:
+            if not path.is_symlink() and path.is_file() and path.stat().st_size < 32:
+                return {"connected": "WebSocket connected", "fallback": "HTTP fallback",
+                        "rejected": "Token rejected"}.get(
+                    path.read_text(), "Connecting")
+        except (OSError, UnicodeError):
+            pass
+        return "Connecting"
+
+    def start_agent(self, *, verify=False):
+        m = self.m
+        name = "r4-komari-agent"
+        if not (m.root / "monitor").exists() or (m.root / "monitor/paused").exists():
+            return
+        info = self.check_ownership("monitor")["komari-agent"]
+        if m.rc(name, "status") != 0:
+            self.check_binary("monitor", "komari-agent", info)
+            (m.root / "monitor/komari-agent/work/connection").unlink(missing_ok=True)
+            m.require(m.rc(name, "start") == 0, m.tr("Could not start ") + name)
+        if verify:
+            m.say("Verifying the WebSocket connection to Komari.")
+            with m.busy("Connecting to Komari"):
+                end = time.monotonic() + 35
+                while time.monotonic() < end:
+                    state = self.agent_state()
+                    if state == "WebSocket connected":
+                        return
+                    if state in ("Stopped", "Token rejected"):
+                        break
+                    time.sleep(0.5)
+            raise RuntimeError(m.tr("Komari did not confirm a WebSocket connection. Check the address, TLS and node token."))
+
+    @contextlib.contextmanager
+    def provision(self, group, **options):
+        """Stage a new service group and undo only the resources we created."""
+        m = self.m
+        self.check_available(group)
+        created, owned, files = [], [], []
+        with tempfile.TemporaryDirectory(dir=m.root) as tmp:
+            d = Path(tmp)
+            config = self.stage(d, group, **options)
+            (d / group).rename(m.root / group)
+            try:
+                self.register(group, config, created, owned, files)
+                m.system.reload()
+                yield
+            except BaseException:
+                for path in reversed(files):
+                    key = path.name.removesuffix(".service")
+                    m.forget(key)
+                    path.unlink()
+                for user in reversed(owned):
+                    m.sub(m.system.remove(user))
+                for user in reversed(created):
+                    m.sub(m.system.remove(user, True))
+                (m.root / group).rename(d / group)
+                m.system.reload()
+                raise
+
+    def connect(self, target):
+        m = self.m
+        name = "r4-komari-agent"
+        path = m.root / "monitor"
+        with contextlib.ExitStack() as stack:
+            if not path.exists():
+                stack.enter_context(self.provision("monitor", target=target))
+                self.start_agent(verify=True)
+                m.sub(m.system.boot(name, True))
+            else:
+                config = self.check_ownership("monitor")
+                key = "komari-agent"
+                self.check_binary("monitor", key, config[key])
+                files = [path / "managed.json", path / key / "config.json", path / "paused"]
+                backups = m._stage_node_backups(files, stack)
+                active, boot = m.rc(name, "status") == 0, m.system.enabled(name)
+                try:
+                    if m.must_stop(name):
+                        m.require(m.rc(name, "stop") == 0, m.tr("Could not stop ") + name)
+                    config[key]["endpoint"] = target[0]
+                    m.atomic(files[0], (json.dumps(config, indent=2) + "\n").encode())
+                    m.atomic(files[1], self.agent_config(target).encode(), 0o640, PANEL_USER[key])
+                    files[2].unlink(missing_ok=True)
+                    self.start_agent(verify=True)
+                    if not boot:
+                        m.sub(m.system.boot(name, True))
+                except BaseException:
+                    if m.must_stop(name):
+                        m.rc(name, "stop")
+                    for p in files:
+                        if p in backups:
+                            os.replace(backups[p], p)
+                        else:
+                            p.unlink(missing_ok=True)
+                    m.restore_services({name: active}, {name: boot})
+                    raise
+        m.ok("Komari Agent is connected. No inbound monitoring port is required.")
+
+    def disconnect(self):
+        m = self.m
+        self.check_ownership("monitor")
+        m.forget("r4-komari-agent")
+        m.atomic(m.root / "monitor/paused", b"1")
+        # The node can subsequently be paired using a new token.
+        (m.root / "monitor/komari-agent/config.json").unlink(missing_ok=True)
+        m.ok("Agent stopped and its local token removed. Revoke the node in Komari if needed.")
+
+    def remove_units(self):
+        m = self.m
+        for group in PANEL_GROUPS:
+            for key in self.check_ownership(group):
+                unit = "r4-" + key
+                m.forget(unit)
+                m.system.path(unit).unlink()
+                Path("/run", unit + ".pid").unlink(missing_ok=True)
+                m.remove_user(PANEL_USER[key])
+
+    @contextlib.contextmanager
+    def detach(self, d):
+        """Revoke public routes on demotion, preserving both applications' data."""
+        m = self.m
+        if d != m.root or not (d / "panels").exists():
+            yield
+            return
+        config = self.check_ownership("panels")
+        units = ["r4-" + key for key in config]
+        web = "r443-web"
+        files = [d / "Caddyfile", d / "caddy.json"]
+        with contextlib.ExitStack() as stack:
+            backup = m._stage_node_backups(files, stack)
+            work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=d)))
+            base, marker, _ = files[0].read_text().partition(PANEL_MARKER)
+            if not marker:
+                # Promotion failed before it could activate the new Caddyfile.
+                for unit in units:
+                    m.forget(unit)
+                yield
+                return
+            m.text(work / "Caddyfile", base)
+            m.prepare_caddy(work, d / "caddy")
+            active = {unit: m.rc(unit, "status") == 0 for unit in units}
+            enabled = {unit: m.system.enabled(unit) for unit in units}
+            running = m.rc(web, "status") == 0
+            try:
+                for p in files:
+                    m.atomic(p, (work / p.name).read_bytes(), 0o640, "r443web")
+                if running:
+                    m.require(m.rc(web, "restart") == 0, m.tr("Caddy failed to start. Run r4 diagnose."))
+                    m.waitweb(m.domain_of(d), m.webport(), 15)
+                for unit in units:
+                    m.forget(unit)
+                yield
+            except BaseException:
+                for p, old in backup.items():
+                    os.replace(old, p)
+                m.restore_services({s: flag and m.rc(s, "status") != 0 for s, flag in active.items()}, enabled)
+                if running:
+                    m.rc(web, "restart")
+                raise
+
+    def configure_primary(self, domains=None):
+        m = self.m
+        site = m.domain_of(m.root)
+        config = self.active(m.root)
+        if domains is None:
+            domains = self.prompt_domains(site, config)
+            self.check_domains(site, domains)
+        if config and all(domains[key] == value["domain"] for key, value in config.items()):
+            return m.say("No changes.")
+        if not config:
+            with self.provision("panels", domains=domains, exclude={c["port"] for c in m.clients(m.root)}):
+                m.change_protocol(None, None, force_web=True)
+        else:
+            path = m.root / "panels/managed.json"
+            with contextlib.ExitStack() as stack:
+                saved = m._stage_node_backups([path], stack)
+                for key, name in domains.items():
+                    config[key]["domain"] = name
+                try:
+                    m.atomic(path, (json.dumps(config, indent=2) + "\n").encode())
+                    m.change_protocol(None, None, force_web=True)
+                except BaseException:
+                    os.replace(saved[path], path)
+                    raise
+        self.first_run_note()
+
+    def first_run_note(self):
+        self.m.say("Open each panel to complete its own setup. For private monitoring, turn on Private Site in Komari.")
+
+    def details(self, d):
+        m = self.m
+        rows = []
+        for key, item in self.active(d).items():
+            rows.append((PANEL_LABEL[key], item["version"], "127.0.0.1:" + str(item["port"])))
+        if rows:
+            m.table(("Panel", "Version", "Local listener"), rows)
+        if (d / "monitor").is_dir():
+            m.field("Komari Agent", self.agent_state())
+
+    def address_rows(self, d):
+        m = self.m
+        rows = []
+        if not m.node_ready() or m.front_active():
+            return [(m.tr("Static website" if item["kind"] == "static" else "Reverse proxy"),
+                     "https://" + item["domain"]) for item in m.projects.active()]
+        if m.web_enabled(d):
+            rows.append((m.tr("Website URL"), "https://" + m.domain_of(d)))
+        for key, entry in self.active(d).items():
+            rows.append((m.tr(PANEL_LABEL[key]), "https://" + entry["domain"]))
+        if (d / "monitor").is_dir() and not (d / "monitor/paused").exists():
+            rows.append((m.tr("Primary Komari"), self.load(d, "monitor")["komari-agent"]["endpoint"]))
+        for item in m.projects.active():
+            rows.append((m.tr("Static website" if item["kind"] == "static" else "Reverse proxy"),
+                         "https://" + item["domain"]))
+        for i, client in enumerate(m.clients(d), 1):
+            kind = m.profile(client)
+            if kind in ("xhttp-x25519", "xhttp-mlkem"):
+                label = "XHTTP + REALITY"
+            elif kind in ("x25519", "mlkem"):
+                label = "VLESS + REALITY"
+            else:
+                label = {"hy2": "HY2", "xhttp": "XHTTP · TLS"}.get(kind, m.LABELS[kind])
+            rows.append((f"{i}  {label}", m._format_netloc(*m._export_endpoint(client))))
+        return rows
+
+    def address_box(self, d):
+        m = self.m
+        rows = self.address_rows(d)
+        if not rows:
+            return 0
+        w = m.screen_width()
+        if m.sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
+            rows = [("↗  " + label if addr.startswith("https://") else "◇  " + label, addr)
+                    for label, addr in rows]
+        label_width = max(m.cell_width(label) for label, _ in rows)
+        top = m.tr("Addresses")
+        title = (" " + top + " ") if m.cell_width(top) + 4 <= w else ""
+        line = lambda s: m.paint(s, "rule")
+        hint = " " + m.tr("C · Full links" if m.node_ready() and not m.front_active() else "M · Manage sites") + " "
+        if w - m.cell_width(title + hint) < 10:
+            hint = ""
+        m.logline(line("╭─") + m.paint(title, "cyan") +
+                  line("─" * (w - m.cell_width(title + hint) - 4)) + m.paint(hint, "purple") + line("─╮"))
+        count = 2
+        for label, address in rows:
+            width = m.cell_width(label)
+            if label_width + 6 + len(address) <= w:
+                text = m.paint(label, "white") + " " * (label_width + 2 - width)
+                text += m.paint(address, "cyan") + " " * (w - label_width - 6 - len(address))
+                m.logline(line("│ ") + text + line(" │"))
+                count += 1
+            else:
+                for part in m.wrap_cells(label, w - 4):
+                    m.logline(line("│ ") + part + " " * (w - 4 - m.cell_width(part)) + line(" │"))
+                    count += 1
+                # Long addresses remain one copyable string, even on a
+                # narrow terminal. Let the terminal itself soft-wrap them.
+                if len(address) > w - 4:
+                    m.logline(m.paint(address, "cyan"))
+                else:
+                    m.logline(line("│ ") + m.paint(address.ljust(w - 4), "cyan") + line(" │"))
+                count += 1
+        m.logline(line("╰" + "─" * (w - 2) + "╯"))
+        return count
+
+    def links(self):
+        m = self.m
+        self.address_box(m.root)
+        m.warn("Copy these links privately. They include credentials.")
+        if m.feed(m.root):
+            m.logline(m.tr("Subscription"))
+            m.logline(m.subscription(m.root))
+        for i, client in enumerate(m.clients(m.root), 1):
+            m.logline(f"{i}  " + m.plain_text(client["name"]))
+            m.logline(m.link_for(client))
+
+    def menu(self):
+        m = self.m
+        primary = bool(m.feed(m.root))
+        self.address_box(m.root)
+        self.details(m.root)
+        options = {"1": "Show full links for copying"}
+        if not (m.root / ".stopped").exists():
+            if primary:
+                if self.active(m.root):
+                    options["2"] = "Create a Komari pairing link from a node token"
+                    options["3"] = "Change the two panel domains"
+                else:
+                    options["3"] = "Install Miaomiaowu and Komari"
+            else:
+                options["2"] = "Connect or replace the Komari Agent"
+                if (m.root / "monitor").exists() and not (m.root / "monitor/paused").exists():
+                    options["3"] = "Disconnect Komari Agent"
+        op = m.choose("Panels and addresses", {**options, "0": "Back"})
+        if op == "1":
+            return self.links()
+        if op == "2":
+            if primary:
+                return self.pair()
+            target = self.prompt_agent()
+            if target:
+                return self.connect(target)
+        if op == "3":
+            if primary:
+                return self.configure_primary()
+            return self.disconnect()
+        return m.BACK

@@ -1,0 +1,406 @@
+{
+  "guides": [
+    {
+      "key": "tetons",
+      "title": "Grand Teton",
+      "place": "Wyoming",
+      "terrain": "Mountains",
+      "caption": "Autumn along the eastern front of the Teton Range.",
+      "alt": "Sunlight falls across a line of yellow trees below jagged peaks and a blue sky.",
+      "hook": "Why the Teton Range rises so abruptly from Jackson Hole, with hardly a foothill in between.",
+      "subtitle": "A mountain front with no preamble",
+      "body": [
+        "Start with the bottom of the photograph. A strip of meadow, a line of trees, then a wall of stone. In many western valleys, the distance between pasture and peak is filled by a long succession of foothills. Here the eye makes the journey in a single jump.",
+        "The break in the landscape follows the Teton fault. Over millions of years, repeated movement has lifted the range relative to the valley of Jackson Hole. The valley side has dropped, collecting sediment that hides a portion of the difference in height. The rocks on the skyline have a history far older than the mountains they now form.",
+        "Ice gave that long edge its interruptions. Glaciers flowed out of the high country and pushed ridges of loose rock into the valley. Water now fills a chain of basins at the mouths of those canyons. Seen from above, the lakes trace the foot of the range almost as clearly as the peaks trace the sky."
+      ],
+      "look": "Follow the tops of the trees from left to right. Their nearly level edge gives the eye a ruler for measuring the height of the mountains.",
+      "sources": [
+        [
+          "Geologic Activity",
+          "https://www.nps.gov/grte/learn/nature/geology.htm"
+        ],
+        [
+          "Teton Fault",
+          "https://www.nps.gov/grte/learn/nature/faults.htm"
+        ],
+        [
+          "Glaciers & Glacial Features",
+          "https://www.nps.gov/grte/learn/nature/glaciers.htm"
+        ]
+      ],
+      "related": [
+        "yosemite",
+        "rainier"
+      ]
+    },
+    {
+      "key": "canyon",
+      "title": "Grand Canyon",
+      "place": "Arizona",
+      "terrain": "Canyons",
+      "caption": "Winter weather moves through the canyon below Hermit Road on the South Rim.",
+      "alt": "A sunlit promontory rises through low, silver clouds above a deep blue gorge.",
+      "hook": "Read the cliffs, terraces and slopes of the Colorado Plateau in a single winter view.",
+      "subtitle": "The staircase below the rim",
+      "body": [
+        "Clouds do a curious favor for the eye at the Grand Canyon. On a clear day the terrain can run together, one red wall behind another. A bank of cloud slips into the gaps and suddenly a distant ridge becomes a separate object.",
+        "Follow one of the strong horizontal lines across the picture. The ledge may disappear around a bend and reappear on the other side of a side canyon. Once, the rock between those two points was continuous. The Colorado River and its tributaries have carried away the material that joined them.",
+        "Different layers surrender at different rates. Resistant sandstone and limestone can hold a steep face. Softer shale tends to weather back into a slope, leaving a platform beneath the next cliff. The rhythm repeats all the way down. Even where the river is out of sight, its tributaries have drawn its branching pattern into the walls."
+      ],
+      "look": "Pick one bright band and trace it behind a foreground ridge. Where would it meet the wall on the other side?",
+      "sources": [
+        [
+          "Geologic Formations",
+          "https://www.nps.gov/grca/learn/nature/geologicformations.htm"
+        ]
+      ],
+      "related": [
+        "bryce",
+        "arches"
+      ]
+    },
+    {
+      "key": "rainier",
+      "title": "Mount Rainier",
+      "place": "Washington",
+      "terrain": "Mountains",
+      "caption": "Sunset on Mount Rainier from the direction of Gobblers Knob.",
+      "alt": "The summit of Mount Rainier catches pink evening light above a dark forested ridge.",
+      "hook": "Snow and ice reveal the contours of a volcano built layer by layer in the Cascades.",
+      "subtitle": "The last light on the mountain",
+      "body": [
+        "In the last minutes of daylight a ridge can look like a sheet of black paper held against the sky. Beyond it, light still reaches the summit of Mount Rainier. The contrast makes a remarkably good drawing of the mountain’s profile.",
+        "This is a stratovolcano, built through repeated eruptions that left lava and broken volcanic material on top of earlier deposits. The cone stands on a much older landscape. Ridges on the outskirts of the mountain preserve pieces of that earlier history, including rocks that formed beneath the surface and came into view as the land above wore away.",
+        "Ice has cut into the cone from several directions. From a distance the pale areas can look like a continuous snowfield. Look again and dark ribs of rock divide the white surface into distinct paths. Those paths lead downhill toward valleys where water carries sediment away from the volcano."
+      ],
+      "look": "Find the point where warm light gives way to cool shadow. It bends across the ice and makes the shallow hollows easier to see.",
+      "sources": [
+        [
+          "Geologic Formations",
+          "https://www.nps.gov/mora/learn/nature/geologicformations.htm"
+        ],
+        [
+          "Volcanoes",
+          "https://www.nps.gov/mora/learn/nature/volcanoes.htm"
+        ]
+      ],
+      "related": [
+        "tetons",
+        "crater-lake"
+      ]
+    },
+    {
+      "key": "arches",
+      "title": "Arches",
+      "place": "Utah",
+      "terrain": "Canyons",
+      "caption": "Delicate Arch at the edge of a sandstone basin.",
+      "alt": "A freestanding sandstone arch glows orange in low sunlight above a smooth rock slope.",
+      "hook": "How a fracture in a sandstone wall becomes a window in the Utah desert.",
+      "subtitle": "Before the opening, a wall",
+      "body": [
+        "An arch is easiest to recognize by the empty space beneath it. To work out how it got there, look first at the solid stone to either side. The two legs of Delicate Arch still suggest the narrow wall from which they emerged.",
+        "Much of the sandstone here began as sand in ancient dunes. Far below it lay a thick deposit of salt. As the salt shifted under the weight of the overlying layers, the rock above bent and fractured. Water worked into the cracks. Over time the gaps widened, leaving long, thin walls known as fins.",
+        "In places, parts of a fin weathered through while a stronger span remained above. A small opening can grow as grains loosen and blocks fall away. An arch is a brief arrangement on a geological clock. Its shape records both the strength of the remaining rock and the steady removal of its neighbors."
+      ],
+      "look": "Compare the two feet of the arch. One is broad and the other narrow, so the opening appears to lean even when the horizon is level.",
+      "sources": [
+        [
+          "Arches",
+          "https://www.nps.gov/arch/learn/nature/arches.htm"
+        ],
+        [
+          "Geologic Formations",
+          "https://www.nps.gov/arch/learn/nature/geologicformations.htm"
+        ]
+      ],
+      "related": [
+        "bryce",
+        "dunes"
+      ]
+    },
+    {
+      "key": "olympic",
+      "title": "Olympic",
+      "place": "Washington",
+      "terrain": "Forests",
+      "caption": "Ferns and mosses under the canopy of a temperate rain forest.",
+      "alt": "Dark tree trunks rise from a dense carpet of emerald ferns in a Washington rain forest.",
+      "hook": "A fallen tree can leave a straight line of living trees long after the log has disappeared.",
+      "subtitle": "A forest built on fallen wood",
+      "body": [
+        "Look past the nearest fern. There are broad trunks, fine upright stems and heavy branches edged with moss. The forest floor seems to have very little room left for a tree to begin.",
+        "On the wet western side of the Olympic Peninsula, a fallen trunk can provide just that space. A seed lands on soft wood above the crowded ground. As the log holds moisture and slowly decays, the seedling sends roots down around its sides. Several young trees may take hold along the same trunk.",
+        "Decades later, the supporting wood has almost vanished. The new trees stand in a row, their roots arching over a space the shape of the old log. A feature that looks almost too orderly to be natural can mark the resting place of a single fallen tree. Foresters call it a nurse log."
+      ],
+      "look": "Look for repeated vertical lines in the distance. Then look for the low horizontal forms beneath them that make a second level of the forest floor.",
+      "sources": [
+        [
+          "Temperate Rain Forests",
+          "https://www.nps.gov/olym/learn/nature/temperate-rain-forests.htm"
+        ]
+      ],
+      "related": [
+        "redwood",
+        "smokies"
+      ]
+    },
+    {
+      "key": "crater-lake",
+      "title": "Crater Lake",
+      "place": "Oregon",
+      "terrain": "Water",
+      "caption": "Wizard Island and the lake basin from Discovery Point.",
+      "alt": "A dark volcanic island sits in deep blue water, surrounded by the cliffs of a caldera.",
+      "hook": "The small cone in Oregon’s blue lake belongs to a later chapter of the volcano.",
+      "subtitle": "An island younger than its shore",
+      "body": [
+        "The eye goes straight to Wizard Island. A wooded cone with a small hollow at the top, it looks like a miniature version of the mountain that once stood here. The much larger outline of that mountain is harder to imagine.",
+        "About 7,700 years ago, a major eruption removed a great volume of magma from beneath Mount Mazama. The summit collapsed into the space left below it. The resulting basin, called a caldera, is bounded by the steep walls that form the rim of Crater Lake.",
+        "Volcanism continued inside the basin. One of the younger vents built the cone we see today. Rain and snow accumulated as the caldera filled, covering much of the new volcanic terrain. Only the upper part of Wizard Island rises above the water. The lake surface gives us an unusually precise horizontal line across a landscape of steep slopes."
+      ],
+      "look": "Trace the far rim, then trace the island’s shoreline. The two outlines mark volcanic events separated in time.",
+      "sources": [
+        [
+          "Crater Lake",
+          "https://www.nps.gov/crla/learn/nature/crater-lake.htm"
+        ]
+      ],
+      "related": [
+        "rainier",
+        "yellowstone"
+      ]
+    },
+    {
+      "key": "dunes",
+      "title": "Great Sand Dunes",
+      "place": "Colorado",
+      "terrain": "Desert",
+      "caption": "Evening light crosses the dunefield below the Sangre de Cristo Mountains.",
+      "alt": "A shadow falls across a series of golden dunes beneath snow-streaked mountains.",
+      "hook": "Creeks carry sand out of the mountains. Valley winds bring it back to the dunes.",
+      "subtitle": "The return journey of a grain of sand",
+      "body": [
+        "At the eastern edge of the San Luis Valley, grassland gives way to a broad slope of sand. Behind the dunes rise the Sangre de Cristo Mountains. From this angle the two landscapes seem to share a single set of ridges.",
+        "The valley supplies sand from several sources, including deposits left by ancient lakes. Prevailing winds drive grains toward a bend in the mountain front. Winds blowing back from the mountains can reverse the shape of a dune crest. The folds we see from far away are the result of a contest between those directions.",
+        "Water takes a turn as well. Medano and Sand Creeks pick up grains along the margins of the dunefield and transport them toward the valley. When the channels dry, the wind can lift the sand again. That return trip helps explain why so much loose material has stayed in this particular pocket of Colorado."
+      ],
+      "look": "Compare the dark sides of the nearest dunes. Their sharp edges belong to the crests, while the long soft shadows describe the basins between them.",
+      "sources": [
+        [
+          "Geology",
+          "https://www.nps.gov/grsa/learn/nature/geology.htm"
+        ],
+        [
+          "Dune Types",
+          "https://www.nps.gov/grsa/learn/nature/dune-types.htm"
+        ]
+      ],
+      "related": [
+        "arches",
+        "tetons"
+      ]
+    },
+    {
+      "key": "smokies",
+      "title": "Great Smoky Mountains",
+      "place": "Tennessee & North Carolina",
+      "terrain": "Forests",
+      "caption": "Fall color along the high country near Newfound Gap.",
+      "alt": "Orange and gold hardwoods emerge from mist on a densely forested mountain slope.",
+      "hook": "Follow autumn as it passes through the different elevations of the southern Appalachians.",
+      "subtitle": "A season that travels downhill",
+      "body": [
+        "On a misty morning, fall color can look like a collection of individual trees. One crown turns gold while a neighboring tree stays green. A gust of wind shifts the fog and a whole ridge comes into view.",
+        "Elevation gives the season a larger pattern. In the Great Smoky Mountains, cooler conditions arrive first in the high country. Over the following weeks, the most conspicuous color generally moves toward lower slopes and valleys. The exact timing shifts with the weather and with the mixture of trees growing at each height.",
+        "A photograph made near a mountain gap can hold several stages of the season in the same frame. Dark evergreens remain among the brighter hardwoods. Mist lowers the contrast of the trees farther away, letting a single stand of yellow leaves carry the foreground. It is a good reason to look closely at the spaces between ridges."
+      ],
+      "look": "Cover the brightest leaves with your hand for a moment. Notice how many different shades of green remain behind them.",
+      "sources": [
+        [
+          "Fall Colors",
+          "https://www.nps.gov/grsm/planyourvisit/fallcolor.htm"
+        ]
+      ],
+      "related": [
+        "olympic",
+        "redwood"
+      ]
+    },
+    {
+      "key": "yellowstone",
+      "title": "Yellowstone",
+      "place": "Wyoming",
+      "terrain": "Water",
+      "caption": "The colorful margins of Grand Prismatic Spring in Midway Geyser Basin.",
+      "alt": "Threads of orange and rust extend from the turquoise edge of a hot spring.",
+      "hook": "The bands along a hot spring’s edge mark changes in the conditions for microscopic life.",
+      "subtitle": "A shoreline measured in degrees",
+      "body": [
+        "Seen close to its edge, Grand Prismatic Spring resembles a branching river delta. Small channels fan out across the ground. Their margins shift from yellow to orange and deep rust as water moves away from the spring.",
+        "The water rises through a system of underground passages heated by volcanic activity. In a hot spring, water can circulate to the surface and release heat. The narrow plumbing of a geyser can instead trap pressure until an eruption pushes water and steam into the air.",
+        "Where the spring cools, communities of heat-loving microorganisms form conspicuous mats. Different communities flourish at different temperatures. Their pigments account for many of the colors around the pool, and the pattern changes with conditions. In a single image, a broad band of orange can represent an immense number of living things too small to distinguish individually."
+      ],
+      "look": "Follow a narrow channel away from the blue water. Note how the colors change as the channel divides and the water spreads out.",
+      "sources": [
+        [
+          "Grand Prismatic Spring",
+          "https://www.nps.gov/places/000/grand-prismatic-spring.htm"
+        ],
+        [
+          "Life in Extreme Heat",
+          "https://www.nps.gov/yell/learn/nature/life-in-extreme-heat.htm"
+        ]
+      ],
+      "related": [
+        "crater-lake",
+        "canyon"
+      ]
+    },
+    {
+      "key": "yosemite",
+      "title": "Yosemite",
+      "place": "California",
+      "terrain": "Mountains",
+      "caption": "Yosemite Valley from Tunnel View, looking toward the high country.",
+      "alt": "A pine-covered valley floor stretches between granite walls under a silver sky.",
+      "hook": "The broad floor of Yosemite Valley preserves the different work of rivers and glaciers.",
+      "subtitle": "A valley seen in cross section",
+      "body": [
+        "Tunnel View looks straight up Yosemite Valley. The forest makes a dark, almost level floor between two pale granite walls. Farther back, the crests overlap until the valley seems to close.",
+        "Long before the great glaciers arrived, running water had cut a path through the Sierra Nevada. As the range rose and tilted, streams flowing west cut deeper. Later, thick ice followed the existing valleys. With its weight pressing against both the bed and the sides, a glacier could widen as well as deepen the channel.",
+        "Smaller tributary glaciers could not excavate their valleys to the same depth as the ice in the main channel. When the ice withdrew, some side valleys ended high above the floor. Water now drops from those suspended edges in a series of falls. The broad trough and the narrow ribbons of falling water tell parts of the same story."
+      ],
+      "look": "Start at the forest canopy in the foreground and draw an imaginary line up each wall. The wide curve between them is the signature of moving ice.",
+      "sources": [
+        [
+          "Geology",
+          "https://www.nps.gov/yose/learn/nature/geology.htm"
+        ],
+        [
+          "Natural Features & Ecosystems",
+          "https://www.nps.gov/yose/learn/nature/naturalfeaturesandecosystems.htm"
+        ]
+      ],
+      "related": [
+        "tetons",
+        "rainier"
+      ]
+    },
+    {
+      "key": "redwood",
+      "title": "Redwood",
+      "place": "California",
+      "terrain": "Forests",
+      "caption": "The coast redwood canopy, seen from the fern-covered forest floor.",
+      "alt": "Redwood trunks converge high above a circle of green ferns and sunlit leaves.",
+      "hook": "How summer fog carries Pacific moisture into the coast redwood canopy.",
+      "subtitle": "Rain under a clear forecast",
+      "body": [
+        "Under a coast redwood, the distance to the sky can be hard to judge. The trunks narrow into a small patch of light. Much of the life of the canopy takes place out of sight from the forest floor.",
+        "Summer brings a useful visitor to this part of northern California. As land inland grows warm, cool ocean fog can move through the coastal forest. Droplets collect on needles and branches. Some join together until they are heavy enough to fall, bringing a little water to the ground during the drier part of the year.",
+        "Fog also cools the forest, slowing the loss of moisture. That influence is one reason the Pacific belongs in a picture of redwoods even when the sea itself is hidden behind miles of trees. In the photograph, look at the many layers between a drop of water arriving at the top of the canopy and the ferns below."
+      ],
+      "look": "Look at the trunks near the edges of the picture. Their apparent lean gives away the position of the camera, pointed almost straight up.",
+      "sources": [
+        [
+          "About the Trees",
+          "https://www.nps.gov/redw/learn/nature/about-the-trees.htm"
+        ]
+      ],
+      "related": [
+        "olympic",
+        "smokies"
+      ]
+    },
+    {
+      "key": "bryce",
+      "title": "Bryce Canyon",
+      "place": "Utah",
+      "terrain": "Canyons",
+      "caption": "Snow picks out the edges of the Bryce Amphitheater at sunrise.",
+      "alt": "Pink and orange rock spires rise above bright snow and blue morning shadows.",
+      "hook": "Winter brings the small, repeated movements that help divide a cliff into slender towers.",
+      "subtitle": "The slow opening of a crack",
+      "body": [
+        "Fresh snow draws white lines along the ledges at Bryce Canyon. It also settles into the gaps between the spires. Against the orange rock, those gaps are almost as easy to read as the towers themselves.",
+        "Layers of sediment accumulated here in a much earlier landscape of lakes and floodplains. Uplift carried them high above their place of formation. Fractures in the exposed rock gave water a way in. When water freezes inside a crack, it expands. Repeated cycles can prise the rock apart a little at a time.",
+        "Broad walls narrow into fins. Openings form in some of the fins, and when their roofs give way, isolated columns can remain. These are the hoodoos of Bryce Canyon. Differences in the resistance of each layer help produce the shelves, narrow waists and wide caps that make each column distinct."
+      ],
+      "look": "Compare a tower with the unbroken wall behind it. A band of the same color at the same height can connect the two across empty space.",
+      "sources": [
+        [
+          "Hoodoos",
+          "https://www.nps.gov/brca/learn/nature/hoodoos.htm"
+        ]
+      ],
+      "related": [
+        "arches",
+        "canyon"
+      ]
+    }
+  ],
+  "essays": [
+    {
+      "key": "river-bend",
+      "image": "oxbow",
+      "title": "The quiet side of a river bend",
+      "hook": "An exercise in reading still water at Oxbow Bend in Wyoming.",
+      "alt": "A quiet bend of the Snake River with distant mountains and trees along its banks.",
+      "subtitle": "Start at the waterline",
+      "body": [
+        "Mount Moran is the obvious subject in a photograph of Oxbow Bend. Try hiding the mountains for a minute. A second composition appears in the lower half of the frame, where the bend of the Snake River makes a long, pale shape between two dark banks.",
+        "On the near side of the water, the edge is easy to follow. Grass and shrubs give it a rough outline. Across the bend the trees read as a single mass. That change in texture gives the eye a sense of distance even without a familiar object to measure.",
+        "Now bring the mountains back into the picture. The lower slopes seem to meet the trees at the far edge of the river. From this angle the intervening ground is nearly invisible. A long distance has been compressed into a thin line of green.",
+        "Try the same exercise with the view of Tenaya Lake below. Water gives both photographs a quiet center. In Wyoming the banks guide the eye sideways. In California the walls of the basin pull it back toward the horizon."
+      ],
+      "related": [
+        "tetons",
+        "yosemite"
+      ],
+      "second": "tenaya",
+      "secondAlt": "Evening color over Tenaya Lake, high in the Sierra Nevada."
+    },
+    {
+      "key": "coastal-forest",
+      "image": "shore",
+      "title": "From surf to canopy",
+      "hook": "Two photographs follow a thread of moisture through northern California.",
+      "alt": "Water moving between dark rocks on the Pacific coast in Redwood National and State Parks.",
+      "subtitle": "An ocean just out of sight",
+      "body": [
+        "At the edge of the Pacific, a long exposure lets the sea spread into a pale sheet between the rocks. The larger stones stay sharply drawn. Moving water softens until individual waves are hard to separate.",
+        "Farther inland the same ocean has a quieter presence. A cool layer of air can carry tiny droplets of water among the redwoods. In summer, fog catches in the branches high overhead. Water gathers on the foliage and falls in drops that can reach the forest floor.",
+        "The two photographs ask us to look for motion in different ways. In the first, even a small wave leaves a white trail. In the second, moisture is easier to recognize in its effects, in the depth of the greens and in the plants growing at the feet of the trees.",
+        "Look at the spaces around the nearest rocks, then at the patch of sky between the treetops. In each frame the brightest area is also the route the eye takes through the scene."
+      ],
+      "related": [
+        "redwood",
+        "olympic"
+      ],
+      "second": "redwood",
+      "secondAlt": "Redwood trunks converge high above a circle of green ferns and sunlit leaves."
+    },
+    {
+      "key": "last-light",
+      "image": "moonrise",
+      "title": "Reading the last light",
+      "hook": "Look for the thin line of daylight that separates one canyon wall from another.",
+      "alt": "A full moon is visible above a darkening butte on the South Rim of the Grand Canyon.",
+      "subtitle": "One band at a time",
+      "body": [
+        "Near sunset on the South Rim, the last light falls on a surprisingly small area of rock. Most of the canyon is already in shadow. Against that cool color, a narrow horizontal band seems almost bright enough to touch.",
+        "The illuminated ledge gives the eye a place to start. Follow it toward the center of the picture. At the first interruption, a nearer wall has come between the camera and the distant rock. Farther on, the same band appears again.",
+        "Now look below the line. Some surfaces catch a little light from the sky. Others face back into the canyon and turn a deeper purple. These changes in value make it possible to read the distance between walls even when the detail of the stone has disappeared.",
+        "A winter photograph from the same rim uses a different device. Clouds fill the spaces between promontories. Compare the two scenes and notice how much of the landscape we understand from what separates one ridge from the next."
+      ],
+      "related": [
+        "canyon",
+        "bryce"
+      ],
+      "second": "canyon",
+      "secondAlt": "A sunlit promontory rises through low, silver clouds above a deep blue gorge."
+    }
+  ]
+}

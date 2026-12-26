@@ -1,0 +1,246 @@
+{
+  "Apply Caddy routes and synchronize the firewall": [
+    "应用 Caddy 配置并同步防火墙",
+    "Применение настроек Caddy и правил файрвола"
+  ],
+  "Caddy did not load the new configuration.": [
+    "Caddy 未加载新配置。",
+    "Caddy не загрузил новые настройки."
+  ],
+  "Caddy · Reverse proxies": [
+    "Caddy · 反向代理",
+    "Caddy · Обратный прокси"
+  ],
+  "Caddy · Standalone hosting": [
+    "Caddy · 独立网站托管",
+    "Caddy · Отдельный хостинг"
+  ],
+  "Caddy · Static websites": [
+    "Caddy · 静态网站项目",
+    "Caddy · Статические сайты"
+  ],
+  "Change domain": [
+    "修改域名",
+    "Изменить домен"
+  ],
+  "Change domain or upstream": [
+    "修改域名或后端地址",
+    "Изменить домен или сервер"
+  ],
+  "Check HTTPS and response": [
+    "验证 HTTPS 和服务响应",
+    "Проверить HTTPS и ответ"
+  ],
+  "Check index.html, 404.html and the folder permissions.": [
+    "请检查 index.html、404.html 和网站目录权限。",
+    "Проверьте index.html, 404.html и права на каталог."
+  ],
+  "Checking HTTPS and certificate readiness": [
+    "正在验证 HTTPS 和证书",
+    "Проверка HTTPS и сертификата"
+  ],
+  "Choose a new folder name under /home using letters, numbers, dots, underscores or hyphens.": [
+    "请填写 /home 下的单层文件夹名，可用文字、数字、点、下划线和连字符。",
+    "Укажите имя папки в /home. Допустимы буквы, цифры, точки, подчёркивания и дефисы."
+  ],
+  "Connecting to Komari": [
+    "正在连接 Komari",
+    "Подключение к Komari"
+  ],
+  "Create a reverse proxy": [
+    "创建反向代理",
+    "Создать обратный прокси"
+  ],
+  "Create a static website": [
+    "创建静态网站",
+    "Создать статический сайт"
+  ],
+  "Disable project": [
+    "停用项目",
+    "Отключить проект"
+  ],
+  "Enable or disable a project": [
+    "启用或停用项目",
+    "Включить или выключить проект"
+  ],
+  "Enable project": [
+    "启用项目",
+    "Включить проект"
+  ],
+  "Enable the project before checking HTTPS.": [
+    "请先启用项目，再验证 HTTPS。",
+    "Включите проект перед проверкой HTTPS."
+  ],
+  "Enter an HTTP or HTTPS upstream or a local port. Omit credentials, paths and query strings.": [
+    "请输入本机端口或 HTTP、HTTPS 后端地址，不要附带账号、路径和查询参数。",
+    "Укажите локальный порт или HTTP/HTTPS-адрес без пароля, пути и параметров."
+  ],
+  "Error page": [
+    "404 页面",
+    "Страница 404"
+  ],
+  "Folder": [
+    "文件夹",
+    "Каталог"
+  ],
+  "Folder under /home, default {name}": [
+    "/home 下的文件夹名，默认 {name}",
+    "Имя папки в /home, по умолчанию {name}"
+  ],
+  "HTTPS check failed. Check DNS and external access to TCP 80 and 443.": [
+    "HTTPS 验证失败，请核对域名解析和外部 TCP 80、443 端口。",
+    "Не удалось проверить HTTPS. Проверьте DNS и доступ к портам TCP 80 и 443."
+  ],
+  "HTTPS is ready, but the upstream is unavailable. Check its address and service.": [
+    "HTTPS 已就绪，后端暂不可用，请检查后端地址和应用服务。",
+    "HTTPS работает. Проверьте адрес и доступность приложения."
+  ],
+  "M · Manage sites": [
+    "M · 管理网站",
+    "M · Сайты"
+  ],
+  "Miscellaneous": [
+    "杂项",
+    "Прочее"
+  ],
+  "Miscellaneous · Caddy projects": [
+    "杂项 · Caddy 项目",
+    "Прочее · проекты Caddy"
+  ],
+  "Moving project routes to the node's Caddy service.": [
+    "正在将网站项目交给节点的 Caddy 管理。",
+    "Передача проектов службе Caddy узла."
+  ],
+  "No projects of this type yet.": [
+    "当前还没有这类项目。",
+    "Таких проектов пока нет."
+  ],
+  "Panel listeners are local only. Use the HTTPS address.": [
+    "面板端口仅供本机使用，请通过 HTTPS 域名访问。",
+    "Порты панели доступны локально. Используйте адрес HTTPS."
+  ],
+  "Point the domain to this server and allow TCP 80 and 443. Caddy manages HTTPS.": [
+    "请将域名解析到本机并放行 TCP 80、443。Caddy 自动签发和续期证书。",
+    "Направьте домен на сервер и откройте TCP 80 и 443. Caddy управляет HTTPS."
+  ],
+  "Project hosting will stop. Files under /home will remain.": [
+    "将停止托管项目，保留 /home 下的网站文件。",
+    "Хостинг будет остановлен. Файлы сайтов в /home сохранятся."
+  ],
+  "Project settings saved.": [
+    "项目配置已保存。",
+    "Проект сохранён."
+  ],
+  "Project update failed. Restoring previous routes.": [
+    "项目更新失败，正在恢复原配置。",
+    "Не удалось обновить проект. Восстановление настроек."
+  ],
+  "Projects changed. Reopen the menu and try again.": [
+    "项目列表已变化，请重新打开菜单。",
+    "Проекты изменились. Откройте меню заново."
+  ],
+  "R4 project hosting removed. Website folders under /home were kept.": [
+    "已停止项目托管，保留 /home 下的网站文件。",
+    "Хостинг R4 удалён. Папки сайтов в /home сохранены."
+  ],
+  "Receiving and verifying files": [
+    "正在接收并校验文件",
+    "Загрузка и проверка"
+  ],
+  "Remove a reverse proxy": [
+    "移除反向代理",
+    "Удалить обратный прокси"
+  ],
+  "Remove hosting and keep files": [
+    "移除站点配置，保留文件",
+    "Снять сайт с публикации и сохранить файлы"
+  ],
+  "Remove route": [
+    "确认移除",
+    "Удалить"
+  ],
+  "Remove this route?": [
+    "确定移除此项配置？",
+    "Удалить маршрут?"
+  ],
+  "Restore the built-in landscape guide": [
+    "恢复内置美国自然景观图鉴",
+    "Восстановить путеводитель по природе США"
+  ],
+  "Reverse proxies": [
+    "反向代理项目",
+    "Обратные прокси"
+  ],
+  "Reverse proxy": [
+    "反向代理",
+    "Прокси"
+  ],
+  "Select a project": [
+    "选择项目",
+    "Выбор проекта"
+  ],
+  "Static website": [
+    "静态网站",
+    "Сайт"
+  ],
+  "Static websites": [
+    "静态网站项目",
+    "Статические сайты"
+  ],
+  "That domain already belongs to the website, a panel or another project.": [
+    "域名已分配给主站、面板或其他项目，请换一个。",
+    "Домен уже занят сайтом, панелью или другим проектом."
+  ],
+  "The directory already exists and is not a managed R4 website.": [
+    "同名目录已存在且不属于 R4 静态站点，请换一个文件夹名。",
+    "Каталог уже существует и не принадлежит R4. Выберите другое имя."
+  ],
+  "The field directory contains different files. Back it up and move it before restoring the built-in site.": [
+    "field 目录已有其他文件。请先备份并移走该目录，再恢复内置网站。",
+    "В папке field есть другие файлы. Сохраните их и переместите папку перед восстановлением."
+  ],
+  "The folder and its files will be kept.": [
+    "文件夹和内容会保留在本机。",
+    "Папка и её содержимое сохранятся."
+  ],
+  "This folder already belongs to a project.": [
+    "该文件夹已被其他项目使用。",
+    "Эта папка уже используется."
+  ],
+  "This upstream would point back to Caddy or a reserved local listener.": [
+    "不能反代到 Caddy 自己或本机保留端口。",
+    "Нельзя направлять запросы обратно на Caddy или на зарезервированный порт."
+  ],
+  "Token rejected": [
+    "令牌被拒绝",
+    "Токен отклонён"
+  ],
+  "Uninstalling deletes both panels and their databases. Back up panel data first.": [
+    "卸载会删除两个面板及其数据库，请先备份面板数据。",
+    "Удаление затронет обе панели и их базы данных. Сначала сделайте резервную копию."
+  ],
+  "Unrecognized site configuration. No project files were replaced.": [
+    "站点记录或服务不属于 R4，请检查配置。",
+    "Неизвестная конфигурация сайтов. Проверьте настройки R4."
+  ],
+  "Upstream": [
+    "后端地址",
+    "Сервер"
+  ],
+  "Upstream URL or local port": [
+    "后端地址或本机端口，如 3000",
+    "Адрес сервера или локальный порт"
+  ],
+  "Validate project routes and Caddy configuration": [
+    "校验域名、项目路由和 Caddy 配置",
+    "Проверка маршрутов и конфигурации Caddy"
+  ],
+  "Verify HTTPS and the project response": [
+    "验证 HTTPS 和项目响应",
+    "Проверка HTTPS и ответа сайта"
+  ],
+  "Waiting for certificate issuance": [
+    "等待证书签发",
+    "Ожидание сертификата"
+  ]
+}

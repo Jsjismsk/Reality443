@@ -57,6 +57,10 @@ class Profiles(unittest.TestCase):
     def make(self, d, mode):
         m.generate(d, "local.example.org", "xray", mode)
         (d / "caddy.json").write_text("{}")
+        # A running installation has both executables. OpenRC validates
+        # them by path when listener privileges change.
+        (d / "xray").touch()
+        (d / "caddy").touch()
 
     def test_port_and_exit_edits_keep_all_protocol_identities(self):
         for mode in m.LABELS:
@@ -208,7 +212,11 @@ class Profiles(unittest.TestCase):
         self.mock(m, "ok")
         m.switch()
         self.assertIsNone(m.feed(self.d))
-        m.switch()
+        targets = {"mmw": "mmw.example.org", "komari": "komari.example.org"}
+        with patch.object(m.apps, "prompt_domains", return_value=targets), \
+                patch.object(m.apps, "check_domains"), patch.object(m.apps, "configure_primary") as panels:
+            m.switch()
+            panels.assert_called_once_with(targets)
         self.assertEqual(m.records(self.d), [self.own])
 
     def test_link_one_line(self):
@@ -246,6 +254,8 @@ class Profiles(unittest.TestCase):
             "ask",
             side_effect=[
                 "a.example.org",
+                "mmw.example.org",
+                "komari.example.org",
                 "",  # listen port (default 443)
                 "",  # display name
                 "",  # relay host
@@ -258,11 +268,13 @@ class Profiles(unittest.TestCase):
                 "198.51.100.45",
                 "18443",
                 "ss://2022-blake3-aes-128-gcm:YWJjZGVmZ2hpamtsbW5vcA%3D%3D@203.0.113.9:35000",
+                "",  # no monitoring
             ],
         )
         with contextlib.redirect_stdout(io.StringIO()):
             m.wizard()
-            install.assert_called_once_with("a.example.org", "x25519", True, port=443)
+            install.assert_called_once_with("a.example.org", "x25519", True, port=443, panel_domains={
+                "mmw": "mmw.example.org", "komari": "komari.example.org"})
             m.wizard()
             install.assert_called_with(
                 "b.example.org",
@@ -911,6 +923,8 @@ rules:
 
         # set_protocol_exit sets and clears cleanly.
         self.mock(m, "root", out)
+        (out / "xray").touch()
+        (out / "caddy").touch()
         self.mock(m, "XRAY_LOG", out / "log").touch()
         self.mock(m, "XRAY_UNIT", out / "unit").touch()
         self.mock(m, "netunit", out / "queue")
@@ -1181,6 +1195,7 @@ rules:
                 "JP-SS",  # display name
                 "",  # front-end relay
                 "",  # landing ss
+                "",  # no monitoring
                 "",  # skip tuning
             ],
         )
@@ -1205,6 +1220,7 @@ rules:
                 "198.51.100.45",
                 "18445",
                 "",
+                "",  # no monitoring
                 "",
             ],
         )
@@ -1227,6 +1243,8 @@ rules:
             "ask",
             side_effect=[
                 "sub.example.org",
+                "mmw.example.org",
+                "komari.example.org",
                 "39999",
                 "",
                 "",
@@ -1236,7 +1254,8 @@ rules:
         )
         with contextlib.redirect_stdout(io.StringIO()):
             m.wizard()
-        install.assert_called_with("sub.example.org", "ss2022", True, port=39999)
+        install.assert_called_with("sub.example.org", "ss2022", True, port=39999, panel_domains={
+            "mmw": "mmw.example.org", "komari": "komari.example.org"})
 
         # 4. Promoting an IP-only node or adding VLESS/HY2 prompts for a domain cleanly.
         self.mock(m, "root", d_ip)
@@ -1246,7 +1265,11 @@ rules:
         self.mock(m, "promote")
         self.mock(m, "verify_feed")
         self.mock(m, "ask", return_value="prom.example.org")
-        m.switch()
+        targets = {"mmw": "mmw.example.org", "komari": "komari.example.org"}
+        with patch.object(m.apps, "prompt_domains", return_value=targets), \
+                patch.object(m.apps, "check_domains"), patch.object(m.apps, "configure_primary") as panels:
+            m.switch()
+            panels.assert_called_once_with(targets)
         chg.assert_called_once_with(None, None, new_domain="prom.example.org", force_web=True)
 
         chg.reset_mock()
