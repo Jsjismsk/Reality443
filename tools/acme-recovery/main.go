@@ -30,6 +30,8 @@ const issuer = "acme-v02.api.letsencrypt.org-directory"
 
 var domainName = regexp.MustCompile("^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$")
 var deadline = regexp.MustCompile("retry after ([0-9-]+ [0-9:]+) UTC")
+var errUnknownOrder = errors.New("previous order status unknown, duplicate submission blocked")
+var errInvalidOrder = errors.New("the CA marked this order invalid")
 
 // Only user-facing progress is localized. ACME response codes and
 // Retry-After timestamps remain machine-readable for the manager.
@@ -217,7 +219,7 @@ func (j *job) obtain(ctx context.Context) error {
 		return fmt.Errorf("HTTP 429 retry after %s UTC", cp.RetryAfter.UTC().Format(time.DateTime))
 	}
 	if cp.Submitted && cp.Order == "" {
-		return errors.New("previous order status unknown, duplicate submission blocked")
+		return errUnknownOrder
 	}
 	if err := j.login(ctx); err != nil {
 		return err
@@ -234,16 +236,24 @@ func (j *job) obtain(ctx context.Context) error {
 		order, e := j.client.NewOrder(ctx, j.account, acme.Order{Identifiers: []acme.Identifier{{Type: "dns", Value: j.domain}}})
 		if e != nil {
 			var p acme.Problem
-			if errors.As(e, &p) && p.Status == 429 {
+			if errors.As(e, &p) && p.Status == http.StatusTooManyRequests {
+				// A definitive rejection is different from a lost response.
+				// Keep the key and never resubmit within this invocation.
+				cp.Submitted = false
+				cp.RetryAfter = time.Time{}
+				if t, ok := j.client.HTTPClient.Transport.(*transport); ok {
+					cp.RetryAfter = t.retryAfter
+				}
 				if m := deadline.FindStringSubmatch(p.Detail); len(m) == 2 {
-					if t, parseErr := time.Parse(time.DateTime, m[1]); parseErr == nil {
+					if t, parseErr := time.Parse(time.DateTime, m[1]); parseErr == nil && t.After(cp.RetryAfter) {
 						cp.RetryAfter = t
-						cp.Submitted = false
-						if err = save(path, cp); err != nil {
-							return err
-						}
-						return fmt.Errorf("HTTP 429 retry after %s UTC", m[1])
 					}
+				}
+				if err = save(path, cp); err != nil {
+					return err
+				}
+				if !cp.RetryAfter.IsZero() {
+					return fmt.Errorf("HTTP 429 retry after %s UTC", cp.RetryAfter.UTC().Format(time.DateTime))
 				}
 			}
 			return e
@@ -298,6 +308,14 @@ func (j *job) obtain(ctx context.Context) error {
 			if e != nil {
 				return e
 			}
+		}
+		if ord.Status == "invalid" {
+			// RFC 8555 §7.4: an invalid order is terminal. Only an explicit
+			// later invocation may start another order using the existing key.
+			if err = save(path, checkpoint{}); err != nil {
+				return err
+			}
+			return errInvalidOrder
 		}
 		if ord.Status != "valid" || ord.Certificate == "" {
 			return fmt.Errorf("order status %s, no new order created", ord.Status)
@@ -400,6 +418,7 @@ func (j *job) install(chains []acme.Certificate) error {
 // Limit newOrder to one HTTP submission, even if the ACME library attempts a transport retry.
 type transport struct {
 	requestSent bool
+	retryAfter  time.Time
 	next        http.RoundTripper
 }
 
@@ -413,7 +432,18 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		t.requestSent = true
 	}
-	return t.next.RoundTrip(req)
+	resp, err := t.next.RoundTrip(req)
+	if err == nil && req.URL.Path == "/acme/new-order" && resp.StatusCode == http.StatusTooManyRequests {
+		raw := resp.Header.Get("Retry-After")
+		if seconds, e := strconv.ParseUint(raw, 10, 32); e == nil {
+			t.retryAfter = time.Now().UTC().Add(time.Duration(seconds) * time.Second)
+			// The persisted/displayed deadline uses whole seconds.
+			t.retryAfter = t.retryAfter.Add(time.Second - time.Nanosecond).Truncate(time.Second)
+		} else if at, e := http.ParseTime(raw); e == nil {
+			t.retryAfter = at
+		}
+	}
+	return resp, err
 }
 func main() {
 	if len(os.Args) != 3 || !domainName.MatchString(os.Args[1]) || strings.Contains(os.Args[1], "..") {
@@ -431,12 +461,16 @@ func main() {
 	f.Close()
 	defer ln.Close()
 	h := &http.Client{Transport: &transport{next: http.DefaultTransport}, Timeout: 30 * time.Second}
-	j := job{base: "data/caddy", domain: os.Args[1], listener: ln, client: &acme.Client{Directory: directory, HTTPClient: h, UserAgent: "Reality443/1.2.1", PollInterval: 2 * time.Second}, delays: []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second, 45 * time.Second, 90 * time.Second}}
+	j := job{base: "data/caddy", domain: os.Args[1], listener: ln, client: &acme.Client{Directory: directory, HTTPClient: h, UserAgent: "Reality443", PollInterval: 2 * time.Second}, delays: []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second, 45 * time.Second, 90 * time.Second}}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	if err := j.obtain(ctx); err != nil {
 		var p acme.Problem
-		if errors.As(err, &p) {
+		if errors.Is(err, errInvalidOrder) {
+			fmt.Fprintln(os.Stderr, "ACME ORDER INVALID")
+		} else if errors.Is(err, errUnknownOrder) {
+			fmt.Fprintln(os.Stderr, "ACME ORDER UNKNOWN")
+		} else if errors.As(err, &p) {
 			fmt.Fprintf(os.Stderr, "ACME HTTP %d %s\n", p.Status, p.Type)
 		} else if strings.HasPrefix(err.Error(), "HTTP 429 retry after ") {
 			fmt.Fprintln(os.Stderr, err)

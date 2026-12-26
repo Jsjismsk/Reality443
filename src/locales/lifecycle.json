@@ -1,0 +1,21 @@
+{
+  "Node mode is already selected.": ["当前已处于节点模式。", "Уже выбран режим узла."],
+  "Enable the IPv4 / IPv6 firewall immediately": ["立即启用 IPv4 / IPv6 入站防火墙", "Сразу включить межсетевой экран IPv4 / IPv6"],
+  "Unrecognized firewall service. Existing rules were preserved.": ["无法确认防火墙服务归属，已保留原有规则。", "Не удалось подтвердить принадлежность службы межсетевого экрана. Правила сохранены."],
+  "Invalid Realm destination.": ["Realm 目标地址无效。", "Недопустимый адрес назначения Realm."],
+  "Cannot resolve the Realm destination.": ["无法解析 Realm 目标地址，请检查域名和 DNS。", "Не удалось разрешить адрес назначения Realm. Проверьте домен и DNS."],
+  "Realm cannot forward a port back to this host.": ["目标指向本机的转发端口，会形成环路。请更换目标。", "Адрес ведёт на порт пересылки этого же узла. Укажите другое назначение."],
+  "Checking Realm listeners and firewall rules.": ["正在核对 Realm 监听端口和防火墙规则。", "Проверка портов Realm и правил межсетевого экрана."],
+  "Relay activation failed. Restoring the previous mode.": ["启用中转失败，正在恢复之前的模式。", "Не удалось включить ретранслятор. Восстанавливается предыдущий режим."],
+  "Stop Realm and keep routes": ["停用 Realm 中转并保留已保存的路由", "Остановить Realm и сохранить маршруты"],
+  "Stop Realm and discard pending changes": ["停用 Realm，放弃未应用的路由修改", "Остановить Realm и отменить несохранённые правки"],
+  "Setup pauses Realm. Cancelling setup restores the relay.": ["安装节点时将暂停中转。取消安装会恢复 Realm。", "При установке узла Realm приостановится. При отмене установки ретранслятор запустится снова."],
+  "Relay mode is not active.": ["当前未启用中转模式。", "Режим ретранслятора не включён."],
+  "Realm stopped. Routes saved. Use r4 relay to apply them again.": ["Realm 已停用，已保留原有路由。运行 r4 relay 可重新启用。", "Realm остановлен. Маршруты сохранены. Для повторного запуска выполните r4 relay."],
+  "Node setup did not finish. Restoring Realm.": ["节点未能启动，正在恢复 Realm 中转。", "Не удалось запустить узел. Восстанавливается ретранслятор Realm."],
+  "On a primary, applying routes revokes the subscription and removes all peer links.": ["若当前是主节点，应用路由后将撤销订阅地址并删除全部从节点链接。", "На основном узле применение маршрутов отзовёт подписку и удалит все ссылки на дополнительные узлы."],
+  "Applying routes stops the node and undoes R4 network tuning.": ["应用路由会停止节点服务并撤销 R4 网络调优。", "При применении маршрутов службы узла остановятся, а настройка сети R4 будет отменена."],
+  "Pending changes. Choose 3 to apply or 0 to discard.": ["路由修改尚未生效。选 3 应用，选 0 放弃。", "Изменения маршрутов ещё не применены. Выберите 3 для применения или 0 для отмены."],
+  "Apply routes and restart Realm": ["应用路由并重启 Realm", "Применить маршруты и перезапустить Realm"],
+  "Mode or routes changed. Reopen r4 relay to review them.": ["其他操作已更改模式或路由，请重新运行 r4 relay 核对。", "Режим или маршруты изменились. Повторно откройте r4 relay для проверки."]
+}

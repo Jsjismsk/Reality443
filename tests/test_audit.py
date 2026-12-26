@@ -225,8 +225,8 @@ class Bootstrap(unittest.TestCase):
             src.mkdir()
             shutil.copyfile(BASE / "r443", src / "r443")
             script = (BASE / "install.sh").read_text()
-            header = script[:script.index('case "${1:-}"')]
-            tail = script[script.index('stage='):script.index("msg 'Manager installed")]
+            header = script[:script.index('[ "$(id -u)"')]
+            tail = script[script.index('stage='):]
             program = (header + tail).replace("/usr/local/bin", str(d)).replace("/usr/bin/python3", sys.executable)
             (src / "install.sh").write_text(program)
             for exe, body in {
@@ -237,7 +237,7 @@ class Bootstrap(unittest.TestCase):
                 (d / exe).chmod(0o700)
             for failure in (1, 0):
                 result = subprocess.run(
-                    ["sh", src / "install.sh", "--local"], stdin=subprocess.DEVNULL,
+                    ["sh", src / "install.sh", "--menu-only", "--local"], stdin=subprocess.DEVNULL,
                     capture_output=True, env={"FAIL": str(failure), "PATH": str(d) + ":/usr/bin:/bin"},
                 )
                 self.assertEqual(result.returncode, failure, result.stderr)

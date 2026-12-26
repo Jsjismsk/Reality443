@@ -13,6 +13,8 @@ body = (
     body[: body.index("if __package__:")]
     + (src / "linux.py").read_text()
     + "\n"
+    + (src / "terminal.py").read_text()
+    + "\n"
     + body[body.index("system = Linux.detect()") :]
 )
 locales = {}

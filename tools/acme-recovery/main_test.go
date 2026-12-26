@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"github.com/mholt/acmez/v3/acme"
 	"io"
@@ -29,6 +30,7 @@ type fakeCA struct {
 	host                          string
 	ln                            net.Listener
 	ready, limited                bool
+	invalid, omitDeadline         bool
 	orders, finals, gets, missing int
 	private                       *ecdsa.PrivateKey
 	root                          *x509.Certificate
@@ -57,13 +59,20 @@ func (f *fakeCA) handle(w http.ResponseWriter, r *http.Request) {
 		if f.limited {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(429)
-			enc.Encode(map[string]any{"type": "urn:ietf:params:acme:error:rateLimited", "status": 429, "detail": "retry after 2099-12-25 01:56:37 UTC"})
+			detail := "retry after 2099-12-25 01:56:37 UTC"
+			if f.omitDeadline {
+				detail = "rate limited"
+			}
+			enc.Encode(map[string]any{"type": "urn:ietf:params:acme:error:rateLimited", "status": 429, "detail": detail})
 			return
 		}
 		w.Header().Set("Location", f.host+"/order/1")
 		w.WriteHeader(201)
 		enc.Encode(order)
 	case "/order/1":
+		if f.invalid {
+			order["status"] = "invalid"
+		}
 		enc.Encode(order)
 	case "/auth":
 		a := "pending"
@@ -243,5 +252,57 @@ func TestRefuseUnknownSubmission(t *testing.T) {
 	}
 	if e := j.obtain(context.Background()); e == nil || f.orders != 0 {
 		t.Fatal("uncertain prior request caused a new order")
+	}
+}
+
+func TestInvalidOrderResetsOnlyAfterDefinitiveStatus(t *testing.T) {
+	f, next := trial(t)
+	f.invalid = true
+	j := next()
+	if err := j.obtain(context.Background()); !errors.Is(err, errInvalidOrder) || f.orders != 1 {
+		t.Fatal("terminal status did not stop the original attempt")
+	}
+	k, err := os.ReadFile(j.state("site.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.invalid = false
+	f.ready = true
+	if err = next().obtain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(j.output(), j.domain+".key"))
+	if err != nil || string(k) != string(got) || f.orders != 2 || f.finals != 1 {
+		t.Fatal("explicit recovery must reuse the original site key")
+	}
+}
+
+func TestNoDeadlineRejectionCanBeRetried(t *testing.T) {
+	f, next := trial(t)
+	f.limited, f.omitDeadline = true, true
+	if err := next().obtain(context.Background()); err == nil || f.orders != 1 {
+		t.Fatal("rejection should stop")
+	}
+	f.limited, f.ready = false, true
+	if err := next().obtain(context.Background()); err != nil || f.orders != 2 {
+		t.Fatal("a rejected request was incorrectly marked ambiguous", err)
+	}
+}
+
+type limitedTransport string
+
+func (l limitedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	h := http.Header{}
+	h.Set("Retry-After", string(l))
+	return &http.Response{StatusCode: 429, Header: h}, nil
+}
+
+func TestRetryAfterHeader(t *testing.T) {
+	req, _ := http.NewRequest("POST", "https://acme-v02.api.letsencrypt.org/acme/new-order", nil)
+	for _, header := range []string{"120", time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat)} {
+		tr := transport{next: limitedTransport(header)}
+		if _, err := tr.RoundTrip(req); err != nil || time.Until(tr.retryAfter) < 115*time.Second {
+			t.Fatal("retry header ignored")
+		}
 	}
 }

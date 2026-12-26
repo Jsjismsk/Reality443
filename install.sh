@@ -4,11 +4,17 @@ set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-version='1.2.14'
-digest='ff47331e861ca16e09876de746ee306e334e98ad8c5dcc59e67fb76aeab00362'
+version='1.3.0'
+digest='4ec002ad159863c24cd43aaf5ed0ddf49e268f11e0e544b5b79213f07456e1ea'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
 fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
 target=/usr/local/bin/r443
+local_file=no
+menu_only=no
+language=${R4_LANG:-}
+if [ -z "$language" ] && [ -f /etc/r4-language ] && [ ! -L /etc/r4-language ]; then
+  IFS= read -r language < /etc/r4-language || :
+fi
 
 msg() {
   if [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-}" != dumb ]; then
@@ -18,17 +24,31 @@ msg() {
   fi
 }
 die() { msg "$*" >&2; exit 1; }
+step() {
+  case "$language" in
+    zh) msg "[$1/4] $3" ;;
+    ru) msg "[$1/4] $4" ;;
+    *)  msg "[$1/4] $2" ;;
+  esac
+}
 packages() {
   # Keep repository credentials and package progress out of terminal output.
   "$@" </dev/null >/dev/null 2>&1 ||
     die "$1 failed. Check package repositories and available memory."
 }
 
+usage='Usage  sh install.sh [--local] [--menu-only]'
 case "${1:-}" in
+  --help|-h) echo "$usage"; exit 0 ;;
   --version) echo "$version"; exit 0 ;;
-  ''|--menu-only|--local) ;;
-  *) die 'Usage  sh install.sh [--menu-only | --local]' ;;
 esac
+for arg in "$@"; do
+  case "$arg" in
+    --local) [ "$local_file" = no ] || die "$usage"; local_file=yes ;;
+    --menu-only) [ "$menu_only" = no ] || die "$usage"; menu_only=yes ;;
+    *) die "$usage" ;;
+  esac
+done
 [ "$(id -u)" = 0 ] && [ -r /etc/os-release ] || die 'Run as root on Linux.'
 . /etc/os-release
 case "${ID:-}" in
@@ -37,13 +57,14 @@ case "${ID:-}" in
     [ -d /run/systemd/system ] || die 'This distribution needs a running systemd instance.' ;;
   *) die 'Unsupported distribution. Check /etc/os-release.' ;;
 esac
-if [ -L "$target" ] || { [ -e "$target" ] && ! head -n 2 "$target" | grep -q '^# Reality443 standalone'; }; then
+if [ -L "$target" ] || { [ -e "$target" ] && { [ ! -f "$target" ] || ! head -n 2 "$target" | grep -q '^# Reality443 standalone'; }; }; then
   die "Another program owns $target. No files changed."
 fi
 if [ -e /usr/local/bin/r4 ] || [ -L /usr/local/bin/r4 ]; then
   [ "$(readlink /usr/local/bin/r4)" = "$target" ] || die 'The r4 command is already in use. No files changed.'
 fi
-msg "v$version  /  $ID  /  Checking dependencies..."
+msg "v$version  /  $ID"
+step 1 'Check dependencies' '检查系统依赖' 'Проверка зависимостей'
 umask 022
 case "$ID" in
   alpine) packages apk add --no-cache python3 ca-certificates curl ;;
@@ -76,19 +97,22 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-if [ "${1:-}" = --local ]; then
+if [ "$local_file" = yes ]; then
+  step 2 'Read the local manager' '读取本地管理器' 'Чтение локального файла'
   cp "$(dirname "$0")/r443" "$tmp" || die 'Place r443 next to install.sh and retry.'
 else
-  msg 'Downloading the manager from GitHub...'
+  step 2 'Download the manager from GitHub' '从 GitHub 下载管理器' 'Загрузка программы с GitHub'
   curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 90 --retry 3 "$url" -o "$tmp" || {
     msg 'Primary download failed; retrying from GitHub Releases...'
     curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 90 --retry 3 "$fallback_url" -o "$tmp" ||
       die 'Download failed. Check access to GitHub.'
   }
 fi
+step 3 'Verify SHA-256 and version' '核验 SHA-256 和版本号' 'Проверка SHA-256 и версии'
 printf '%s  %s\n' "$digest" "$tmp" | sha256sum -c - >/dev/null 2>&1 || die 'SHA-256 mismatch. Installation stopped.'
 [ "$(/usr/bin/python3 -I "$tmp" version)" = "$version" ] || die 'Version mismatch. Installation stopped.'
 chmod 755 "$tmp"
+step 4 'Install r443 and the r4 shortcut' '安装 r443 和 r4 快捷命令' 'Установка r443 и команды r4'
 if [ -f "$target" ]; then ln "$target" "$stage/previous"; fi
 pending=yes
 mv -f "$tmp" "$target"
@@ -99,7 +123,11 @@ fi
 pending=no
 cleanup
 trap - EXIT HUP INT TERM
-msg 'Manager installed and verified. Run r4 to open the menu.'
-[ "${1:-}" != --menu-only ] || exit 0
+case "$language" in
+  zh) msg '管理器已安装并验证。运行 r4 打开菜单。' ;;
+  ru) msg 'Программа установлена и проверена. Выполните r4 для открытия меню.' ;;
+  *) msg 'Manager installed and verified. Run r4 to open the menu.' ;;
+esac
+[ "$menu_only" = no ] || exit 0
 if [ -t 0 ]; then exec "$target"; fi
 if ( : </dev/tty ) 2>/dev/null; then exec "$target" </dev/tty; fi

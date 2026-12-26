@@ -1,0 +1,21 @@
+{
+  "Check the HY2 port list and obfuscation settings.": ["请检查 HY2 的端口列表及混淆参数。", "Проверьте список портов и параметры обфускации HY2."],
+  "Unsupported Shadowsocks plugin or options. Use the YAML override.": ["不支持该 Shadowsocks 插件或参数，请改用 YAML 覆写。", "Плагин или параметры Shadowsocks не поддерживаются. Используйте переопределение YAML."],
+  "Use one YAML document without tab indentation.": ["请使用单个 YAML 文档，并用空格缩进。", "Используйте один документ YAML и отступы из пробелов."],
+  "Check the top-level YAML keys. Use one mapping with unique keys.": ["请检查 YAML 顶层键，不能缺少冒号或重复定义。", "Проверьте ключи верхнего уровня YAML. Нужен один словарь с уникальными ключами."],
+  "Check the r443-sub.path and r443-sub.service units.": ["请检查 r443-sub.path 和 r443-sub.service 单元。", "Проверьте службы r443-sub.path и r443-sub.service."],
+  "Subscribers can see the override. Do not paste private server settings.": ["订阅用户可见覆写内容，请勿粘贴服务器私密配置。", "Подписчики видят содержимое файла. Не вставляйте конфиденциальные настройки сервера."],
+  "Editor failed. Previous override kept.": ["编辑器异常退出，保留原覆写。", "Ошибка редактора. Предыдущие настройки сохранены."],
+  "No changes.": ["未作修改。", "Нет изменений."],
+  "Configuration changed during editing. Reopen the editor and try again.": ["编辑期间配置已被更改，请重新打开编辑器后重试。", "Во время редактирования настройки изменились. Откройте редактор снова."],
+  "Duplicate endpoint. Use Replace to update a secondary link.": ["该地址、端口和协议已存在。更新从节点请选「替换从节点链接」。", "Узел уже существует. Для обновления выберите замену ссылки."],
+  "A previous peers.txt exists. Back it up and move it before promotion.": ["发现旧的 peers.txt，请先备份并移走，再切换到主节点。", "Обнаружен старый peers.txt. Создайте резервную копию и переместите файл до смены роли."],
+  "Start the node with r4 repair before promoting it.": ["请先运行 r4 repair 启动节点，再切换到主节点。", "Сначала запустите узел командой r4 repair, затем сделайте его основным."],
+  "Reset override and discard manual entries": ["重置覆写并清除手工添加的条目", "Сбросить настройки и удалить ручные записи"],
+  "Replace a secondary link": ["替换从节点链接", "Заменить ссылку дополнительного узла"],
+  "Invalid link": ["无效链接", "Недействительная ссылка"],
+  "Paste one node link. Hidden input, blank to cancel": ["粘贴一条节点链接，输入隐藏，留空取消", "Вставьте одну ссылку узла. Ввод скрыт, пустая строка отменяет действие"],
+  "Subscription changed. Reopen r4 peers.": ["订阅已发生变化，请重新运行 r4 peers。", "Подписка изменилась. Снова запустите r4 peers."],
+  "Number to replace, blank to cancel": ["要替换的编号，留空取消", "Номер для замены, пустая строка для отмены"],
+  "Replaced. Refresh the subscription on your client.": ["已替换，请在客户端刷新订阅。", "Ссылка заменена. Обновите подписку в клиенте."]
+}

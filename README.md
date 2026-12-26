@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.2.14](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.14/Reality443-v1.2.14.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.2.14/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.2.14)
+[Download v1.3.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.0/Reality443-v1.3.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.3.0)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -20,22 +20,28 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.2.14/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.3.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
 The installer checks the manager's SHA-256 digest, installs it at `/usr/local/bin/r443` and creates the `r4` command. Use `sudo /usr/local/bin/r4` if your sudo path excludes that directory.
 
 - To install the manager without entering the menu, run `sh /root/r4-install.sh --menu-only` after downloading the installer.
-- To use the manager bundled in the release ZIP, extract it and run `sh install.sh --local` from the extracted directory. Dependencies and service binaries still require network access.
+- To use the manager bundled in the release ZIP, extract it and run `sh install.sh --local` from the extracted directory. Use `sh install.sh --local --menu-only` for a noninteractive manager update. Dependencies and service binaries still require network access.
 
 ### Upgrade an existing node
 
-Run the installer above with `--menu-only` to update the manager. Check `r4 version`, then use **`r4 refresh`** on a running node to rebuild its managed Xray and Caddy files and restart services. A short connection interruption is expected. Back up any manual changes to generated files first. Refresh keeps node credentials, the website, existing overrides and the subscription URL. It reuses the installed service binaries. Use `r4 repair` to resume an interrupted initial certificate request. Never uninstall just to upgrade.
+Run the installer above with `--menu-only` to update the manager. Check `r4 version`. The new menu and most fixes are available immediately. Use **`r4 refresh`** only when you want to rebuild managed Xray and Caddy files and restart services on a running node. A short connection interruption is expected. Back up any manual changes to generated files first. Refresh keeps node credentials, the website, existing overrides and the subscription URL. It reuses the installed service binaries. Use `r4 repair` to resume an interrupted initial certificate request. Never uninstall just to upgrade.
 
 ## Language
 
 The menu opens in English by default. Press **L** or run `r4 lang` to choose English, Chinese or Russian. You can also set the language directly with `r4 lang en`, `r4 lang zh` or `r4 lang ru`. R4 remembers the selection.
+
+## Using the menu
+
+The menu adapts to setup, a running or stopped node, and Realm mode. The initial view omits endpoint addresses and credentials. Press **S** on a configured node for the detailed status, **H** for commands, **A** to rebuild a running node, or **0** to return. The unconfigured menu uses **2** for help. Enter `:q` at an R4 prompt to cancel the current form. In an interactive terminal, a formatting error repeats only the affected field.
+
+Long operations show their current step. A failed check identifies the step and affected protocol numbers. `r4 check` verifies the existing files and services without rewriting a subscription. Use `r4 sub-sync` to rebuild a primary's subscription. `r4 link`, `r4 sub` and `r4 webroot` remain suitable for capturing a single result on stdout.
 
 ## Set up a node
 
@@ -67,6 +73,8 @@ Every protocol install, add or replace prompt supports:
 - Optional **front-end relay IP/domain + port** (exported in both `r4 link` and Mihomo YAML subscriptions; update later via `r4 protocol` → **`6`**).
 - Optional **landing SS2022 exit URI** (`ss://...`, SIP002 or plain `cipher:password`) so Xray forwards that inbound's traffic to the landing SS2022 server (enabling **Front-end Relay → IX → Landing** chains; update later via `r4 protocol` → **`7`**). Landing credentials stay private in `xray.json` / `client.yaml` and are never exported to subscriptions or share links.
 
+When editing an existing relay or landing exit, **Enter keeps it** and **`-` clears it**. Setting a front-end address only changes client exports. The separate Realm service must actually forward traffic. A landing exit changes server-side routing. Adding a protocol places it first, replacing one preserves its list position and rotates its credentials, and removing a protocol renumbers later entries.
+
 Changing a protocol briefly restarts the services. R4 preserves credentials for the other protocols and attempts to restore the previous configuration if validation fails. Import fresh links for replaced protocols.
 
 **SOCKS5 accepts remote connections by default.** Its credentials and traffic travel in cleartext. Restrict the source network and use a protected connection.
@@ -76,13 +84,15 @@ Changing a protocol briefly restarts the services. R4 preserves credentials for 
 | Command | Action |
 |---|---|
 | `r4 link` | Print one URI for this node. |
-| `r4 peers` | On a primary, add or remove peer URIs, test the feed or rotate the subscription URL. |
+| `r4 peers` | On a primary, add, replace or remove peer URIs, test the feed or rotate the subscription URL. |
 | `r4 sub` | On a primary, print the HTTPS subscription URL. |
 | `r4 role` | Promote or demote this node. |
 
-Copy each desired peer URI into the primary. The primary stores peer entries privately in `peers.txt` and publishes a **Mihomo / Clash Verge YAML** subscription (`dns` with fake-ip + DoH + `nameserver-policy`, `hosts`, `profile`, `tun`, `proxies`, `proxy-groups` with `include-all: true`, and `rules`) that always includes all of the primary node's own local protocols plus every added peer. Run `r4 sub` on an existing v1.2.1/v1.2.2 primary to automatically migrate its legacy Base64 feed to Mihomo YAML without changing the URL. If a peer changes, remove the old entry and add the new one.
+Copy each desired peer URI into the primary. The primary stores peer entries privately in `peers.txt` and publishes a **Mihomo / Clash Verge YAML** subscription (`dns` with fake-ip + DoH + `nameserver-policy`, `hosts`, `profile`, `tun`, `proxies`, `proxy-groups` with `include-all: true`, and `rules`) that always includes all of the primary node's own local protocols plus every added peer. Run `r4 sub` on an existing v1.2.1/v1.2.2 primary to automatically migrate its legacy Base64 feed to Mihomo YAML without changing the URL. Update a peer in place with `r4 peers` → **9**. R4 checks the replacement before publishing it. Local protocols and peer links share the limit of 128 managed entries. Manual YAML entries are separate.
 
 You can customize any subscription setting in `/opt/reality443/sub-override.yaml` (e.g. `nano /opt/reality443/sub-override.yaml`, or `r4 sub-override` / menu **`9 → 7`**), including custom `dns`, `nameserver-policy`, `hosts`, `proxy-groups`, `rules`, `tun`, or extra manual `proxies:`. On systemd hosts, `r443-sub.path` automatically rebuilds the subscription file the moment you save; on Alpine/OpenRC run `r4 sub-sync` after editing.
+
+The built-in editor uses a private draft. R4 checks the top-level structure, the managed proxy list and the supported URI parameters before publishing. This is a limited structural check. Test arbitrary custom settings with your client. A failed edit preserves the old override and feed. Restore stopped services before promoting a secondary or rotating a URL.
 
 Keep `peers.txt` and `sub-override.yaml` root-owned with mode `600`. Use a single top-level `proxies` block list for manual entries. Treat the entire override, including comments, as visible to subscribers. Fresh templates list managed proxies before DIRECT in the PROXY group. Existing templates and client selections are preserved.
 
@@ -94,14 +104,15 @@ Use **I** or `r4 link-ip` for the first XHTTP node. Use `r4 link-ip 2` to select
 
 ## Certificates and domain changes
 
-Run `r4 domain` to check a new domain and switch to it. R4 updates the server address, SNI, XHTTP Host and share links. It preserves UUIDs, keys, XHTTP paths, website files and peer entries. After a successful switch, reimport the node links and update the subscription URL on clients.
+On an IP-only secondary, `r4 domain` updates the advertised IP or hostname without starting Caddy. On a web node, run `r4 domain` to check and switch to a new domain. R4 updates the server address, SNI, XHTTP Host and share links. It preserves UUIDs, keys, XHTTP paths, website files and peer entries. After a successful switch, reimport the node links and update the subscription URL on clients.
 
 For initial issuance and domain changes, R4 verifies the release helper's SHA-256 digest and runs it under the web service account. The helper uses HTTP-01, saves the key and tracks the order per domain. Caddy handles subsequent renewals.
 
 | Condition | Next step |
 |---|---|
 | Certificate chain unavailable, HTTP 404 | R4 retries the same download. If it exits, run `r4 repair` for an initial installation or enter the same target in `r4 domain` for a domain change. |
-| Rate limit, HTTP 429 | Wait until the indicated retry time before resuming. |
+| Rate limit, HTTP 429 | Wait until the indicated retry time, if supplied. Keep the installation and retry later. |
+| Order declared invalid by the CA | Check DNS and TCP 80. Repeat the command to start a new order with the existing site key. |
 | Uncertain order submission | Inspect the order status before submitting another request. Keep the state directory intact. |
 | Verification failed | Check the domain, system clock and trusted CA certificates. R4 checks the hostname, key and chain before installation. |
 
@@ -138,7 +149,7 @@ Choose the import option and enter `/root/my-site/index.html`. R4 checks the pag
 
 Run `r4 relay` to manage forwarding rules interactively. Adding a route only asks for the **destination IP or domain** and a single **port** (inbound and outbound ports are always matched, forwarding both TCP and UDP). Avoid forwarding a port back to itself. A standalone relay requires no local website or certificate.
 
-Switching to relay mode stops the node services and reverses node tuning. A successful switch also revokes a primary's feed and removes its peer list. R4 keeps the local node credentials. Run `r4 node` to return to node mode. Check the destination from a client after activating the relay.
+Switching to relay mode stops the node services and reverses node tuning. A successful switch also revokes a primary's feed and removes its peer list. R4 keeps the local node credentials. Use `r4 stop` or Realm menu **4** to stop forwarding and keep saved routes. Use `r4 relay` → **3** to reactivate those routes. Run `r4 node` to return to node mode. Check the destination from a client after activating the relay.
 
 ## Security
 
@@ -201,12 +212,12 @@ Legacy `pfifo_fast` roots with a kernel-assigned handle from an older R4 rollbac
 | `r4 recommend [Mbps RTT-ms]` | Inspect the host and estimate a buffer preset without applying it. |
 | `r4 diagnose` | Review DNS, certificate and service diagnostics. |
 | `r4 repair` | Start and check the existing node or resume initial issuance. |
-| `r4 stop` | Stop node services and undo R4 tuning while retaining the configuration. |
+| `r4 stop` | Stop the node and undo its tuning, or stop Realm and retain the routes. |
 | `r4 uninstall` | Remove the installation and revert R4-managed network changes. |
 
 **Privacy.** Public IP detection uses local routing only. Enter the external address yourself behind NAT. Installation contacts the selected package repositories, GitHub and, for web nodes, the certificate authority. Health checks make HTTPS requests through the node to Cloudflare or Google, which can observe the egress IP. A configured front-end relay must be tested separately. Status output and system logs may include endpoint addresses. Never post raw logs, exported links or private files.
 
-Back up custom pages and any credentials you need before running `r4 uninstall`. Removal includes service accounts, certificates, subscriptions, node settings, relay rules, HY2 port-hopping rules and manager commands. Shared system packages, system logs and separately downloaded archives remain.
+Back up custom pages and credentials before uninstalling. The **U** menu opens a separate removal screen. The explicit `r4 uninstall` command starts removal immediately. Removal includes service accounts, certificates, subscriptions, node settings, relay rules, HY2 port-hopping rules and manager commands. Shared system packages, system logs and separately downloaded archives remain.
 
 ## Development
 
@@ -219,6 +230,6 @@ python3 tools/build.py
 python3 -m unittest discover -s tests
 ```
 
-With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. It does not exercise service managers, public ACME or live nftables.
+With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. The test also exercises a SOCKS5 inbound with an SS2022 landing exit. Pass a Mihomo executable as the third argument to check local and imported YAML in an offline template. This test does not exercise service managers, public ACME or live nftables.
 
 Release dependencies include [Xray 26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22), [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9), [Realm 2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) and [acmez 3.1.7](https://github.com/mholt/acmez/tree/v3.1.7). The ACME helper directory includes the Go and acmez licenses.

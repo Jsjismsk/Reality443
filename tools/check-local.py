@@ -72,7 +72,31 @@ def request(port, path, tls=True):
             return r.status, r.headers, r.read()
 
 
-def exercise(d, caddy, xray):
+def check_client(d, program, items):
+    # Keep validation offline. The production template also references
+    # geodata, which a fresh Mihomo installation may download automatically.
+    template = """proxy-groups:
+- name: Verify
+  type: select
+  proxies:
+  - __ALL_PROXIES__
+rules:
+- MATCH,Verify
+"""
+    for label, proxies in (
+        ("local", [m.mihomo_proxy_from_client(c) for c, _ in items]),
+        ("import", [m.uri_to_mihomo(m.link_for(c)) for c, _ in items]),
+    ):
+        cfg = d / (label + ".yaml")
+        cfg.write_text(m.render_mihomo_yaml(proxies, template))
+        if subprocess.run(
+            [program, "-t", "-d", d, "-f", cfg], capture_output=True, timeout=30
+        ).returncode:
+            raise RuntimeError(f"Mihomo rejected {label} configuration")
+        print("Mihomo", label, "OK")
+
+
+def exercise(d, caddy, xray, mihomo=None):
     cert, key = d / "site.crt", d / "site.key"
     subprocess.run([
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -87,7 +111,14 @@ def exercise(d, caddy, xray):
     for mode in m.LABELS:
         port = 443 if mode in ("x25519", "xhttp") else loopback_port(used, udp=True)
         items.append(m.make_pair(HOST, xray, mode, port=port, hop_range=""))
+    if mihomo:
+        check_client(d, mihomo, items)
+    # Exercise a server-side landing route without publishing its credentials.
+    ss = next(c for c, _ in items if m.profile(c) == "ss2022")
+    landing = m.link_for(ss).replace("@" + HOST + ":", "@" + LOCAL + ":")
+    items.append(m.make_pair(HOST, xray, "socks5", port=loopback_port(used), exit_ss=landing))
     m.render(d, HOST, xray, items)
+    assert landing not in (d / "client.txt").read_text()
     m.prepare_caddy(d, caddy)
     # Only substitute loopback test addresses, the temp root and an offline
     # certificate. Keep the generated routing, headers and TLS settings.
@@ -149,6 +180,8 @@ def exercise(d, caddy, xray):
         failed = []
         for c, _ in items:
             mode = m.profile(c)
+            if c.get("r4-exit-ss"):
+                mode += " → SS2022"
             try:
                 outbound = m.outbound(c)
                 tls = outbound.get("streamSettings", {}).get("tlsSettings")
@@ -165,8 +198,8 @@ def exercise(d, caddy, xray):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or not shutil.which("openssl"):
-        raise SystemExit("Usage: python3 tools/check-local.py /path/to/caddy /path/to/xray (requires openssl)")
+    if len(sys.argv) not in (3, 4) or not shutil.which("openssl"):
+        raise SystemExit("Usage: python3 tools/check-local.py CADDY XRAY [MIHOMO] (requires openssl)")
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp, patch.object(m, "root", Path(tmp)):
         exercise(Path(tmp), *[Path(p).resolve(strict=True) for p in sys.argv[1:]])
