@@ -1,4 +1,4 @@
-"""Exercise generated configs with real Caddy and Xray on loopback only."""
+"""Exercise Caddy, Xray and optional shadowsocks-rust on loopback only."""
 
 import contextlib
 import http.client
@@ -96,7 +96,7 @@ rules:
         print("Mihomo", label, "OK")
 
 
-def exercise(d, caddy, xray, mihomo=None):
+def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
     cert, key = d / "site.crt", d / "site.key"
     subprocess.run([
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -117,6 +117,8 @@ def exercise(d, caddy, xray, mihomo=None):
     ss = next(c for c, _ in items if m.profile(c) == "ss2022")
     landing = m.link_for(ss).replace("@" + HOST + ":", "@" + LOCAL + ":")
     items.append(m.make_pair(HOST, xray, "socks5", port=loopback_port(used), exit_ss=landing))
+    if ssserver:
+        items.append(m.make_pair(HOST, xray, "ss2022", port=loopback_port(used, udp=True), exit_ss=landing))
     m.render(d, HOST, xray, items)
     assert landing not in (d / "client.txt").read_text()
     m.prepare_caddy(d, caddy)
@@ -159,10 +161,26 @@ def exercise(d, caddy, xray, mihomo=None):
                 {"certificateFile": str(cert), "keyFile": str(key)}
             ]
     (d / "xray.json").write_text(json.dumps(config))
-    m.sub([xray, "run", "-test", "-c", d / "xray.json"])
-    with running([caddy, "run", "--config", d / "local.json"], web), running(
-        [xray, "run", "-c", d / "xray.json"], public
-    ):
+    if ssserver:
+        (d / "ssserver").symlink_to(ssserver)
+        (d / "sslocal").symlink_to(sslocal)
+        # In this fixture Rust can reach only loopback. Xray limits the
+        # destination further to the one temporary HTTPS port above.
+        runner = d / "ss_runtime.py"
+        fixture = m.SS_RUNTIME.replace(
+            "127.0.0.0/8\n",
+            f"[outbound_block_all]\n[outbound_allow_list]\n{LOCAL}/32\n[outbound_block_list]\n",
+            1,
+        )
+        assert fixture != m.SS_RUNTIME
+        runner.write_text(fixture)
+        with patch.object(m, "SS_RUNTIME", fixture):
+            m.check_core(d, xray, config)
+        service = [sys.executable, "-I", runner]
+    else:
+        m.sub([xray, "run", "-test", "-c", d / "xray.json"])
+        service = [xray, "run", "-c", d / "xray.json"]
+    with running([caddy, "run", "--config", d / "local.json"], web), running(service, public):
         for port in [web] + [c["port"] for c, _ in items if m.profile(c) in m.REALITY_MODES]:
             m.page(HOST, port)
             m.check_h2(HOST, port)
@@ -189,6 +207,11 @@ def exercise(d, caddy, xray, mihomo=None):
                     tls["certificates"] = [{"certificateFile": str(cert), "usage": "verify"}]
                 with patch.object(m, "outbound", return_value=outbound), patch.object(m, "say"):
                     m.verify_proxy(c, [(LOCAL, web, HOST, "/", 200)])
+                if c["type"] == "ss" and c.get("r4-exit-ss"):
+                    # The Rust SS-to-SS route must not expose a direct UDP path.
+                    assert m.mihomo_proxy_from_client(c)["udp"] is False
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                        udp.bind((LOCAL, c["port"]))
                 print(mode, "OK")
             except Exception as e:
                 print(mode, "FAILED", m.human_error(e))
@@ -198,8 +221,10 @@ def exercise(d, caddy, xray, mihomo=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or not shutil.which("openssl"):
-        raise SystemExit("Usage: python3 tools/check-local.py CADDY XRAY [MIHOMO] (requires openssl)")
+    if len(sys.argv) not in (3, 4, 6) or not shutil.which("openssl"):
+        raise SystemExit(
+            "Usage: python3 tools/check-local.py CADDY XRAY [MIHOMO [SSSERVER SSLOCAL]] (requires openssl)"
+        )
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp, patch.object(m, "root", Path(tmp)):
         exercise(Path(tmp), *[Path(p).resolve(strict=True) for p in sys.argv[1:]])

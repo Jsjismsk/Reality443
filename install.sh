@@ -4,8 +4,8 @@ set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-version='1.3.0'
-digest='4ec002ad159863c24cd43aaf5ed0ddf49e268f11e0e544b5b79213f07456e1ea'
+version='1.3.1'
+digest='4106dee38c76a57ff157889e8574e08bb244de337fdb9227597687b05fc3adc5'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
 fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
 target=/usr/local/bin/r443
@@ -15,6 +15,9 @@ language=${R4_LANG:-}
 if [ -z "$language" ] && [ -f /etc/r4-language ] && [ ! -L /etc/r4-language ]; then
   IFS= read -r language < /etc/r4-language || :
 fi
+
+lowercase_option() { printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
+language=$(lowercase_option "$language")
 
 msg() {
   if [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-}" != dumb ]; then
@@ -38,12 +41,12 @@ packages() {
 }
 
 usage='Usage  sh install.sh [--local] [--menu-only]'
-case "${1:-}" in
+case "$(lowercase_option "${1:-}")" in
   --help|-h) echo "$usage"; exit 0 ;;
   --version) echo "$version"; exit 0 ;;
 esac
 for arg in "$@"; do
-  case "$arg" in
+  case "$(lowercase_option "$arg")" in
     --local) [ "$local_file" = no ] || die "$usage"; local_file=yes ;;
     --menu-only) [ "$menu_only" = no ] || die "$usage"; menu_only=yes ;;
     *) die "$usage" ;;

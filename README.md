@@ -2,7 +2,7 @@
 
 R4 manages proxy nodes and port forwarding on Linux. Run **`r4`** to open the interactive menu. A node can serve several protocols, a static site and an optional HTTPS subscription. A Realm relay forwards TCP or UDP traffic to existing services.
 
-[Download v1.3.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.0/Reality443-v1.3.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.3.0)
+[Download v1.3.1](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.1/Reality443-v1.3.1.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.3.1/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.3.1)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -20,7 +20,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 The DNF adapter also recognizes AlmaLinux, CentOS Stream, RHEL and Fedora. Package availability depends on the enabled repositories.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.3.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.3.1/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -31,7 +31,7 @@ The installer checks the manager's SHA-256 digest, installs it at `/usr/local/bi
 
 ### Upgrade an existing node
 
-Run the installer above with `--menu-only` to update the manager. Check `r4 version`. The new menu and most fixes are available immediately. Use **`r4 refresh`** only when you want to rebuild managed Xray and Caddy files and restart services on a running node. A short connection interruption is expected. Back up any manual changes to generated files first. Refresh keeps node credentials, the website, existing overrides and the subscription URL. It reuses the installed service binaries. Use `r4 repair` to resume an interrupted initial certificate request. Never uninstall just to upgrade.
+Run the installer above with `--menu-only` to update the manager. Check `r4 version`. The new menu and most fixes are available immediately. Use **`r4 refresh`** only when you want to rebuild managed Xray and Caddy files and restart services on a running node. A short connection interruption is expected. Back up any manual changes to generated files first. Refresh keeps node credentials, the website, existing overrides and the subscription URL. It reuses installed Xray and Caddy binaries. Rebuilding a configuration that uses SS may download the pinned Rust tools. Use `r4 repair` to resume an interrupted initial certificate request. Never uninstall just to upgrade.
 
 ## Language
 
@@ -39,7 +39,7 @@ The menu opens in English by default. Press **L** or run `r4 lang` to choose Eng
 
 ## Using the menu
 
-The menu adapts to setup, a running or stopped node, and Realm mode. The initial view omits endpoint addresses and credentials. Press **S** on a configured node for the detailed status, **H** for commands, **A** to rebuild a running node, or **0** to return. The unconfigured menu uses **2** for help. Enter `:q` at an R4 prompt to cancel the current form. In an interactive terminal, a formatting error repeats only the affected field.
+The menu adapts to setup, a running or stopped node, and Realm mode. The initial view omits endpoint addresses and credentials. Press **S** on a configured node for the detailed status, **H** for commands, **A** to rebuild a running node, or **0** to return. The unconfigured menu uses **2** for help. All letter shortcuts and command names accept either case. Enter `:q` or `:Q` to cancel a form. **Input is visible**, including passwords and links. Use a private terminal and avoid recording the session. In an interactive terminal, a formatting error repeats only the affected field.
 
 Long operations show their current step. A failed check identifies the step and affected protocol numbers. `r4 check` verifies the existing files and services without rewriting a subscription. Use `r4 sub-sync` to rebuild a primary's subscription. `r4 link`, `r4 sub` and `r4 webroot` remain suitable for capturing a single result on stdout.
 
@@ -59,7 +59,7 @@ Long operations show their current step. A failed check identifies the step and 
 | VLESS · XHTTP + REALITY + ENC | TCP 443 or an additional HTTPS port | XHTTP (`auto` + `xmux` + padding) + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
 | VLESS · TCP + ENC (NAT / IX) | Random high TCP (20000–59999), no domain | VLESS Encryption (X25519) over TCP without TLS/REALITY, ideal for NAT / IX hosts behind Realm |
 | Hysteria 2 | Random high UDP (20000–59999) + port hopping | QUIC, 60-second UDP idle timeout, persistent `nftables` hop redirect (`&mport=` / `ports:`) |
-| Shadowsocks 2022 | Random high TCP and UDP (20000–59999), no domain | `2022-blake3-aes-128-gcm` with a random 16-byte key |
+| Shadowsocks 2022 | Random high port (20000–59999), TCP and UDP for direct use, TCP only with an SS exit | `2022-blake3-aes-128-gcm` with a random 16-byte key |
 | SOCKS5 | Random high TCP (20000–59999), no domain | Random username and password, optional source IP or CIDR |
 
 Use `r4 protocol` to add, replace or remove protocols. REALITY uses your own domain and Caddy site. The TCP + ENC option works without REALITY or TLS. Legacy XHTTP over TLS remains supported.
@@ -68,14 +68,28 @@ Use `r4 protocol` to add, replace or remove protocols. REALITY uses your own dom
 - Automatic high ports skip kernel reservations and prefer space outside the ephemeral range. TCP and UDP are checked separately. Allow the selected ports in any external firewall. Keep active loopback listeners private. IP-only NAT installations can use an explicitly mapped port if it is free.
 - The HY2 wizard suggests a free 200-port UDP range when possible. Enter `-` if you can forward only one port. R4 omits hopping from exports through a single front-end relay. A new manual range may cover at most 10,000 ports. Existing 10,001-port ranges can still be read.
 
-Every protocol install, add or replace prompt supports:
-- Custom display name (Unicode/emoji supported; rename later via `r4 protocol` → **`5`**).
-- Optional **front-end relay IP/domain + port** (exported in both `r4 link` and Mihomo YAML subscriptions; update later via `r4 protocol` → **`6`**).
-- Optional **landing SS2022 exit URI** (`ss://...`, SIP002 or plain `cipher:password`) so Xray forwards that inbound's traffic to the landing SS2022 server (enabling **Front-end Relay → IX → Landing** chains; update later via `r4 protocol` → **`7`**). Landing credentials stay private in `xray.json` / `client.yaml` and are never exported to subscriptions or share links.
+### Edit an existing protocol
 
-When editing an existing relay or landing exit, **Enter keeps it** and **`-` clears it**. Setting a front-end address only changes client exports. The separate Realm service must actually forward traffic. A landing exit changes server-side routing. Adding a protocol places it first, replacing one preserves its list position and rotates its credentials, and removing a protocol renumbers later entries.
+Open **3** in the node menu or run `r4 protocol`. Options **5–9** and **H** keep the node's cipher, credentials and position. **2** replaces the protocol and generates new credentials.
 
-Changing a protocol briefly restarts the services. R4 preserves credentials for the other protocols and attempts to restore the previous configuration if validation fails. Import fresh links for replaced protocols.
+| Option | What changes |
+|---|---|
+| **5** | Rename the protocol. |
+| **6** | Set or remove the front-end IP/domain and public port in client exports. A new address defaults to the existing relay port. Configure forwarding separately. |
+| **7** | Paste an SS or SS2022 exit URI. If an exit exists, type just its new port to keep its address, cipher and password. The exit affects server routing. Its credentials stay out of share links and subscriptions. |
+| **8** | Change the server's listen port. An existing front-end endpoint stays fixed. Point its forwarding rule at the new port and check cloud firewall and NAT rules. |
+| **9** | Change only the public relay port. The server keeps listening on its current port. |
+| **H** | Change the HY2 hopping range. This option appears only for HY2. |
+
+Press **Enter** to keep an existing value. Enter `-` to remove a relay, clear an exit or disable hopping. A change to the listener, hopping range or exit briefly restarts services. R4 checks ports and attempts to restore the previous configuration if application fails. Refresh client subscriptions or reimport links when exported settings change. Adding a protocol places it first. Removing one renumbers subsequent entries.
+
+### Shadowsocks on new installations
+
+An SS2022 listener or an SS exit triggers installation of [shadowsocks-rust v1.25.0](https://github.com/shadowsocks/shadowsocks-rust/releases/tag/v1.25.0). R4 verifies the SHA-256 of the official x86_64 or aarch64 Linux musl archive and each executable, and checks their versions. Nodes without SS skip this download. The unprivileged `r443-xray` service runs Xray with `ssserver` for SS listeners and `sslocal` for SS exits. The supervisor derives the live configuration from the private `xray.json` model. Use `r4 check` to validate the running node.
+
+Exit links accept `ss://` with SIP002 or percent-encoded credentials for AES-128-GCM, AES-256-GCM, ChaCha20-IETF-Poly1305 and SS2022, without plugins. Keep `client.yaml` and `xray.json` private.
+
+**SS input with an SS exit uses TCP only.** The upstream [outbound proxy only handles TCP](https://github.com/shadowsocks/shadowsocks-rust/blob/v1.25.0/README.md#L925-L930). R4 disables UDP on that listener and sets `udp: false` in the local Mihomo export to prevent direct UDP egress. Plain `ss://` links cannot carry this flag. Disable UDP in clients importing such links. Clearing the exit restores direct TCP and UDP if the UDP port is free.
 
 **SOCKS5 accepts remote connections by default.** Its credentials and traffic travel in cleartext. Restrict the source network and use a protected connection.
 
@@ -230,6 +244,6 @@ python3 tools/build.py
 python3 -m unittest discover -s tests
 ```
 
-With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. The test also exercises a SOCKS5 inbound with an SS2022 landing exit. Pass a Mihomo executable as the third argument to check local and imported YAML in an offline template. This test does not exercise service managers, public ACME or live nftables.
+With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. The test also exercises a SOCKS5 inbound with an SS2022 landing exit. Pass a Mihomo executable as the third argument to check local and imported YAML in an offline template. For the production Rust service path, run `python3 tools/check-local.py CADDY XRAY MIHOMO SSSERVER SSLOCAL` with paths to all five executables. This also tests SS2022 through another SS2022 endpoint and checks that the chained listener leaves UDP closed. This test does not exercise service managers, public ACME or live nftables.
 
 Release dependencies include [Xray 26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22), [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9), [Realm 2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) and [acmez 3.1.7](https://github.com/mholt/acmez/tree/v3.1.7). The ACME helper directory includes the Go and acmez licenses.

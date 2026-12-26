@@ -33,6 +33,8 @@ class Audit(unittest.TestCase):
         ):
             self.mock(m, name, val)
         self.mock(m.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid()))
+        self.mock(m.platform, "machine", return_value="aarch64")
+        self.mock(m, "ss_binary_ok", return_value=True)  # No release downloads in unit fixtures.
         self.mock(m, "sub", return_value="")
         self.mock(m, "rc", return_value=0)
         self.mock(m, "ensure_sub_watcher")
@@ -51,10 +53,6 @@ class Audit(unittest.TestCase):
         self.assertNotIn(m.client(self.d)["uuid"], self.out.getvalue())
         self.assertNotIn(m.primary_file(self.d).name, self.out.getvalue())
         self.assertIn("r4 link", self.out.getvalue())
-        self.mock(m.sys.stdin, "isatty", return_value=True)
-        gp = self.mock(m.getpass, "getpass", return_value="sample")
-        self.assertEqual(m.ask_secret("Password"), "sample")
-        gp.assert_called_once()
 
     def test_busy_site_fails_before_collecting_credentials(self):
         self.mock(m, "root", self.d / "new")
@@ -121,6 +119,14 @@ class Audit(unittest.TestCase):
     def test_ip_node_exit_can_change_and_roll_back(self):
         m.generate(self.d, "192.0.2.2", "xray", "ss2022", port=25000, web=False)
         link = m.local_links(self.d)
+        self.mock(m, "XRAY_LOG", self.d / "log").touch()
+        self.mock(m, "XRAY_UNIT", self.d / "unit").touch()
+        self.mock(m, "netunit", self.d / "queue")
+        self.mock(m, "sync_firewall")
+        self.mock(m, "sync_hy2_hop")
+        self.mock(m, "check_port")
+        self.mock(m.shutil, "chown")
+        self.mock(m.os, "chown")
         reload_node = self.mock(m, "reload_node")
         m.set_protocol_exit(0, link[0].replace("192.0.2.2", "192.0.2.3"))
         self.assertFalse(m.web_enabled(self.d))

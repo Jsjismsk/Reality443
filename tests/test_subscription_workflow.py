@@ -55,11 +55,10 @@ class SubscriptionWorkflow(unittest.TestCase):
             self.assertEqual(m.peers_of(self.d), [new, other])
             self.assertEqual(self.feed.read_bytes(), before)
 
-    def test_menu_replaces_hidden_link_and_cancel_does_nothing(self):
+    def test_menu_replaces_visible_link_and_cancel_does_nothing(self):
         self.mock(m, "choose", side_effect=["2", "2", "9", "9", "0"])
-        self.mock(m, "ask", side_effect=["bad index", "1"])
         updated = self.link.replace("pass", "next-secret")
-        self.mock(m, "ask_secret", side_effect=["", self.link, updated])
+        self.mock(m, "ask", side_effect=["", self.link, "bad index", "1", updated])
         m.manage_peers()
         self.assertEqual(m.peers_of(self.d), [updated])
         self.assertNotIn("next-secret", self.out.getvalue())
@@ -87,9 +86,9 @@ class SubscriptionWorkflow(unittest.TestCase):
         self.assertNotIn("private", self.out.getvalue())
         self.assertFalse(m.peers_of(self.d))
 
-    def test_interactive_retry_keeps_input_hidden(self):
+    def test_retry_does_not_repeat_credentials_in_error_messages(self):
         self.mock(m.sys.stdin, "isatty", return_value=True)
-        self.mock(m, "ask_secret", side_effect=["ss://private@bad.example.org:abc", self.link])
+        self.mock(m, "ask", side_effect=["ss://private@bad.example.org:abc", self.link])
         self.assertEqual(m._prompt_peer(), self.link)
         self.assertNotIn("private", self.out.getvalue())
         self.assertNotIn(self.link, self.out.getvalue())
@@ -251,8 +250,7 @@ class SubscriptionWorkflow(unittest.TestCase):
         m.add_peer(self.d, self.link)
         self.mock(m, "choose", side_effect=["6", "9", "0"])
         self.mock(m, "verify_feed")
-        self.mock(m, "ask", return_value="1")
-        self.mock(m, "ask_secret", return_value=self.link + "#changed")
+        self.mock(m, "ask", side_effect=["1", self.link + "#changed"])
         m.manage_peers()
         self.assertNotEqual(m.feed(self.d), self.feed)
         self.assertEqual(m.peers_of(self.d), [self.link + "#changed"])

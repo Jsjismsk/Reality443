@@ -38,6 +38,8 @@ class Workflow(unittest.TestCase):
         self.mock(m, "XRAY_LOG", self.temp / "log")
         self.mock(m, "netunit", self.temp / "queue")
         self.mock(m, "locked", side_effect=contextlib.nullcontext)
+        self.mock(m.platform, "machine", return_value="aarch64")
+        self.mock(m, "ss_binary_ok", return_value=True)  # No release downloads in unit fixtures.
         self.mock(m, "sub", return_value="")
         self.mock(m, "bind_address", return_value="0.0.0.0")
         self.mock(m, "check_port")

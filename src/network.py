@@ -80,7 +80,7 @@ TEXT = {
 
 
 def t(key, *args):
-    lang = os.environ.get("R4_LANG", "en")
+    lang = os.environ.get("R4_LANG", "en").lower()
     if lang in ("zh", "ru") and key in TEXT:
         key = TEXT[key][lang == "ru"]
     return key.format(*args) if args else key
@@ -710,13 +710,14 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) != 2:
             raise RuntimeError(t("Pass one network action."))
-        if sys.argv[1] == "probe":
+        action = sys.argv[1].lower()
+        if action == "probe":
             print(json.dumps(tuning_snapshot()))
             sys.exit(0)
         lock = os.open(str(state.parent), os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            main(sys.argv[1])
+            main(action)
         finally:
             os.close(lock)
     except Exception as e:

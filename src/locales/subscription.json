@@ -14,7 +14,7 @@
   "Reset override and discard manual entries": ["重置覆写并清除手工添加的条目", "Сбросить настройки и удалить ручные записи"],
   "Replace a secondary link": ["替换从节点链接", "Заменить ссылку дополнительного узла"],
   "Invalid link": ["无效链接", "Недействительная ссылка"],
-  "Paste one node link. Hidden input, blank to cancel": ["粘贴一条节点链接，输入隐藏，留空取消", "Вставьте одну ссылку узла. Ввод скрыт, пустая строка отменяет действие"],
+  "Paste one node link. Input is visible, blank to cancel": ["粘贴一条节点链接，输入可见，留空取消", "Вставьте одну ссылку узла. Ввод виден, пустая строка отменяет действие"],
   "Subscription changed. Reopen r4 peers.": ["订阅已发生变化，请重新运行 r4 peers。", "Подписка изменилась. Снова запустите r4 peers."],
   "Number to replace, blank to cancel": ["要替换的编号，留空取消", "Номер для замены, пустая строка для отмены"],
   "Replaced. Refresh the subscription on your client.": ["已替换，请在客户端刷新订阅。", "Ссылка заменена. Обновите подписку в клиенте."]

@@ -34,6 +34,8 @@ class Transitions(unittest.TestCase):
         self.mock(m, "XRAY_LOG", self.d / "r443-xray.log")
         self.mock(m, "netunit", m.system.path("r443-cake"))
         self.mock(m, "rc", side_effect=self.service)
+        self.mock(m.platform, "machine", return_value="aarch64")
+        self.mock(m, "ss_binary_ok", return_value=True)  # No release downloads in unit fixtures.
         self.mock(m, "sub", side_effect=self.command)
         self.mock(m, "bind_address", return_value="0.0.0.0")
         self.mock(m, "check_port")
@@ -110,6 +112,100 @@ class Transitions(unittest.TestCase):
             for p in self.d.rglob("*")
             if p.is_file() and "state" not in p.relative_to(self.d).parts
         }
+
+    def menu(self, *answers):
+        with patch.object(m, "locked", side_effect=contextlib.nullcontext), \
+                patch.object(m, "ask", side_effect=answers) as prompt:
+            m.protocol_menu()
+            self.assertEqual(prompt.call_count, len(answers))
+
+    def test_relay_port_and_listener_can_change_independently(self):
+        self.setup_node(True)
+        m.promote(self.d)
+        token = m.feed(self.d)
+        key = m.client(self.d)["password"]
+        self.menu("6", "2001:db8::1", "5443")
+        self.menu("9", "6443")
+        self.menu("6", "front.example.org", "")
+        self.assertEqual(m.client(self.d)["port"], 30001)
+        m.launch.assert_not_called()
+        link = m.local_links(self.d)
+        self.assertIn("@front.example.org:6443", link[0])
+        self.menu("8", "30003")
+        self.assertEqual(m.client(self.d)["port"], 30003)
+        self.assertEqual(m.pairs(self.d)[0][1]["port"], 30003)
+        self.assertEqual(m.local_links(self.d), link)
+        self.menu("6", "-")
+        self.assertIn("@node.example.org:30003", m.local_links(self.d)[0])
+        self.assertEqual(m.client(self.d)["password"], key)
+        self.assertEqual(m.feed(self.d), token)
+        self.assertIn("30003", token.read_text())
+        self.assertNotIn("front.example.org", token.read_text())
+
+    def test_edit_ss_exit_port_preserves_secrets_and_restores_udp(self):
+        self.setup_node(True)
+        m.promote(self.d)
+        original = m.client(self.d)
+        link = m.local_links(self.d)
+        self.menu("7", "ss://aes-256-gcm:PaSS%23%3A%40@[2001:db8::1]:8080#node")
+        self.menu("7", "8443")
+        current = m.client(self.d)
+        parsed = m.parse_exit_ss(current["r4-exit-ss"])
+        self.assertEqual(parsed["method"], "aes-256-gcm")
+        self.assertEqual(parsed["address"], "2001:db8::1")
+        self.assertEqual(parsed["port"], 8443)
+        self.assertEqual(parsed["password"], "PaSS#:@")
+        self.assertEqual(m.local_links(self.d), link)
+        self.assertFalse(current["udp"])
+        self.assertEqual(m.pairs(self.d)[0][1]["settings"]["network"], "tcp")
+        for value in ("2001:db8::1", "PaSS", current["r4-exit-ss"]):
+            self.assertNotIn(value, m.feed(self.d).read_text())
+        before = self.snapshot()
+        with patch.object(m, "check_port", side_effect=RuntimeError("UDP busy")):
+            with self.assertRaisesRegex(RuntimeError, "UDP busy"):
+                self.menu("7", "-")
+        self.assertEqual(self.snapshot(), before)
+        self.menu("7", "-")
+        self.assertEqual(m.client(self.d), original)
+        self.assertEqual(m.pairs(self.d)[0][1]["settings"]["network"], "tcp,udp")
+
+    def test_hy2_hopping_edit_checks_ss_udp_and_listener(self):
+        self.setup_node(True)
+        self.certificate("node.example.org")
+        m.change_protocol("hy2", None, port=32000, hop_range="")
+        original = m.clients(self.d)
+        for bad_range in ("30000-30099", "32000-32009"):
+            with self.assertRaises(RuntimeError):
+                m.set_protocol_hops(0, bad_range)
+        self.menu("h", "31000-31009")
+        self.assertEqual(m.clients(self.d)[0]["ports"], "31000-31009")
+        with self.assertRaises(RuntimeError):
+            m.set_protocol_port(0, 31009)
+        self.menu("H", "-")
+        self.assertEqual(m.clients(self.d), original)
+
+    def test_unchanged_listener_and_exit_do_not_restart_services(self):
+        self.setup_node(False)
+        before = self.snapshot()
+        for op, value in (("7", ""), ("8", ""), ("8", "30001")):
+            self.menu(op, value)
+        with self.assertRaisesRegex(RuntimeError, "option 6"):
+            self.menu("9")
+        with self.assertRaisesRegex(RuntimeError, "own listener"):
+            m.set_protocol_exit(0, "ss://aes-128-gcm:x@192.0.2.1:30001")
+        self.assertEqual(self.snapshot(), before)
+        m.launch.assert_not_called()
+
+    def test_edit_rolls_back_service_and_subscription_on_failed_check(self):
+        self.setup_node(True)
+        m.promote(self.d)
+        before = self.snapshot()
+        m.verify_feed.side_effect = RuntimeError("feed unreachable")
+        with self.assertRaisesRegex(RuntimeError, "feed unreachable"):
+            m.set_protocol_port(0, 31415)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.running, set(m.units))
+        self.assertEqual(self.enabled, set(m.units))
 
     def test_ip_to_hy2_permits_acme_before_xray_preflight(self):
         self.setup_node(False)

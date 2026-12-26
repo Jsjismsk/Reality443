@@ -4,6 +4,9 @@ set -eu
 umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+action=$(printf '%s' "${1:-help}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+R4_LANG=$(printf '%s' "${R4_LANG:-en}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+export R4_LANG
 message() {
   case "${R4_LANG:-en}" in
     zh) printf '%b\n' "$2" ;;
@@ -11,10 +14,10 @@ message() {
     *) printf '%s\n' "$1" ;;
   esac
 }
-case "${1:-help}" in
+case "$action" in
   plan|plan-fq|apply|apply-fq|status|undo) ;;
   *) message 'Usage: sh tcp-tune.sh plan | plan-fq | apply | apply-fq | status | undo' '\0347\0224\0250\0346\0263\0225\0357\0274\0232sh tcp-tune.sh plan | plan-fq | apply | apply-fq | status | undo' '\0320\0222\0321\0213\0320\0267\0320\0276\0320\0262: sh tcp-tune.sh plan | plan-fq | apply | apply-fq | status | undo'
-     [ "${1:-help}" = help ] && exit 0
+     [ "$action" = help ] && exit 0
      exit 2 ;;
 esac
 [ "$#" = 1 ] && [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] || {
@@ -22,7 +25,7 @@ esac
   exit 1
 }
 command -v python3 >/dev/null || { message 'Python 3.9 or newer is required.' '\0351\0234\0200\0350\0246\0201 Python 3.9 \0346\0210\0226\0346\0233\0264\0351\0253\0230\0347\0211\0210\0346\0234\0254\0343\0200\0202' '\0320\0242\0321\0200\0320\0265\0320\0261\0321\0203\0320\0265\0321\0202\0321\0201\0321\0217 Python 3.9 \0320\0270\0320\0273\0320\0270 \0320\0275\0320\0276\0320\0262\0320\0265\0320\0265.' >&2; exit 1; }
-exec python3 -I - "$1" <<'PYTCP'
+exec python3 -I - "$action" <<'PYTCP'
 import fcntl
 import json
 import os

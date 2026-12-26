@@ -34,6 +34,8 @@ class Profiles(unittest.TestCase):
         self.mock(m, "sync_firewall")
         self.mock(m, "sync_hy2_hop")
         self.mock(m.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid()))
+        self.mock(m.platform, "machine", return_value="aarch64")
+        self.mock(m, "ss_binary_ok", return_value=True)  # No release downloads in unit fixtures.
         self.mock(m, "sub", side_effect=self.binary)
         self.make(self.d, "xhttp")
         self.own = m.link_for(m.client(self.d))
@@ -55,6 +57,38 @@ class Profiles(unittest.TestCase):
     def make(self, d, mode):
         m.generate(d, "local.example.org", "xray", mode)
         (d / "caddy.json").write_text("{}")
+
+    def test_port_and_exit_edits_keep_all_protocol_identities(self):
+        for mode in m.LABELS:
+            with self.subTest(mode=mode):
+                domain = "local.example.org"
+                start = 443 if mode in m.REALITY_MODES or mode == "xhttp" else 31000
+                items = [m.make_pair(domain, "xray", mode, port=start, hop_range="")]
+                client, inbound = items[0]
+                before = dict(client)
+                settings = dict(inbound["settings"])
+                with patch.object(m, "sub", side_effect=AssertionError("unexpected keygen")):
+                    self.assertTrue(m.edit_pair(items, 0, "port", 32000, domain))
+                    self.assertEqual(client, {**before, "port": 32000})
+                    self.assertEqual(inbound["port"], 32000)
+                    self.assertEqual(inbound["settings"], settings)
+                    self.assertTrue(m.edit_pair(items, 0, "port", start, domain))
+                    self.assertTrue(m.edit_pair(items, 0, "exit", "ss://aes-256-gcm:SeCreT@exit.example.org:8000", domain))
+                    self.assertTrue(m.edit_pair(items, 0, "exit", "", domain))
+                    self.assertEqual(client, before)
+                    self.assertEqual(inbound["settings"], settings)
+
+    def test_shortcuts_ignore_case_but_values_do_not(self):
+        self.assertEqual(m.answer("CaseSensitive"), "CaseSensitive")
+        with self.assertRaises(m.Cancelled):
+            m.answer(":Q")
+        with patch.object(m, "ask", side_effect=["h", "A"]):
+            for key in ["H", "a"]:
+                self.assertEqual(m.choose("Menu", {key: "Action"}), key)
+        with patch.dict(os.environ, {"R4_LANG": "Zh"}):
+            self.assertEqual(m.preferred_language(), "zh")
+        for cmd in ([sys.executable, "-I", BASE / "r443"], ["sh", BASE / "install.sh"]):
+            self.assertEqual(subprocess.check_output([*cmd, "--VeRsIoN"], text=True).strip(), m.VERSION)
 
     def test_protocols(self):
         for mode in m.LABELS:
@@ -877,6 +911,11 @@ rules:
 
         # set_protocol_exit sets and clears cleanly.
         self.mock(m, "root", out)
+        self.mock(m, "XRAY_LOG", out / "log").touch()
+        self.mock(m, "XRAY_UNIT", out / "unit").touch()
+        self.mock(m, "netunit", out / "queue")
+        self.mock(m, "prepare_caddy", side_effect=lambda d, b: (d / "caddy.json").write_text("{}"))
+        self.mock(m.shutil, "chown")
         self.mock(m, "reload_node")
         self.mock(m, "preflight")
         self.mock(m.grp, "getgrgid", return_value=SimpleNamespace(gr_name="r443x"))

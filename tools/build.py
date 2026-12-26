@@ -28,7 +28,7 @@ body = (
     + body[body.index("def preferred_language()") :]
 )
 version = re.search(r'^VERSION = "([\d.]+)"$', body, re.M)[1]
-for name in ("acme-sha256.json", "index.html", "tcp-tune.sh", "network.py"):
+for name in ("acme-sha256.json", "index.html", "tcp-tune.sh", "network.py", "ss_runtime.py"):
     expression = f'Path(__file__).with_name("{name}").read_text()'
     assert body.count(expression) == 1
     body = body.replace(expression, repr((src / name).read_text()))

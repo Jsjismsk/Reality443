@@ -128,8 +128,7 @@ class Ports(unittest.TestCase):
         self.mock(m, "_kernel_port_ranges", return_value=([(20000, 59999)], []))
         self.mock(m, "_udp_listeners", return_value=set())
         self.mock(m, "warn")
-        self.mock(m, "ask", side_effect=["15000", "", "", ""])
-        self.mock(m, "ask_secret", return_value="")
+        self.mock(m, "ask", side_effect=["15000", "", "", "", ""])
         self.assertEqual(m.protocol_options("hy2"), {"port": 15000, "hop_range": ""})
         self.assertEqual(m.warn.call_count, 2)
 

@@ -1,0 +1,114 @@
+{
+  "Change only the relay port": [
+    "仅修改前置中转端口",
+    "Изменить только порт ретранслятора"
+  ],
+  "Change the local listen port": [
+    "修改本机监听端口",
+    "Изменить локальный порт"
+  ],
+  "Check your cloud firewall and any NAT mapping for the new port.": [
+    "请检查云安全组和 NAT 映射是否已放行新端口。",
+    "Проверьте облачный файрвол и настройки NAT для нового порта."
+  ],
+  "Downloading and verifying shadowsocks-rust {version}.": [
+    "正在下载并校验 shadowsocks-rust {version}。",
+    "Загрузка и проверка shadowsocks-rust {version}."
+  ],
+  "Edit HY2 hopping range": [
+    "修改 HY2 跳跃端口范围",
+    "Изменить диапазон портов HY2"
+  ],
+  "Edit the SS exit or its port": [
+    "修改落地 SS 或仅改落地端口",
+    "Изменить выход SS или его порт"
+  ],
+  "Edit without rotating node keys": [
+    "就地修改 · 保留加密方式与凭据",
+    "Изменить без смены шифра и ключей"
+  ],
+  "Enter a valid SS or SS2022 link without plugins.": [
+    "请输入有效的 SS 或 SS2022 链接，暂不支持插件。",
+    "Введите ссылку SS или SS2022 без плагинов."
+  ],
+  "HY2 range · Enter keeps it · - disables it": [
+    "HY2 跳跃范围 · 回车保留 · 输入 - 关闭",
+    "Диапазон HY2 · Enter оставить · - отключить"
+  ],
+  "Landing SS link (ss://...), blank for direct exit": [
+    "落地 SS 或 SS2022 链接（ss://…），留空直出",
+    "Выход SS или SS2022 (ss://…), пусто для прямого выхода"
+  ],
+  "Missing or modified Shadowsocks runtime. Run r4 refresh.": [
+    "Shadowsocks 运行脚本缺失或已被修改，请运行 r4 refresh。",
+    "Скрипт запуска Shadowsocks отсутствует или изменён. Выполните r4 refresh."
+  ],
+  "New local listen port, Enter to keep": [
+    "新的本机监听端口，回车保留",
+    "Новый локальный порт, Enter оставить"
+  ],
+  "New relay port, Enter to keep": [
+    "新的前置中转端口，回车保留",
+    "Новый порт ретранслятора, Enter оставить"
+  ],
+  "Node encryption and credentials stay unchanged. Services restart briefly.": [
+    "节点加密方式和凭据保持不变。服务将短暂重启。",
+    "Шифр и ключи узла сохранятся. Службы кратковременно перезапустятся."
+  ],
+  "Relay endpoint preserved. Forward it to the new local port.": [
+    "已保留前置中转地址和端口。请将中转转发到新的本机端口。",
+    "Адрес и порт ретранслятора сохранены. Настройте пересылку на новый локальный порт."
+  ],
+  "Relay exports use one port and omit HY2 hopping.": [
+    "使用前置中转时，分享链接和订阅只导出一个端口，不包含 HY2 跳跃范围。",
+    "С ретранслятором ссылки и подписки содержат один порт без диапазона HY2."
+  ],
+  "Replace protocol and generate new credentials": [
+    "替换协议并生成新凭据",
+    "Заменить протокол и создать новые ключи"
+  ],
+  "SS exit updated. Node credentials are unchanged.": [
+    "落地 SS 已更新，节点凭据保持不变。",
+    "Выход SS обновлён. Ключи узла сохранены."
+  ],
+  "SS link or new exit port · Enter keeps it · - clears it": [
+    "落地 SS 链接或新端口 · 回车保留 · 输入 - 清除",
+    "Ссылка SS или новый порт · Enter оставить · - удалить"
+  ],
+  "SS or SS2022 link (ss://...), Enter to cancel": [
+    "SS 或 SS2022 链接（ss://…），回车取消",
+    "Ссылка SS или SS2022 (ss://…), Enter отменить"
+  ],
+  "SS to SS uses TCP only. UDP is disabled to prevent direct egress.": [
+    "SS 入口经 SS 落地时仅支持 TCP。为避免 UDP 绕过落地直出，将关闭该入口的 UDP。",
+    "Для входа SS с выходом SS доступен только TCP. UDP отключён, чтобы исключить прямой выход."
+  ],
+  "Select a HY2 listener.": [
+    "请选择 HY2 协议。",
+    "Выберите вход HY2."
+  ],
+  "Set a relay address with option 6 first.": [
+    "请先通过选项 6 设置前置中转地址。",
+    "Сначала задайте адрес ретранслятора в пункте 6."
+  ],
+  "Set or clear the relay address and port": [
+    "设置或清除前置中转地址与端口",
+    "Настроить или убрать ретранслятор"
+  ],
+  "The SS exit cannot point to its own listener.": [
+    "落地 SS 不能指向当前协议自身的监听地址和端口。",
+    "Выход SS не может указывать на собственный вход."
+  ],
+  "Unexpected shadowsocks-rust version.": [
+    "shadowsocks-rust 版本与预期不符。",
+    "Версия shadowsocks-rust не соответствует ожидаемой."
+  ],
+  "Unsupported SS cipher. Use AES-GCM, ChaCha20-IETF-Poly1305 or SS2022.": [
+    "不支持该 SS 加密方式。请使用 AES-GCM、ChaCha20-IETF-Poly1305 或 SS2022。",
+    "Используйте AES-GCM, ChaCha20-IETF-Poly1305 или SS2022."
+  ],
+  "Use option 9 to change the relay port only.": [
+    "如只需修改前置中转端口，请使用选项 9。",
+    "Чтобы изменить только порт ретранслятора, выберите пункт 9."
+  ]
+}

@@ -3,7 +3,6 @@ import copy
 import datetime as dt
 import contextlib
 import fcntl
-import getpass
 import grp
 import hashlib
 import http.client
@@ -36,7 +35,7 @@ else:
     from terminal import cell_width, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 # Embedded at build time. Dev runs read adjacent assets.
 SITE = Path(__file__).with_name("index.html").read_text()
@@ -66,7 +65,7 @@ def preferred_language():
         lang = LANG_FILE.read_text().strip() if LANG_FILE.is_file() else "en"
     except (OSError, UnicodeError):
         lang = "en"
-    lang = os.environ.get("R4_LANG", lang)
+    lang = os.environ.get("R4_LANG", lang).lower()
     return lang if lang in LANGUAGES else "en"
 
 
@@ -97,6 +96,7 @@ def set_language(code=None):
         if choice == "0":
             return
         code = order[int(choice) - 1]
+    code = code.lower()
     require(code in LANGUAGES, "Use r4 lang en, zh or ru.")
     require(os.geteuid() == 0, "Run this command as root.")
     if os.path.lexists(LANG_FILE):
@@ -104,7 +104,7 @@ def set_language(code=None):
             LANG_FILE.is_file()
             and not LANG_FILE.is_symlink()
             and LANG_FILE.stat().st_uid == 0
-            and LANG_FILE.read_text(errors="replace").strip() in LANGUAGES,
+            and LANG_FILE.read_text(errors="replace").strip().lower() in LANGUAGES,
             "Unexpected language file.",
         )
     atomic(LANG_FILE, (code + "\n").encode(), 0o644)
@@ -197,10 +197,11 @@ def ok(s):
 
 
 def prompt_line(label):
-    lines = wrap_cells(plain_text(tr(label)), screen_width() - 6)
+    logline("")
+    lines = wrap_cells(plain_text(tr(label)), screen_width() - 9)
     for part in lines[:-1]:
-        logline("    " + part)
-    return paint("  › " + lines[-1] + "  ", "cyan")
+        logline("      " + part)
+    return paint("   ›  " + lines[-1] + "   ", "cyan")
 
 
 _phase_depth = 0
@@ -759,6 +760,12 @@ def _hop_bounds(spec):
     return int(a), int(b)
 
 
+def ss_udp(c):
+    # ssserver forwards TCP to the configured upstream SOCKS proxy. Its
+    # UDP relay sends directly, so chained SS listeners must be TCP-only.
+    return not c.get("r4-exit-ss")
+
+
 def _used_ports(cs):
     used_tcp, used_udp, used_ranges = set(), set(), []
     for c in cs:
@@ -766,7 +773,7 @@ def _used_ports(cs):
         p = int(c["port"])
         if k != "hy2":
             used_tcp.add(p)
-        if k in ("hy2", "ss2022"):
+        if k == "hy2" or (k == "ss2022" and ss_udp(c)):
             used_udp.add(p)
         if k == "hy2" and c.get("ports"):
             b = _hop_bounds(c["ports"])
@@ -948,36 +955,41 @@ def _listen_port(mode, raw):
     return port
 
 
+def ss_label(parsed):
+    return "SS2022" if parsed["method"].startswith("2022-") else "SS"
+
+
 def parse_exit_ss(raw):
     s = (raw or "").strip()
     if not s:
         return None
     require(
         0 < len(s) <= 4096 and not re.search(r"[\s\x00-\x1f\x7f]", s),
-        tr("Enter a valid Shadowsocks 2022 ss:// link."),
+        tr("Enter a valid SS or SS2022 link without plugins."),
     )
     u = urllib.parse.urlsplit(s)
     require(
         u.scheme.lower() == "ss" and u.hostname and u.port and u.username
         and not u.query and u.path in ("", "/"),
-        tr("Enter a valid Shadowsocks 2022 ss:// link."),
+        tr("Enter a valid SS or SS2022 link without plugins."),
     )
     require(1 <= u.port <= 65535, tr("Invalid client port."))
+    require("%" not in u.hostname, tr("Enter a valid SS or SS2022 link without plugins."))
     try:
         addr = str(ipaddress.ip_address(u.hostname))
     except ValueError:
         addr = host(u.hostname)
     if u.password is not None:
-        method = urllib.parse.unquote(u.username)
-        password = urllib.parse.unquote(u.password)
+        method = urllib.parse.unquote(u.username, errors="strict")
+        password = urllib.parse.unquote(u.password, errors="strict")
     else:
         encoded = urllib.parse.unquote(u.username)
         padded = encoded + "=" * (-len(encoded) % 4)
         try:
             decoded = base64.b64decode(padded, altchars=b"-_", validate=True).decode()
         except (ValueError, UnicodeDecodeError):
-            raise RuntimeError(tr("Enter a valid Shadowsocks 2022 ss:// link.")) from None
-        require(":" in decoded, tr("Enter a valid Shadowsocks 2022 ss:// link."))
+            raise RuntimeError(tr("Enter a valid SS or SS2022 link without plugins.")) from None
+        require(":" in decoded, tr("Enter a valid SS or SS2022 link without plugins."))
         method, password = decoded.split(":", 1)
     require(
         method
@@ -986,7 +998,7 @@ def parse_exit_ss(raw):
             ord(ch) < 32 or ord(ch) == 127 or ch in "\u0085\u2028\u2029"
             for ch in (method + password)
         ),
-        tr("Enter a valid Shadowsocks 2022 ss:// link."),
+        tr("Enter a valid SS or SS2022 link without plugins."),
     )
     size = {
         "2022-blake3-aes-128-gcm": 16,
@@ -1000,7 +1012,15 @@ def parse_exit_ss(raw):
         )
     except ValueError:
         valid = False
-    require(valid, tr("Invalid SS2022 cipher or key length."))
+    if method == "chacha20-poly1305":
+        method = "chacha20-ietf-poly1305"
+    if method.startswith("2022-"):
+        require(valid, tr("Invalid SS2022 cipher or key length."))
+    else:
+        require(
+            method in ("aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305"),
+            tr("Unsupported SS cipher. Use AES-GCM, ChaCha20-IETF-Poly1305 or SS2022."),
+        )
     userinfo = (
         base64.urlsafe_b64encode((method + ":" + password).encode())
         .decode()
@@ -1058,6 +1078,35 @@ def xhttp_options(domain, path):
     }
 
 
+def site_tls(domain, alpn):
+    base = "/opt/reality443/state/data/caddy/certificates/" + LE_ISSUER + "/" + domain + "/" + domain
+    return {
+        "alpn": [alpn],
+        "certificates": [{
+            "certificateFile": base + ".crt",
+            "keyFile": base + ".key",
+            "oneTimeLoading": False,
+        }],
+    }
+
+
+def xhttp_listener(ib, domain, port):
+    # On the legacy TLS profile only, Caddy terminates TLS on 443. Other
+    # ports terminate TLS in Xray with the same site certificate.
+    stream = ib["streamSettings"]
+    opts = stream.setdefault("sockopt", {})
+    if port == 443:
+        ib.update(listen="127.0.0.1", port=18443)
+        stream["security"] = "none"
+        stream.pop("tlsSettings", None)
+        opts["trustedXForwardedFor"] = ["127.0.0.1", "::1"]
+    else:
+        ib.update(listen=bind_address(), port=port)
+        stream["security"] = "tls"
+        stream.setdefault("tlsSettings", site_tls(domain, "h2"))
+        opts.pop("trustedXForwardedFor", None)
+
+
 def make_pair(
     domain,
     xray,
@@ -1075,12 +1124,6 @@ def make_pair(
         port = _listen_port(mode, port)
     path = "/transfer/" + secrets.token_hex(12)
     uid = str(uuid.uuid4())
-    cert = (
-        "/opt/reality443/state/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/"
-        + domain
-        + "/"
-        + domain
-    )
     if mode in ("enc", "ss2022", "socks5"):
         if port is None:
             port = random_high_port(tcp=True, udp=(mode == "ss2022"))
@@ -1151,16 +1194,7 @@ def make_pair(
             "streamSettings": {
                 "network": "hysteria",
                 "security": "tls",
-                "tlsSettings": {
-                    "alpn": ["h3"],
-                    "certificates": [
-                        {
-                            "certificateFile": cert + ".crt",
-                            "keyFile": cert + ".key",
-                            "oneTimeLoading": False,
-                        }
-                    ],
-                },
+                "tlsSettings": site_tls(domain, "h3"),
                 "hysteriaSettings": {"version": 2},
             },
         }
@@ -1184,42 +1218,11 @@ def make_pair(
         )
         server_opts = {"path": path, "host": domain, "mode": "auto"}
         client_opts = xhttp_options(domain, path)
-        if port == 443:
-            inbound = {
-                "tag": "xhttp",
-                "listen": "127.0.0.1",
-                "port": 18443,
-                "protocol": "vless",
-                "settings": {"clients": [{"id": uid}], "decryption": "none"},
-                "streamSettings": {
-                    "network": "xhttp",
-                    "security": "none",
-                    "xhttpSettings": server_opts,
-                },
-            }
-        else:
-            inbound = {
-                "tag": f"xhttp-{port}",
-                "listen": bind_address(),
-                "port": port,
-                "protocol": "vless",
-                "settings": {"clients": [{"id": uid}], "decryption": "none"},
-                "streamSettings": {
-                    "network": "xhttp",
-                    "security": "tls",
-                    "tlsSettings": {
-                        "alpn": ["h2"],
-                        "certificates": [
-                            {
-                                "certificateFile": cert + ".crt",
-                                "keyFile": cert + ".key",
-                                "oneTimeLoading": False,
-                            }
-                        ],
-                    },
-                    "xhttpSettings": server_opts,
-                },
-            }
+        inbound = {
+            "protocol": "vless",
+            "settings": {"clients": [{"id": uid}], "decryption": "none"},
+            "streamSettings": {"network": "xhttp", "xhttpSettings": server_opts},
+        }
         client = {
             "name": domain + " · XHTTP",
             "server": domain,
@@ -1331,7 +1334,7 @@ def make_pair(
                 "support-x25519mlkem768": True,
             },
         }
-    if not (mode == "xhttp" and client["port"] == 443):
+    if mode != "xhttp":
         inbound["listen"] = bind_address()
     inbound["tag"] = mode if client["port"] == 443 else f"{mode}-{client['port']}"
     if mode == "hy2":
@@ -1342,21 +1345,23 @@ def make_pair(
             "tcpKeepAliveInterval": 10,
             "tcpNoDelay": True,
         }
-        if mode == "xhttp" and client["port"] == 443:
-            sockopt["trustedXForwardedFor"] = ["127.0.0.1", "::1"]
         inbound["streamSettings"]["sockopt"] = sockopt
+    if mode == "xhttp":
+        xhttp_listener(inbound, domain, port)
     custom_name = _clean_display_name(name)
     if custom_name:
         client["name"] = custom_name
     rh = _clean_relay_host(relay_host)
     if rh:
-        rp = int(relay_port or client["port"])
-        require(1 <= rp <= 65535, tr("Invalid client port."))
+        rp = relay_port_value(client["port"] if relay_port is None else relay_port)
         client["r4-relay-host"] = rh
         client["r4-relay-port"] = rp
     parsed_exit = parse_exit_ss(exit_ss)
     if parsed_exit:
         client["r4-exit-ss"] = parsed_exit["uri"]
+        if mode == "ss2022":
+            client["udp"] = False
+            inbound["settings"]["network"] = "tcp"
     return client, inbound
 
 
@@ -1415,7 +1420,7 @@ def render(d, domain, xray, items, isolated=True, web=True):
     tcp_seen, udp_seen, hop_ranges = set(), set(), []
     reality_443 = 0
     xhttp_paths = set()
-    for c, _ in items:
+    for c, ib in items:
         k = profile(c)
         p = int(c["port"])
         require(
@@ -1454,6 +1459,9 @@ def render(d, domain, xray, items, isolated=True, web=True):
             require(p not in tcp_seen, tr("Two protocols use the same port."))
             tcp_seen.add(p)
             if k == "ss2022":
+                c["udp"] = ss_udp(c)
+                ib["settings"]["network"] = "tcp,udp" if c["udp"] else "tcp"
+            if k == "ss2022" and ss_udp(c):
                 require(
                     p not in udp_seen and not _port_in_ranges(p, hop_ranges),
                     tr("Two protocols use the same UDP port or hopping range."),
@@ -1525,6 +1533,11 @@ def render(d, domain, xray, items, isolated=True, web=True):
         target_out = "direct"
         if c.get("r4-exit-ss"):
             parsed = parse_exit_ss(c["r4-exit-ss"])
+            require(
+                not (k == "ss2022" and parsed["port"] == p
+                     and parsed["address"] in (domain, c["server"], "127.0.0.1", "::1")),
+                tr("The SS exit cannot point to its own listener."),
+            )
             out_tag = f"exit-{tag}"
             outbounds.append(
                 {
@@ -1660,8 +1673,8 @@ SITEBLOCK
             .replace("DOMAIN", domain),
             0o644,
         )
-    if not needs_cert(cs):
-        sub([xray, "run", "-test", "-c", d / "xray.json"])
+    if not needs_cert(cs) and not needs_shadowsocks(cs):
+        check_core(d, xray, cfg)
 
 
 artifacts = {
@@ -1692,6 +1705,92 @@ def download(link, expected, output):
         h.hexdigest() == expected,
         tr("Package checksum mismatch. Installation stopped."),
     )
+
+
+# Official static Linux builds and the hashes of the exact extracted binaries.
+SS_VERSION = "1.25.0"
+SS_RUNTIME = Path(__file__).with_name("ss_runtime.py").read_text()
+SS_RELEASES = {
+    "x86_64": {
+        "archive": "8439bf43c324b0fc273e663d0b1f8926fd8f666cbd1e0fd59b35096f0e778e92",
+        "ssserver": "d63836978a3d2534f0ea1206ca12502b77b965fcfed2958d327353071b6bbf91",
+        "sslocal": "370ee507bc94d05b03cebec6aa72d3bae2335a11a12d5a863a897f70acafe2ae",
+    },
+    "aarch64": {
+        "archive": "2c24915b56a05effdab5898848bacfbcb625bc277b18febafc7a3aa45f87f3b0",
+        "ssserver": "9a836be84d6dbacfe727dd22ea6b3e169b633568bb9e27171e1eba625ae1655f",
+        "sslocal": "25767d90f77346315bdcc5f243138f7e1824e600e9f3006c99af0e866f93498f",
+    },
+}
+
+
+def needs_shadowsocks(cs):
+    return any(c["type"] == "ss" or c.get("r4-exit-ss") for c in cs)
+
+
+def ss_binary_ok(path, digest):
+    if path.is_symlink() or not path.is_file():
+        return False
+    info = path.stat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022 or info.st_mode & 0o555 != 0o555:
+        return False
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(262144), b""):
+            h.update(chunk)
+    return h.hexdigest() == digest
+
+
+def stage_shadowsocks(d, cs):
+    """Stage all modifications before an active service is touched."""
+    if not needs_shadowsocks(cs):
+        return []
+    arch = platform.machine()
+    require(arch in SS_RELEASES, tr("Supported architectures are x86_64 and aarch64."))
+    pins = SS_RELEASES[arch]
+    binaries = ("ssserver", "sslocal")
+    staged = []
+    if not all(ss_binary_ok(root / name, pins[name]) for name in binaries):
+        say(tr("Downloading and verifying shadowsocks-rust {version}.").format(version=SS_VERSION))
+        filename = f"shadowsocks-v{SS_VERSION}.{arch}-unknown-linux-musl.tar.xz"
+        with tempfile.TemporaryDirectory(dir=d) as tmp:
+            archive = Path(tmp) / filename
+            download(
+                f"https://github.com/shadowsocks/shadowsocks-rust/releases/download/v{SS_VERSION}/{filename}",
+                pins["archive"], archive,
+            )
+            with tarfile.open(archive, "r:xz") as tar:
+                for name in binaries:
+                    entry = tar.getmember(name)
+                    require(entry.isfile() and 0 < entry.size <= 64 * 1024**2, tr("Invalid installation package"))
+                    binary = d / name
+                    with tar.extractfile(entry) as src, binary.open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    binary.chmod(0o755)
+                    require(ss_binary_ok(binary, pins[name]), tr("Package checksum mismatch. Installation stopped."))
+                    require(sub([binary, "-V"]).strip().split()[-1:] == [SS_VERSION],
+                            tr("Unexpected shadowsocks-rust version."))
+                    staged.append(name)
+    text(d / "ss_runtime.py", SS_RUNTIME, 0o644)
+    if not (d / "xray").exists():
+        # Temporary preflight only. The symlink is never installed.
+        (d / "xray").symlink_to(root / "xray")
+    return staged + ["ss_runtime.py"]
+
+
+def check_core(d, xray, cfg):
+    if any(v.get("protocol") == "shadowsocks" for section in ("inbounds", "outbounds")
+           for v in cfg.get(section, [])):
+        runner = d / "ss_runtime.py"
+        require(
+            runner.is_file() and not runner.is_symlink()
+            and runner.stat().st_uid == os.geteuid() and not runner.stat().st_mode & 0o022
+            and runner.read_text() == SS_RUNTIME,
+            tr("Missing or modified Shadowsocks runtime. Run r4 refresh."),
+        )
+        sub([sys.executable, "-I", runner, "--check", d / "xray.json"])
+    else:
+        sub([xray, "run", "-test", "-c", d / "xray.json"])
 
 
 def fetch_xray(d):
@@ -1789,7 +1888,7 @@ def check_port(ip, port, kind=socket.SOCK_STREAM):
         ) from exc
 
 
-def available(mode, port=None, hop_range="", need_web=True):
+def available(mode, port=None, hop_range="", need_web=True, *, ss_exit=False):
     require(mode in LABELS, tr("Unsupported protocol."))
     if port is None:
         require(mode != "hy2", tr("HY2 requires an explicit high UDP port."))
@@ -1806,7 +1905,7 @@ def available(mode, port=None, hop_range="", need_web=True):
         check_port("127.0.0.1", 18443 if mode == "xhttp" else 8443)
     else:
         check_port(address, port)
-        if mode == "ss2022":
+        if mode == "ss2022" and not ss_exit:
             check_port(address, port, socket.SOCK_DGRAM)
 
 
@@ -1828,16 +1927,26 @@ def setupuser(name):
     )
 
 
-def unit(name, program, args, user, need_web=True):
+def unit(name, program, args, user, need_web=True, *, rust=False, low_port=False):
+    exe = str(root / program)
+    capabilities = ""
+    if program == "xray" and rust:
+        exe = "/usr/bin/python3"
+        args = "-I /opt/reality443/ss_runtime.py"
+        # A file capability on Xray would clear the supervisor's Linux
+        # parent-death signal on exec. Pass only the needed ambient bit.
+        capabilities = 'no_new_privs="yes"\n'
+        if low_port:
+            capabilities += 'capabilities="^cap_net_bind_service"\n'
     if system.systemd:
-        return system.process(name, str(root / program), args, user, need_web=need_web)
+        return system.process(name, exe, args, user, need_web=need_web)
     dep = "need r443-web" if (program == "xray" and need_web) else "after firewall"
     return f'''#!/sbin/openrc-run
 description="Reality443 {program}"
-command="/opt/reality443/{program}"
+command="{exe}"
 command_args="{args}"
 command_user="{user}:{user}"
-command_background="yes"
+{capabilities}command_background="yes"
 pidfile="/run/{name}.pid"
 output_log="/var/log/{name}.log"
 error_log="/var/log/{name}.log"
@@ -2187,7 +2296,7 @@ def check_proxy():
     for i, c in enumerate(local, 1):
         label = f"#{i}/{len(local)} · {LABELS[profile(c)]}"
         if c.get("r4-exit-ss"):
-            label += " → SS2022"
+            label += " → SS"
         say(tr("Checking ") + label)
         try:
             verify_proxy(c)
@@ -2835,7 +2944,7 @@ def install(
             port = _recommended_port(mode, [])
         if mode == "hy2" and hop_range is None:
             hop_range = random_hop_range(exclude_ports={port})
-        available(mode, port, hop_range or "", need_web=need_web)
+        available(mode, port, hop_range or "", need_web=need_web, ss_exit=bool(exit_ss))
         active_units = ["r443-web", "r443-xray"] if need_web else ["r443-xray"]
         for u in active_units:
             require(not system.exists(u), tr("Service already exists · ") + u)
@@ -2872,10 +2981,14 @@ def install(
                 hop_range,
                 web=need_web,
             )
+            installed_clients = clients(d)
+            rust_files = stage_shadowsocks(d, installed_clients)
+            if rust_files and not needs_cert(installed_clients):
+                check_core(d, d / "xray", json.loads((d / "xray.json").read_text()))
             if need_web:
                 (d / "state").mkdir(mode=0o700)
                 prepare_caddy(d, d / "caddy")
-            available(mode, port, hop_range or "", need_web=need_web)
+            available(mode, port, hop_range or "", need_web=need_web, ss_exit=bool(exit_ss))
         with phase(4, 5, "Install files, permissions and services"):
             created = []
             placed = False
@@ -2900,9 +3013,9 @@ def install(
                         path.chmod(0o640)
                 if primary:
                     promote(d)
-                bins = ["xray", "caddy"] if need_web else ["xray"]
+                bins = (["xray", "caddy"] if need_web else ["xray"]) + rust_files
                 if not system.systemd:
-                    restrict_openrc_binary(d / "xray", user_x, has_reality_443(clients(d)))
+                    restrict_openrc_binary(d / "xray", user_x, not rust_files and has_reality_443(installed_clients))
                     if need_web:
                         restrict_openrc_binary(d / "caddy", "r443web")
                 d.chmod(0o755)
@@ -2930,7 +3043,8 @@ def install(
                 for name, program, args, user in specs:
                     text(
                         system.path(name),
-                        unit(name, program, args, user, need_web=need_web),
+                        unit(name, program, args, user, need_web=need_web, rust=bool(rust_files),
+                             low_port=has_reality_443(installed_clients)),
                         0o644 if system.systemd else 0o755,
                     )
                     installed_files.append(system.path(name))
@@ -3017,7 +3131,7 @@ def preflight(d):
                 certificateFile=str(certs[0]), keyFile=str(certs[0].with_suffix(".key"))
             )
         atomic(d / "xray.json", json.dumps(cfg, indent=2).encode(), 0o640, "r443web")
-    sub([root / "xray", "run", "-test", "-c", d / "xray.json"])
+    check_core(d, root / "xray", cfg)
 
 
 def feed_dir(d):
@@ -4325,6 +4439,120 @@ def _stage_node_backups(paths, stack):
     return backups
 
 
+def protocol_port(mode, raw, others, *, udp=True):
+    """Check only colliding transports. TLS XHTTP can share the website."""
+    port = _listen_port(mode, raw)
+    tcp_ports, udp_ports, ranges = _used_ports(others)
+    if port == 443:
+        if mode in REALITY_MODES:
+            require(not has_reality_443(others),
+                    tr("Port 443 already has a REALITY protocol. Use an alternate HTTPS port."))
+            require(8443 not in tcp_ports, tr("Selected port conflicts with an internal listener port."))
+        elif mode == "xhttp":
+            require(not any(18443 <= p <= 18499 for p in tcp_ports),
+                    tr("Selected port conflicts with an internal listener port."))
+    elif mode != "hy2":
+        require(port not in tcp_ports, tr("Two protocols use the same port."))
+    if mode == "hy2" or (mode == "ss2022" and udp):
+        require(
+            port not in udp_ports and not _port_in_ranges(port, ranges),
+            tr("Two protocols use the same UDP port or hopping range."),
+        )
+    if mode in DOMAINLESS_MODES:
+        require(
+            not (port == 8443 and has_reality_443(others))
+            and not (18443 <= port <= 18499 and any(
+                profile(c) == "xhttp" and int(c["port"]) == 443 for c in others
+            )),
+            tr("Selected port conflicts with an internal listener port."),
+        )
+    return port
+
+
+def protocol_hops(raw, port, others):
+    hop = parse_hop_range(raw, listen_port=port)
+    bounds = _hop_bounds(hop)
+    if bounds:
+        _, used_udp, ranges = _used_ports(others)
+        require(
+            not any(bounds[0] <= p <= bounds[1] for p in used_udp)
+            and not any(_ranges_overlap(bounds, other) for other in ranges),
+            tr("Two protocols use the same UDP port or hopping range."),
+        )
+        _check_hop_free(bounds)
+    return hop
+
+
+def checked_listener(c, raw, others):
+    if str(raw) == str(c["port"]):
+        return c["port"]
+    kind = profile(c)
+    port = protocol_port(kind, raw, others, udp=ss_udp(c))
+    if kind == "hy2":
+        parse_hop_range(c.get("ports", ""), listen_port=port, stored=True)
+    if port == 443:
+        # TCP 443 already belongs to R4 here. Check the newly required
+        # loopback socket instead of treating the running site as a conflict.
+        internal = 8443
+        if kind == "xhttp":
+            internal = 18443 + sum(profile(o) == "xhttp" and o["port"] == 443 for o in others)
+            require(internal <= 18499, tr("No internal XHTTP ports available."))
+        check_port("127.0.0.1", internal)
+    else:
+        address = bind_address()
+        if kind != "hy2":
+            check_port(address, port)
+        if kind == "hy2" or (kind == "ss2022" and ss_udp(c)):
+            check_port(address, port, socket.SOCK_DGRAM)
+    return port
+
+
+def edit_pair(items, index, field_name, value, domain):
+    """Update a validated pair in place. Never call the credential generators."""
+    require(type(index) is int and 0 <= index < len(items), tr("Select a protocol to modify."))
+    c, ib = items[index]
+    kind = profile(c)
+    others = [node for i, (node, _) in enumerate(items) if i != index]
+    if field_name == "port":
+        port = checked_listener(c, value, others)
+        if port == c["port"]:
+            return False
+        if c.get("r4-relay-host"):
+            c.setdefault("r4-relay-port", c["port"])
+        c["port"] = port
+        ib["tag"] = kind if port == 443 else f"{kind}-{port}"
+        if kind == "xhttp":
+            xhttp_listener(ib, domain, port)
+        else:
+            ib["port"] = port
+    elif field_name == "hops":
+        require(kind == "hy2", tr("Select a HY2 listener."))
+        if value == c.get("ports", ""):
+            return False
+        hop = protocol_hops(value, c["port"], others)
+        if hop == c.get("ports", ""):
+            return False
+        if hop:
+            c["ports"] = hop
+        else:
+            c.pop("ports", None)
+    elif field_name == "exit":
+        raw = exit_value(value)
+        if raw == c.get("r4-exit-ss", ""):
+            return False
+        if raw:
+            c["r4-exit-ss"] = raw
+        else:
+            if kind == "ss2022":
+                # Removing the exit restores the direct UDP listener.
+                protocol_port(kind, c["port"], others)
+                check_port(bind_address(), c["port"], socket.SOCK_DGRAM)
+            c.pop("r4-exit-ss", None)
+    else:
+        raise RuntimeError(tr("Invalid selection."))
+    return True
+
+
 def change_protocol(
     mode,
     index=0,
@@ -4337,6 +4565,8 @@ def change_protocol(
     hop_range=None,
     new_domain=None,
     force_web=False,
+    *,
+    edit=None,
 ):
     require(
         not (root / ".stopped").exists(),
@@ -4351,7 +4581,13 @@ def change_protocol(
             domain = new_domain
         primary = feed(root)
         peers = peers_of(root) if primary else []
-        if index is not None:
+        if edit is not None:
+            require(mode is None and not new_domain, tr("Invalid selection."))
+            if not edit_pair(current, index, *edit, domain):
+                return say("No changes.")
+            # A port or exit edit must not implicitly disable an existing site.
+            force_web = web_enabled(root)
+        elif index is not None:
             require(0 <= index < len(current), tr("Select a protocol to modify."))
             del current[index]
         if mode:
@@ -4439,6 +4675,7 @@ def change_protocol(
                 if not new_domain:
                     keep_issuer(d)
                 prepare_caddy(d, caddy)
+            rust_files = stage_shadowsocks(d, clients(d))
             issue = need_web and (bool(new_domain) or adding_web)
             if not issue:
                 preflight(d)
@@ -4458,6 +4695,8 @@ def change_protocol(
                 "run -c /opt/reality443/xray.json",
                 user,
                 need_web=need_web,
+                rust=bool(rust_files),
+                low_port=has_reality_443(clients(d)),
             ).encode(),
             unit_mode,
             None,
@@ -4486,7 +4725,7 @@ def change_protocol(
                 paths[netunit] = (cake_unit(need_web).encode(), unit_mode, None)
 
         removed = [web_unit, *web_files] if removing_web else []
-        tracked = [*paths, root / "xray.json", *removed]
+        tracked = [*paths, root / "xray.json", *removed, *(root / name for name in rust_files)]
         publication = []
         if primary:
             # Restore the previous feed even when regeneration itself fails.
@@ -4536,10 +4775,18 @@ def change_protocol(
                         shutil.chown(web_log, user="r443web", group="r443web")
                 if system.id == "alpine":
                     old_clients = clients(root)
-                    old_openrc = (xray_user(old_clients), has_reality_443(old_clients))
-                    restrict_openrc_binary(root / "xray", user, has_reality_443(clients(d)))
+                    old_openrc = (
+                        xray_user(old_clients),
+                        not needs_shadowsocks(old_clients) and has_reality_443(old_clients),
+                    )
+                    restrict_openrc_binary(root / "xray", user, not rust_files and has_reality_443(clients(d)))
                     if need_web and "caddy" not in moved:
                         restrict_openrc_binary(root / "caddy", "r443web")
+                for name in rust_files:
+                    p = root / name
+                    changed.append(p)
+                    os.replace(d / name, p)
+                    system.restore_labels(p)
                 for p, data in paths.items():
                     changed.append(p)
                     atomic(p, *data)
@@ -4615,6 +4862,12 @@ LABELS = {
 }
 
 
+def transport_label(c):
+    if profile(c) == "hy2":
+        return "UDP"
+    return "TCP/UDP" if profile(c) == "ss2022" and ss_udp(c) else "TCP"
+
+
 def facts(d):
     items = clients(d)
     details = [
@@ -4630,6 +4883,8 @@ def facts(d):
             else ("Address", domain_of(d))
         ),
     ]
+    if needs_shadowsocks(items) and (d / "ss_runtime.py").is_file():
+        details.append(("Shadowsocks", "shadowsocks-rust " + SS_VERSION))
     if d == root:
         details.extend(
             [
@@ -4652,7 +4907,7 @@ def facts(d):
             if not raw:
                 return tr("Direct")
             parsed = parse_exit_ss(raw)
-            return "SS2022 " + _format_netloc(parsed["address"], parsed["port"])
+            return ss_label(parsed) + " " + _format_netloc(parsed["address"], parsed["port"])
 
         table(
             ("#", "Name", "Protocol", "Transport", "Port"),
@@ -4661,7 +4916,7 @@ def facts(d):
                     n,
                     c["name"],
                     LABELS[profile(c)],
-                    {"hy2": "UDP", "ss2022": "TCP/UDP"}.get(profile(c), "TCP"),
+                    transport_label(c),
                     c["port"],
                 )
                 for n, c in enumerate(items, 1)
@@ -4706,31 +4961,36 @@ class Cancelled(Exception):
 
 def answer(value):
     value = value.strip()
+    require("\n" not in value and "\r" not in value, tr("Enter one line at a time."))
     if value.lower() == ":q":
         raise Cancelled()
     return value
+
+
+def _enable_line_editing():
+    # A canonical terminal can discard long pasted links before Python sees
+    # them. Prefer the platform line editor, without history or completion.
+    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        return
+    try:
+        import readline
+    except ImportError:
+        return  # Minimal Python installations still have normal input echo.
+    readline.set_auto_history(False)
+    if "libedit" in (readline.__doc__ or ""):
+        readline.parse_and_bind("bind ^I ed-insert")
+    else:
+        readline.parse_and_bind("tab: self-insert")
 
 
 def ask(label):
     return answer(input(prompt_line(label)))
 
 
-def ask_secret(label):
-    if not sys.stdin.isatty():
-        return ask(label)
-    import warnings
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        try:
-            return answer(getpass.getpass(prompt_line(label)))
-        except getpass.GetPassWarning:
-            raise RuntimeError(tr("Hidden input is unavailable. Use a private terminal.")) from None
-
-
-def prompt_value(label, parse, *, secret=False):
+def prompt_value(label, parse):
     """Retry only the current field on a terminal. Never loop on piped input."""
     while True:
-        raw = (ask_secret if secret else ask)(tr(label))
+        raw = ask(tr(label))
         try:
             return parse(raw)
         except (ValueError, RuntimeError) as exc:
@@ -4767,7 +5027,7 @@ def exit_value(raw):
     try:
         return parse_exit_ss(raw)["uri"]
     except ValueError:
-        raise RuntimeError(tr("Enter a valid Shadowsocks 2022 ss:// link.")) from None
+        raise RuntimeError(tr("Enter a valid SS or SS2022 link without plugins.")) from None
 
 
 def tuning_choice(raw):
@@ -4780,23 +5040,60 @@ def choose(title, options, sections=None, subtitle=""):
     banner(title)
     if subtitle:
         say(subtitle)
+    keys = {key.casefold(): key for key in options}
     width = max(map(len, options))
+    # Measure translated cells before choosing a layout. Short windows
+    # pair adjacent options only when both labels fit without truncation.
+    height = shutil.get_terminal_size((80, 24)).lines
+    limit = screen_width()
+    margin = width + 9
+    entries = []
     for key, text in options.items():
+        label = plain_text(tr(text))
         if sections and key in sections:
-            for part in wrap_cells(tr(sections[key]), screen_width() - 2):
-                logline("  " + paint(part, "cyan"))
-        muted = key == "0"
-        tone = "muted" if muted else "amber" if key == "U" else "badge"
+            heading = ["   " + paint(x, "cyan") for x in wrap_cells(tr(sections[key]), limit - 3)]
+            entries.append(("group", heading, limit))
+        tone = "muted" if key == "0" else "amber" if key == "U" else "badge"
         button = paint(f" {key:>{width}} ", tone)
-        parts = wrap_cells(plain_text(tr(text)), screen_width() - width - 6)
+        parts = wrap_cells(label, max(2, limit - margin))
+        row = []
         for i, part in enumerate(parts):
-            lead = "  " + button + "  " if i == 0 else " " * (width + 6)
-            logline(lead + paint(part, "muted" if muted else "white"))
+            lead = "   " + button + "    " if i == 0 else " " * margin
+            row.append(lead + paint(part, "muted" if key == "0" else "white"))
+        entries.append(("back" if key == "0" else "item", row, margin + cell_width(label)))
+
+    fixed = 6 + len(wrap_cells(tr(title), limit - 6))
+    if subtitle:
+        fixed += len(wrap_cells(subtitle, limit - 5))
+    available_rows = height - fixed
+    if sum(len(row) for _, row, _ in entries) + 2 > available_rows:
+        compact = []
+        for kind, row, size in entries:
+            if (kind == "item" and size <= limit // 2 and compact
+                    and compact[-1][0] == "item" and compact[-1][2] <= limit // 2):
+                _, previous, used = compact.pop()
+                compact.append(("pair", [previous[0] + " " * (limit // 2 - used) + row[0]], limit))
+            else:
+                compact.append((kind, row, size))
+        entries = compact
+    spaces = available_rows - sum(len(row) for _, row, _ in entries)
+    # Separate sections and the return action first, then space every row.
+    gaps = [i for i, (kind, _, _) in enumerate(entries) if kind in ("group", "back") or i == 0]
+    if spaces >= len(entries):
+        gaps = range(len(entries))
+    for i, (_, row, _) in enumerate(entries):
+        if i in gaps and spaces > 0:
+            logline("")
+            spaces -= 1
+        for line in row:
+            logline(line)
+    if spaces > 0:
+        logline("")
     rule()
     while True:
-        key = ask(tr("Select")).upper()
-        if key in options:
-            return key
+        key = ask(tr("Select")).casefold()
+        if key in keys:
+            return keys[key]
         warn(tr("Choose one of the listed options."))
 
 
@@ -4809,7 +5106,7 @@ def select_protocol():
                 "2": "VLESS · XHTTP + REALITY + ENC",
                 "3": "VLESS · TCP + ENC (NAT / IX)",
                 "4": "HY2 · UDP, optional port hopping",
-                "5": "SS2022 · TCP and UDP",
+                "5": "SS2022 · Rust · TCP/UDP",
                 "6": "SOCKS5 · TCP, no transport encryption",
                 "0": "Back",
             },
@@ -4896,7 +5193,7 @@ def wizard():
     if options.get("exit_ss"):
         parsed = parse_exit_ss(options["exit_ss"])
         field(
-            tr("Landing SS2022"),
+            tr("Landing") + " · " + ss_label(parsed),
             _format_netloc(parsed["address"], parsed["port"]),
         )
     field(tr("Domain" if need_web else "Address"), domain, "cyan")
@@ -4950,9 +5247,7 @@ def _prompt_peer():
             uri_to_mihomo(raw)
         return raw
 
-    return prompt_value(
-        "Paste one node link. Hidden input, blank to cancel", validate, secret=True
-    )
+    return prompt_value("Paste one node link. Input is visible, blank to cancel", validate)
 
 
 def _peer_rows(peers):
@@ -5091,7 +5386,7 @@ def locked():
 def protocol_options(mode, existing=None):
     opts = {}
     existing = list(existing or [])
-    used_tcp, used_udp, used_ranges = _used_ports(existing)
+    _, used_udp, used_ranges = _used_ports(existing)
     try:
         default_port = _recommended_port(mode, existing)
     except _NoPortSuggestion as exc:
@@ -5101,28 +5396,7 @@ def protocol_options(mode, existing=None):
         tr("Listen port, default {port}").format(port=default_port)
         if default_port else tr("Listen port")
     )
-    def parse_port(raw):
-        port = _listen_port(mode, raw or default_port)
-        if mode != "hy2":
-            require(port not in used_tcp, tr("Two protocols use the same port."))
-        if mode in ("hy2", "ss2022"):
-            require(
-                port not in used_udp and not _port_in_ranges(port, used_ranges),
-                tr("Two protocols use the same UDP port or hopping range."),
-            )
-        if mode in REALITY_MODES and port == 443:
-            require(8443 not in used_tcp, tr("Selected port conflicts with an internal listener port."))
-        if mode in DOMAINLESS_MODES:
-            require(
-                not (port == 8443 and has_reality_443(existing))
-                and not (18443 <= port <= 18499 and any(
-                    profile(c) == "xhttp" and int(c["port"]) == 443 for c in existing
-                )),
-                tr("Selected port conflicts with an internal listener port."),
-            )
-        return port
-
-    port = prompt_value(label, parse_port)
+    port = prompt_value(label, lambda raw: protocol_port(mode, raw or default_port, existing))
     opts["port"] = port
     if mode == "hy2":
         try:
@@ -5133,21 +5407,9 @@ def protocol_options(mode, existing=None):
         except _NoPortSuggestion as exc:
             warn(str(exc))
             default_hop = "-"
-        def parse_range(raw):
-            hop = parse_hop_range(raw or default_hop, listen_port=port)
-            bounds = _hop_bounds(hop)
-            if bounds:
-                require(
-                    not any(bounds[0] <= p <= bounds[1] for p in used_udp)
-                    and not any(_ranges_overlap(bounds, other) for other in used_ranges),
-                    tr("Two protocols use the same UDP port or hopping range."),
-                )
-                _check_hop_free(bounds)
-            return hop
-
         opts["hop_range"] = prompt_value(
             tr("HY2 port-hopping range (start-end, - to disable), default {hop}").format(hop=default_hop),
-            parse_range,
+            lambda raw: protocol_hops(raw or default_hop, port, existing),
         )
     if mode == "socks5":
         warn(
@@ -5170,26 +5432,31 @@ def protocol_options(mode, existing=None):
         )
         if opts.get("hop_range"):
             say("Single-port relay links omit HY2 hopping. The local range stays active.")
+    say("Links are visible while you type. Use a private terminal.")
     exit_ss = prompt_value(
-        "Landing SS2022 link (ss://...), blank for direct exit", exit_value, secret=True,
+        "Landing SS link (ss://...), blank for direct exit", exit_value,
     )
     if exit_ss:
+        if mode == "ss2022":
+            warn("SS to SS uses TCP only. UDP is disabled to prevent direct egress.")
         opts["exit_ss"] = exit_ss
     return opts
 
 
-def pick_index(items=None, title="Select a local protocol", *, always=False):
+def pick_index(items=None, title="Select a local protocol", *, always=False, eligible=None):
     if items is None:
         items = clients(root)
-    require(items, tr("No protocols configured."))
-    if len(items) == 1 and not always:
-        return 0
+    if eligible is None:
+        eligible = list(range(len(items)))
+    require(eligible, tr("No protocols configured."))
+    if len(eligible) == 1 and not always:
+        return eligible[0]
     n = choose(
         tr(title),
         {
             **{
                 str(i): c["name"] + "  ·  " + LABELS[profile(c)] + " · " + str(c["port"])
-                for i, c in enumerate(items, 1)
+                for i, c in enumerate(items, 1) if i - 1 in eligible
             },
             "0": tr("Back"),
         },
@@ -5211,8 +5478,7 @@ def set_protocol_relay(index, relay_host="", relay_port=None):
     require(0 <= index < len(items), tr("Select a protocol to modify."))
     rh = _clean_relay_host(relay_host)
     if rh:
-        rp = int(relay_port or items[index]["port"])
-        require(1 <= rp <= 65535, tr("Invalid client port."))
+        rp = relay_port_value(items[index]["port"] if relay_port is None else relay_port)
         items[index]["r4-relay-host"] = rh
         items[index]["r4-relay-port"] = rp
     else:
@@ -5252,69 +5518,44 @@ def save_client_exports(items):
 
 
 def set_protocol_exit(index, exit_ss=""):
-    require(
-        not (root / ".stopped").exists(),
-        tr("Start the node before changing protocols."),
-    )
-    current = pairs(root)
-    require(0 <= index < len(current), tr("Select a protocol to modify."))
-    cleaned = parse_exit_ss(exit_ss)
-    if cleaned:
-        current[index][0]["r4-exit-ss"] = cleaned["uri"]
-    else:
-        current[index][0].pop("r4-exit-ss", None)
-    domain = domain_of(root)
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        d = Path(tmp)
-        with phase(1, 2, "Build and validate replacement files"):
-            render(
-                d,
-                domain,
-                root / "xray",
-                current,
-                isolated=(root / "subscriptions").is_dir(),
-                web=web_enabled(root),
-            )
-            preflight(d)
-        user = xray_user(clients(d))
-        paths = {
-            root / "client.yaml": ((d / "client.yaml").read_bytes(), 0o600, None),
-            root / "xray.json": ((d / "xray.json").read_bytes(), 0o640, user),
-        }
-        active = {u: rc(u, "status", True) == 0 for u in node_units(root)}
-        enabled = {u: system.exists(u) and system.enabled(u) for u in active}
-        with contextlib.ExitStack() as stack:
-            original = _stage_node_backups(paths, stack)
-            restarting = False
-            try:
-                with phase(2, 2, "Apply configuration and verify services"):
-                    for p, data in paths.items():
-                        atomic(p, *data)
-                    restarting = True
-                    reload_node()
-            except BaseException:
-                warn(tr("Checks failed. Restoring the previous configuration."))
-                for p, backup in original.items():
-                    os.replace(backup, p)
-                if restarting:
-                    reload_node(previous=(active, enabled))
-                ok(tr("Previous configuration restored."))
-                raise
+    return change_protocol(None, index, edit=("exit", exit_ss))
+
+
+def set_protocol_port(index, port):
+    return change_protocol(None, index, edit=("port", port))
+
+
+def set_protocol_hops(index, raw):
+    return change_protocol(None, index, edit=("hops", raw))
+
+
+def edited_exit(raw, previous):
+    if not raw or raw == "-":
+        return raw
+    if raw.isdecimal() and previous:
+        port = relay_port_value(raw)
+        return exit_value(previous["uri"].rsplit(":", 1)[0] + ":" + str(port))
+    return exit_value(raw)
 
 
 def protocol_menu():
+    initial = clients(root)
     op = choose(
         tr("Protocols"),
         {
             "1": tr("Add a protocol"),
-            "2": tr("Replace a protocol"),
+            "2": tr("Replace protocol and generate new credentials"),
             "3": tr("Remove a protocol"),
             "4": tr("Current listeners and protocol guide"),
             "5": tr("Rename a protocol"),
-            "6": tr("Set or clear front-end relay"),
-            "7": tr("Set or clear landing SS2022 exit"),
+            "6": tr("Set or clear the relay address and port"),
+            "7": tr("Edit the SS exit or its port"),
+            "8": tr("Change the local listen port"),
+            "9": tr("Change only the relay port"),
+            **({"H": tr("Edit HY2 hopping range")} if any(profile(c) == "hy2" for c in initial) else {}),
             "0": tr("Back"),
         },
+        {"5": "Edit without rotating node keys"},
     )
     if op == "0":
         return BACK
@@ -5327,13 +5568,11 @@ def protocol_menu():
             ("XHTTP + REALITY", tr("XHTTP + xmux + ENC + own-site REALITY, auto HTTPS port")),
             ("VLESS + ENC", tr("X25519, random high TCP port, no domain (NAT / IX)")),
             ("HY2", tr("QUIC, 60 s UDP idle timeout, high random port + port hopping")),
-            ("SS2022", tr("AES-128-GCM, random high TCP and UDP port")),
+            ("SS2022", f"shadowsocks-rust {SS_VERSION} · " + tr("AES-128-GCM, random high TCP and UDP port")),
             ("SOCKS5", tr("Random high TCP port, optional source filter")),
         ]:
             field(name, details)
         return
-    initial = clients(root)
-
     @contextlib.contextmanager
     def changing():
         with locked():
@@ -5343,18 +5582,71 @@ def protocol_menu():
             )
             yield
 
-    if op in ("1", "2", "3", "7"):
+    if op in ("1", "2", "3", "7", "8", "H"):
         require(not (root / ".stopped").exists(), tr("The node is stopped. Run r4 repair first."))
     idx = None
     if op != "1":
         title = {"2": "Replace a protocol", "3": "Remove a protocol"}.get(op, "Select a local protocol")
         if op == "3":
             warn("Selecting a number removes that protocol and revokes its link.")
-        idx = pick_index(initial, title, always=op == "3")
+        eligible = None
+        if op == "9":
+            eligible = [i for i, c in enumerate(initial) if c.get("r4-relay-host")]
+            require(eligible, tr("Set a relay address with option 6 first."))
+        if op == "H":
+            eligible = [i for i, c in enumerate(initial) if profile(c) == "hy2"]
+        idx = pick_index(initial, title, always=op == "3", eligible=eligible)
         if idx is None:
             return
         current = initial[idx]
         field("Name", current["name"])
+        field("Protocol", LABELS[profile(current)])
+        field("Listen port", str(current["port"]) + " · " + transport_label(current))
+    if op in ("8", "H"):
+        others = [c for i, c in enumerate(initial) if i != idx]
+        say("Node encryption and credentials stay unchanged. Services restart briefly.")
+        if current.get("ports"):
+            field("Port hopping", current["ports"])
+        if op == "8":
+            port = prompt_value(
+                "New local listen port, Enter to keep",
+                lambda raw: checked_listener(current, raw, others) if raw else current["port"],
+            )
+            if port == current["port"]:
+                return say("No changes.")
+            with changing():
+                set_protocol_port(idx, port)
+            if current.get("r4-relay-host"):
+                say("Relay endpoint preserved. Forward it to the new local port.")
+            else:
+                say(tr("Export the updated link with r4 link {number}.").format(number=idx + 1))
+            say("Check your cloud firewall and any NAT mapping for the new port.")
+        else:
+            old = current.get("ports", "")
+            hop = prompt_value(
+                "HY2 range · Enter keeps it · - disables it",
+                lambda v: protocol_hops(v, current["port"], others) if v and v != old else old,
+            )
+            if hop == old:
+                return say("No changes.")
+            with changing():
+                set_protocol_hops(idx, hop)
+            if current.get("r4-relay-host"):
+                say("Relay exports use one port and omit HY2 hopping.")
+            else:
+                say(tr("Export the updated link with r4 link {number}.").format(number=idx + 1))
+        return
+    if op == "9":
+        address, old_port = _export_endpoint(current)
+        field("Front-end relay", _format_netloc(address, old_port))
+        say("Only exported addresses change. Configure the relay service separately.")
+        new_port = prompt_value("New relay port, Enter to keep", lambda v: relay_port_value(v or old_port))
+        if new_port == old_port:
+            return say("No changes.")
+        with changing():
+            set_protocol_relay(idx, address, new_port)
+        ok("Relay address updated. Refresh the subscription or reimport the link.")
+        return
     if op == "5":
         new_name = prompt_value("New display name", _clean_display_name)
         if not new_name or new_name == current["name"]:
@@ -5365,6 +5657,8 @@ def protocol_menu():
         return
     if op == "6":
         old = current.get("r4-relay-host", "")
+        if old:
+            say("Use option 9 to change the relay port only.")
         field("Front-end relay", _format_netloc(old, current.get("r4-relay-port") or current["port"])
               if old else "Direct")
         say("Only exported addresses change. Configure the relay service separately.")
@@ -5377,7 +5671,7 @@ def protocol_menu():
         rh = "" if raw == "-" else raw
         rp = None
         if rh:
-            default = (current.get("r4-relay-port") if rh == old else None) or current["port"]
+            default = current.get("r4-relay-port") or current["port"]
             rp = prompt_value(
                 tr("Front-end relay port, default {port}").format(port=default),
                 lambda v: relay_port_value(v or default),
@@ -5390,17 +5684,23 @@ def protocol_menu():
         return
     if op == "7":
         old = current.get("r4-exit-ss", "")
-        field("Landing", "SS2022" if old else "Direct")
+        previous = parse_exit_ss(old)
+        field("Landing", (previous["method"] + " · " +
+              _format_netloc(previous["address"], previous["port"])) if previous else "Direct")
         say("Changes the server exit for this protocol. Services restart briefly.")
+        if current["type"] == "ss":
+            warn("SS to SS uses TCP only. UDP is disabled to prevent direct egress.")
+        say("Links are visible while you type. Use a private terminal.")
         raw = prompt_value(
-            "SS2022 link · Enter keeps it · - clears it",
-            lambda v: v if v == "-" else exit_value(v), secret=True,
+            "SS link or new exit port · Enter keeps it · - clears it" if previous
+            else "SS or SS2022 link (ss://...), Enter to cancel",
+            lambda v: edited_exit(v, previous),
         )
         if not raw or (raw == "-" and not old) or raw == old:
             return say("No changes.")
         with changing():
             set_protocol_exit(idx, "" if raw == "-" else raw)
-        ok("Landing SS2022 exit updated.")
+        ok("SS exit updated. Node credentials are unchanged.")
         return
     if op == "2":
         warn("Replacement generates new credentials. Options you leave blank reset to defaults.")
@@ -5488,7 +5788,7 @@ def ports_for(cs, forward=None, web=None):
         for c in cs:
             k = profile(c)
             port = int(c["port"])
-            if k in ("ss2022", "hy2"):
+            if k == "hy2" or (k == "ss2022" and ss_udp(c)):
                 udp.add(port)
             if c.get("r4-source"):
                 allow.append((port, ipaddress.ip_network(c["r4-source"])))
@@ -5853,7 +6153,7 @@ def show_inbound(data, ssh):
                         labels["UDP", int(c["port"])] = (
                             f"HY2 ({c['ports']})" if c.get("ports") else "HY2"
                         )
-                    elif kind == "ss2022":
+                    elif kind == "ss2022" and ss_udp(c):
                         labels["UDP", int(c["port"])] = "SS2022"
                     if c["port"] != 443 and kind != "hy2":
                         labels["TCP", int(c["port"])] = kind.upper()
@@ -6801,7 +7101,7 @@ def uninstall():
             LANG_FILE.is_file()
             and not LANG_FILE.is_symlink()
             and LANG_FILE.stat().st_uid == 0
-            and LANG_FILE.read_text(errors="replace").strip() in LANGUAGES
+            and LANG_FILE.read_text(errors="replace").strip().lower() in LANGUAGES
         ):
             LANG_FILE.unlink()
         Path("/run/r443.lock").unlink(missing_ok=True)
@@ -7170,7 +7470,10 @@ def main(args):
     os.umask(0o077)
     os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     os.environ["R4_LANG"] = language
-    name = args[0] if args else "menu"
+    name = args[0].lower() if args else "menu"
+    if name in ("menu", "lang", "install", "node", "role", "domain", "site",
+                "security", "relay", "protocol", "peers", "export"):
+        _enable_line_editing()
     if name == "lang":
         require(len(args) <= 2, "Use r4 lang en, zh or ru.")
         return set_language(args[1] if len(args) == 2 else None)
@@ -7185,7 +7488,7 @@ def main(args):
         domain = host(args[1])
         d = Path(args[2]).resolve()
         d.mkdir(mode=0o700)
-        return generate(d, domain, Path(args[3]).resolve(), args[4])
+        return generate(d, domain, Path(args[3]).resolve(), args[4].lower())
     if name in ("link", "link-ip", "sub"):
         require(
             not front_active(), tr("Relay mode cannot export nodes or subscriptions.")
