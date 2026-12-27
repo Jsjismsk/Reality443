@@ -1,20 +1,21 @@
 # R4 个人节点使用指南
 
-[返回项目首页](../README.md) · [下载 v1.7.0](https://github.com/Jsjismsk/Reality443/releases/tag/v1.7.0)
+[返回项目首页](../README.md) · [下载 v1.8.0](https://github.com/Jsjismsk/Reality443/releases/tag/v1.8.0)
 
 ## 安装与升级
 
 主要支持 **Debian（systemd）** 和 **Alpine Linux（OpenRC）**，适用 x86_64、aarch64 架构。其他发行版保留原有兼容入口，不在本版保障范围内。请以 root 身份运行。安装器会校验管理器的 SHA-256，以下命令只更新管理器和依赖，不替换现有节点配置。
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.7.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/install.sh -o /root/r4-install.sh &&
 R4_LANG=zh sh /root/r4-install.sh --menu-only &&
 r4 version &&
 r4 lang zh
 ```
 
 - **新服务器**运行 `r4 install`。只给自己用、无需聚合订阅时，选从节点即可。需要统一订阅时，选主节点。
-- **升级到 v1.7.0** 后，按 **S** 查看 Vision 状态。若显示「执行 r4 refresh 补齐 Vision」，请先确认客户端支持相应组合，执行 `r4 refresh` 后更新这些节点的客户端配置。
+- **已有主节点**更新管理器后，按 **P → 5** 补装本机 Komari 探针。无需重装、切换角色或重启代理。按 **S** 查看探针连接和证书自动续期状态。
+- **从 v1.6 或更早版本升级**时，按 **S** 查看 Vision 状态。若显示「执行 r4 refresh 补齐 Vision」，请先确认客户端支持相应组合，执行 `r4 refresh` 后更新这些节点的客户端配置。
 - **已有节点**先备份手工改过的托管配置。运行中的节点可执行 `r4 refresh`，按新版模板重建配置并短暂重启服务。保留凭据、主页、订阅地址和自定义模板。此命令沿用已安装的 Xray 和 Caddy。涉及 SS 时可能下载指定版本的 Rust 程序。不要为升级卸载节点。
 - **从 v1.4 升级**后，按 **P → 4 → 3** 为两个旧面板启用随机入口。按 **F → W → 2** 启用网站防刷。这两项都可直接操作，无需先执行 `r4 refresh`。
 - **首次签发中断**时，保留原目录，运行 `r4 repair`。如果提示限流，请等到提示的 UTC 时间再操作。切换域名失败后，在 `r4 domain` 输入同一目标域名可继续。
@@ -38,6 +39,31 @@ r4 lang zh
 安装时查询 [妙妙屋](https://github.com/iluobei/miaomiaowu/releases/latest)、[Komari](https://github.com/komari-monitor/komari/releases/latest) 和 [Komari Agent](https://github.com/komari-monitor/komari-agent/releases/latest) 各自的官方稳定版。若 GitHub 版本接口暂时不可用，会明确提示并使用本次已核验的版本，分别为 v0.10.1、1.7.0、1.7.0。校验结果不匹配时停止安装。
 
 妙妙屋、Komari 和 R4 内置订阅各自管理数据。**C** 可查看本机协议链接和订阅地址。主节点按 **9 → A** 可一次复制本机和从节点的原始协议链接。
+
+### 监控主节点自身
+
+新装主节点、从节点升为主节点或用 **P → 3** 补装面板时，R4 自动安装并配置 `r4-komari-agent`。本机探针直连 Komari 的 `127.0.0.1` 高位端口，不需要填写域名、管理员密码或令牌，不额外开放端口。更换面板域名和随机路径不影响本机连接。
+
+1. 首次安装看到「已安装 · 等待初始化 Komari」时，使用 **P** 中的完整 Komari 链接，在浏览器中完成管理员设置。
+2. 登录 Komari 后查看「R4 主节点」。探针会自动上报 CPU、内存、磁盘和网络数据。新建的本机记录默认对访客隐藏。其他节点的可见性由各自的设置决定。
+3. 已经装好面板的旧主节点按 **P → 5**，或执行 `r4 panels` 后按 **5**。重复操作复用原记录，保留自定义名称。服务停止或本机配置缺失时，也可以用此项修复。若主节点没有面板，请先按 **P → 3**。
+4. 通过 `r4 status` 查看「本机 Komari 探针」，通过 `r4 check` 验证连接。未完成初始化时会明确提示等待。发现已有独立运行或开机自启的 `komari-agent` 时，R4 保留其配置并跳过重复安装。
+
+R4 用 Komari 服务账号在本机 SQLite 数据库的 `clients` 表中登记专属节点，使用保存在私有清单中的 UUID 识别它。不会代建管理员、读取管理员密码或启用全局自动发现。探针以独立非特权账号运行，关闭远程控制与探针自动升级。切为从节点时暂停本机上报，保留面板数据。重新升为主节点时复用原记录。
+
+### HTTPS 证书自动续期
+
+**默认开启，无需设置。** 主站、妙妙屋、Komari、已启用的静态站与反向代理域名由 Caddy 负责续期。安装摘要显示默认策略，HTTPS 验证通过后显示实际托管域名数量。配置中的 `auto_https disable_redirects` 只关闭自动跳转，R4 自行处理 HTTP 路由。[Caddy 官方说明](https://caddyserver.com/docs/caddyfile/options#auto-https)
+
+| 查看方式 | 反馈 |
+|---|---|
+| `r4 status` 或主菜单 **S** | 运行状态、自动续期是否开启、受管域名数量。 |
+| `r4 web`、`r4 diagnose` | 查看网站配置位置或排查 DNS、证书和 Caddy。 |
+| `r4 check` | 检查当前 HTTPS 证书及托管配置。静态站和反向代理可用 **M** 下对应项目的 **5** 单独检查。 |
+
+保持 Caddy 运行，确保 A 和 AAAA 记录指向服务器，公网 TCP 80 可用于 HTTP-01，TCP 443 可用于 HTTPS。请保留 Caddy 数据目录。服务停用时会显示「已暂停」，已保存的配置与实际加载内容不一致时会提示「未能确认」。若受检证书已进入有效期最后 10% 且剩余不超过 7 天，脚本会提醒核对续期日志和域名解析。
+
+只更新管理器时，原有 Caddy 自动续期继续有效。**旧版高端口 XHTTP + TLS** 建议执行一次 `r4 refresh`，让 Caddy 直接提供新证书，保留客户端端口、路径和凭据。操作会短暂重启服务。HY2 启用证书文件热加载，按 Xray 默认周期检查更新，通常每小时一次。[Xray 证书说明](https://xtls.github.io/config/transports/tls.html)
 
 ### 将所有托管节点导入妙妙屋
 

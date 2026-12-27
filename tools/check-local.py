@@ -146,10 +146,12 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
     (d / "xray").symlink_to(xray)
     used = set()
     web, plain, legacy = [loopback_port(used) for _ in range(3)]
+    alternate, alternate_backend = loopback_port(used), loopback_port(used)
     items = []
     for mode in m.LABELS:
         port = 443 if mode in ("x25519", "xhttp") else loopback_port(used, udp=True)
         items.append(m.make_pair(HOST, xray, mode, port=port, hop_range=""))
+    items.append(m.make_pair(HOST, xray, "xhttp", port=alternate, name="XHTTP high port"))
     if mihomo:
         check_client(d, mihomo, items)
     # Exercise a server-side landing route without publishing its credentials.
@@ -164,15 +166,17 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
     # Only substitute loopback test addresses, the temp root and an offline
     # certificate. Keep the generated routing, headers and TLS settings.
     cfg = json.loads((d / "caddy.json").read_text().replace("/opt/reality443", str(d))
-                     .replace("127.0.0.1:18443", f"{LOCAL}:{legacy}"))
+                     .replace("127.0.0.1:18443", f"{LOCAL}:{legacy}")
+                     .replace("127.0.0.1:18444", f"{LOCAL}:{alternate_backend}"))
+    assert cfg["apps"]["tls"]["certificates"]["automate"] == [HOST]
     cfg["apps"]["tls"] = {"certificates": {"load_files": [
         {"certificate": str(cert), "key": str(key)}
     ]}}
     for server in cfg["apps"]["http"]["servers"].values():
-        is_tls = server["listen"] == ["127.0.0.1:8443"]
-        server["listen"] = [f"{LOCAL}:{web if is_tls else plain}"]
+        ports = {":80": plain, "127.0.0.1:8443": web, f":{alternate}": alternate}
+        server["listen"] = [f"{LOCAL}:{ports[item]}" for item in server["listen"]]
         server["automatic_https"] = {"disable": True}
-        if is_tls:
+        if f"{LOCAL}:{plain}" not in server["listen"]:
             server["tls_connection_policies"] = [{}]
     (d / "local.json").write_text(json.dumps(cfg))
     feed = "/sub-" + "a" * 64
@@ -192,6 +196,8 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
             ib["port"] = client["port"] = public
         if ib["port"] == 18443:
             ib["port"], client["port"] = legacy, web
+        elif ib["port"] == 18444:
+            ib["port"] = alternate_backend
         stream = ib["streamSettings"]
         if "realitySettings" in stream:
             stream["realitySettings"]["target"] = f"{LOCAL}:{web}"
@@ -232,6 +238,7 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
             code, headers, body = request(public, path)
             assert code == 404 and "Content-Disposition" not in headers and not body
         assert request(plain, feed, False)[0] == 404
+        assert all(request(alternate, path)[0] == 404 for path in ("/", feed))
         assert request(plain, "/gallery", False)[1]["Location"] == f"https://{HOST}/gallery"
         print("Site, TLS, HTTP redirect and subscription isolation OK")
         failed = []

@@ -1,6 +1,7 @@
 """Miaomiaowu and Komari integration for the standalone R4 manager."""
 
 import contextlib
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -12,15 +13,19 @@ import re
 import secrets
 import shutil
 import socket
-import ssl
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 
 MONITOR_RUNTIME = Path(__file__).with_name("monitor_runtime.py").read_text()
+# Verified remote-only launcher shipped with R4 v1.4.0–v1.7.0.
+PREVIOUS_MONITOR = "ae93cdb6f2664e5c20482d0efc68b11fa7d108a26b9e090a848226a7da66050d"
+LOCAL_ENROLLMENT = Path(__file__).with_name("komari_local.py").read_text()
+SETUP_PENDING = "Waiting for Komari setup"
 # A release lookup is made only at install time. A pinned, verified build
 # remains available if anonymous GitHub API access is rate-limited.
 PANEL_BINARIES = {
@@ -133,7 +138,7 @@ class PanelServices:
                       m.tr("Service already exists · ") + unit)
             m.setupuser(PANEL_USER[key])
 
-    def stage(self, d, group, *, domains=None, exclude=(), target=None):
+    def stage(self, d, group, *, domains=None, exclude=(), target=None, local=False):
         m = self.m
         path = d / group
         path.mkdir(mode=0o755)
@@ -160,11 +165,16 @@ class PanelServices:
                 m.check_port("127.0.0.1", port)
                 reserved.add(port)
                 info.update(domain=domains[key], port=port, **self.new_entry())
+                if key == "komari":
+                    info["self_id"] = str(uuid.uuid4())
                 m.field(label, "127.0.0.1:" + str(port))
             else:
+                if local:
+                    target = self.local_target()
+                    info["local"] = True
                 info["endpoint"] = target[0]
                 m.text(dest / "monitor.py", MONITOR_RUNTIME, 0o644)
-                m.text(dest / "config.json", self.agent_config(target))
+                m.text(dest / "config.json", self.agent_config(target, local=local))
         m.text(path / "managed.json", json.dumps(config, indent=2) + "\n")
         return config
 
@@ -193,6 +203,10 @@ class PanelServices:
                                      and row["entry"] not in seen and row["ticket"] not in seen)
                         seen.update([row["entry"], row["ticket"]])
                     seen.update([port, domain])
+                    if "self_id" in row:
+                        self.require(key == "komari" and str(uuid.UUID(row["self_id"], version=4)) == row["self_id"])
+                elif "local" in row:
+                    self.require(row["local"] is True and row["endpoint"] == self.local_endpoint(d))
                 else:
                     self.require(self.parse_target(row["endpoint"]) == (row["endpoint"], ""))
             return config
@@ -304,19 +318,25 @@ umask 077
                          and path.read_text() == self.unit(key, info))
         return config
 
-    def check_binary(self, group, key, info):
+    def check_binary(self, group, key, info, *, repair_local=False):
         folder = self.m.root / group / key
         file = folder / "program"
         self.require(self.m.verified_executable(file, info["sha256"]),
                      "A managed panel or agent binary is missing or has changed.")
         if group == "monitor":
             runner, config = folder / "monitor.py", folder / "config.json"
-            self.require(runner.is_file() and not runner.is_symlink() and runner.read_text() == MONITOR_RUNTIME)
-            if (self.m.root / "monitor/paused").exists() and not os.path.lexists(config):
+            self.require(runner.is_file() and not runner.is_symlink()
+                         and runner.stat().st_uid == os.geteuid() and not runner.stat().st_mode & 0o022
+                         and (runner.read_text() == MONITOR_RUNTIME
+                              or hashlib.sha256(runner.read_bytes()).hexdigest() == PREVIOUS_MONITOR))
+            if (not os.path.lexists(config)
+                    and ((self.m.root / "monitor/paused").exists() or (repair_local and info.get("local")))):
                 return
-            self.require(config.is_file() and not config.is_symlink() and not config.stat().st_mode & 0o037)
+            self.require(config.is_file() and not config.is_symlink() and config.stat().st_nlink == 1
+                         and config.stat().st_uid == os.geteuid() and not config.stat().st_mode & 0o037)
             data = json.loads(config.read_text())
-            expected = self.agent_config((info["endpoint"], self.token(data.get("token", ""))))
+            expected = self.agent_config((info["endpoint"], self.token(data.get("token", ""))),
+                                         local=info.get("local", False))
             self.require(data == json.loads(expected))
 
     @staticmethod
@@ -533,9 +553,12 @@ umask 077
             token = m.prompt_value("Komari node token, Enter to skip", lambda v: self.token(v) if v else "")
         return (address, token) if token else None
 
-    def agent_config(self, target):
+    def agent_config(self, target, *, local=False):
         address, token = target
-        self.require(self.parse_target(address) == (address, ""), MONITOR_INVALID)
+        if local:
+            self.require(address == self.local_endpoint(self.m.root))
+        else:
+            self.require(self.parse_target(address) == (address, ""), MONITOR_INVALID)
         return json.dumps({
             "endpoint": address, "token": self.token(token),
             "disable_web_ssh": True, "disable_auto_update": True, "ignore_unsafe_cert": False,
@@ -543,6 +566,83 @@ umask 077
             # no interface has a public address (e.g. behind a NAT).
             "get_ip_addr_from_nic": True, "custom_ipv4": "0.0.0.0", "custom_ipv6": "::",
         }, indent=2) + "\n"
+
+    def local_endpoint(self, d):
+        info = self.load(d, "panels").get("komari")
+        self.require(info and info.get("self_id"))
+        return f"http://127.0.0.1:{info['port']}"
+
+    def local_target(self):
+        """Use only the managed panel account to enroll its own host."""
+        m = self.m
+        info = self.check_ownership("panels")["komari"]
+        account = pwd.getpwnam(PANEL_USER["komari"])
+        self.require(account.pw_uid != 0 and self.local_only(info["port"], account.pw_uid),
+                     "Start the local Komari panel before connecting this host.")
+        work = m.root / "panels/komari/work"
+        self.require(not work.is_symlink() and work.is_dir() and work.stat().st_uid == account.pw_uid)
+        # Neither administrator credentials nor the node token travel in
+        # command arguments. Never forward raw subprocess errors to the UI.
+        result = m.sp.run(
+            [m.sys.executable, "-I", "-c", LOCAL_ENROLLMENT], cwd=work,
+            user=account.pw_uid, group=account.pw_gid, extra_groups=[],
+            input=json.dumps({"id": info["self_id"], "name": m.tr("R4 Primary")}).encode(),
+            capture_output=True, timeout=12,
+        )
+        self.require(result.returncode == 0, "Could not register the local client. Check Komari's database and any conflicting name.")
+        return self.local_endpoint(m.root), self.token(result.stdout.decode("ascii"))
+
+    def is_local(self, d):
+        return bool(self.load(d, "monitor").get("komari-agent", {}).get("local"))
+
+    def external_agent(self):
+        m = self.m
+        return m.system.exists("komari-agent") and (
+            m.system.enabled("komari-agent") or m.rc("komari-agent", "status") == 0)
+
+    def awaiting_setup(self):
+        info = self.active(self.m.root).get("komari")
+        if not info:
+            return False
+        conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=2)
+        try:
+            conn.request("GET", "/api/install/status", headers={"Connection": "close"})
+            res = conn.getresponse()
+            return res.status == 200 and json.loads(res.read(4096))["data"]["required"] is True
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError):
+            return False
+        finally:
+            conn.close()
+
+    def monitor_primary(self):
+        """Install or reconcile this primary's agent without replacing its panels."""
+        m = self.m
+        self.require(self.active(m.root) and not (m.root / ".stopped").exists()
+                     and not m.front_active(), "Start the local Komari panel before connecting this host.")
+        if self.external_agent():
+            m.warn("An independent Komari Agent is active or enabled. No second agent was installed.")
+            return
+        path = m.root / "monitor"
+        if os.path.lexists(path) and not (path / "paused").exists():
+            self.require(self.is_local(m.root), "A remote agent is already configured. Its settings were preserved.")
+        panels = self.check_ownership("panels")
+        self.check_binary("panels", "komari", panels["komari"])
+        self.require(m.rc("r4-komari", "status") == 0,
+                     "Start the local Komari panel before connecting this host.")
+        if "self_id" not in panels["komari"]:
+            panels["komari"]["self_id"] = str(uuid.uuid4())
+            m.atomic(m.root / "panels/managed.json", (json.dumps(panels, indent=2) + "\n").encode())
+        m.say("Connecting this host to Komari over loopback. New local entries are hidden from guests.")
+        return self.connect(None, local=True)
+
+    def auto_monitor(self):
+        # A failed optional download must not revoke a working subscription.
+        try:
+            if self.active(self.m.root):
+                self.monitor_primary()
+        except (OSError, RuntimeError, ValueError, KeyError, self.m.sp.SubprocessError) as exc:
+            self.m.warn(self.m.human_error(exc))
+            self.m.warn("Local monitoring is incomplete. Use P → 5 to retry without reinstalling.")
 
     def pair(self):
         m = self.m
@@ -585,6 +685,8 @@ umask 077
                 if cookie:
                     headers["Cookie"] = cookie
                 connection.request("GET", path, headers=headers)
+                if public and path == "/" and not cookie and getattr(connection, "sock", None):
+                    self.m.warn_expiring(connection.sock.getpeercert(), PANEL_LABEL[key])
                 r = connection.getresponse()
                 return r.status, r.getheader("Location", ""), r.getheader("Set-Cookie", ""), bool(r.read(1))
             finally:
@@ -646,6 +748,8 @@ umask 077
             return "Off"
         if m.rc("r4-komari-agent", "status") != 0:
             return "Stopped"
+        if self.is_local(m.root) and self.awaiting_setup():
+            return SETUP_PENDING
         path = m.root / "monitor/komari-agent/work/connection"
         try:
             if not path.is_symlink() and path.is_file() and path.stat().st_size < 32:
@@ -662,18 +766,28 @@ umask 077
         if not (m.root / "monitor").exists() or (m.root / "monitor/paused").exists():
             return
         info = self.check_ownership("monitor")["komari-agent"]
+        if info.get("local"):
+            self.require(self.active(m.root), "Start the local Komari panel before connecting this host.")
         if m.rc(name, "status") != 0:
             self.check_binary("monitor", "komari-agent", info)
             (m.root / "monitor/komari-agent/work/connection").unlink(missing_ok=True)
             m.require(m.rc(name, "start") == 0, m.tr("Could not start ") + name)
         if verify:
+            if info.get("local") and self.awaiting_setup():
+                self.require(m.rc(name, "status") == 0, m.tr("Could not start ") + name)
+                m.say("Agent installed. Finish Komari setup in the browser to start reporting automatically.")
+                return False
             m.say("Verifying the WebSocket connection to Komari.")
             with m.busy("Connecting to Komari"):
                 end = time.monotonic() + 35
                 while time.monotonic() < end:
                     state = self.agent_state()
                     if state == "WebSocket connected":
-                        return
+                        # The server can upgrade a socket before accepting
+                        # its token. Reject a connection that drops at once.
+                        time.sleep(0.5)
+                        if self.agent_state() == "WebSocket connected":
+                            return True
                     if state in ("Stopped", "Token rejected"):
                         break
                     time.sleep(0.5)
@@ -706,30 +820,43 @@ umask 077
                 m.system.reload()
                 raise
 
-    def connect(self, target):
+    def connect(self, target, *, local=False):
         m = self.m
         name = "r4-komari-agent"
         path = m.root / "monitor"
         with contextlib.ExitStack() as stack:
             if not path.exists():
-                stack.enter_context(self.provision("monitor", target=target))
-                self.start_agent(verify=True)
+                stack.enter_context(self.provision("monitor", target=target, local=local))
+                ready = self.start_agent(verify=True)
                 m.sub(m.system.boot(name, True))
             else:
                 config = self.check_ownership("monitor")
                 key = "komari-agent"
-                self.check_binary("monitor", key, config[key])
-                files = [path / "managed.json", path / key / "config.json", path / "paused"]
+                self.check_binary("monitor", key, config[key], repair_local=local)
+                files = [path / "managed.json", path / key / "config.json", path / "paused", path / key / "monitor.py"]
+                if local:
+                    target = self.local_target()
+                body = self.agent_config(target, local=local).encode()
                 backups = m._stage_node_backups(files, stack)
                 active, boot = m.rc(name, "status") == 0, m.system.enabled(name)
                 try:
-                    if m.must_stop(name):
-                        m.require(m.rc(name, "stop") == 0, m.tr("Could not stop ") + name)
-                    config[key]["endpoint"] = target[0]
-                    m.atomic(files[0], (json.dumps(config, indent=2) + "\n").encode())
-                    m.atomic(files[1], self.agent_config(target).encode(), 0o640, PANEL_USER[key])
-                    files[2].unlink(missing_ok=True)
-                    self.start_agent(verify=True)
+                    upgrade_runner = local and files[3].read_text() != MONITOR_RUNTIME
+                    unchanged = (local and config[key].get("local") and not files[2].exists()
+                                 and files[1].is_file() and files[1].read_bytes() == body and not upgrade_runner)
+                    if not unchanged:
+                        if m.must_stop(name):
+                            m.require(m.rc(name, "stop") == 0, m.tr("Could not stop ") + name)
+                        config[key]["endpoint"] = target[0]
+                        if local:
+                            config[key]["local"] = True
+                        else:
+                            config[key].pop("local", None)
+                        m.atomic(files[0], (json.dumps(config, indent=2) + "\n").encode())
+                        m.atomic(files[1], body, 0o640, PANEL_USER[key])
+                        if upgrade_runner:
+                            m.atomic(files[3], MONITOR_RUNTIME.encode(), 0o644)
+                        files[2].unlink(missing_ok=True)
+                    ready = self.start_agent(verify=True)
                     if not boot:
                         m.sub(m.system.boot(name, True))
                 except BaseException:
@@ -742,7 +869,9 @@ umask 077
                             p.unlink(missing_ok=True)
                     m.restore_services({name: active}, {name: boot})
                     raise
-        m.ok("Komari Agent is connected. No inbound monitoring port is required.")
+        if ready is not False:
+            m.ok("This host is reporting to its local Komari panel." if local else
+                 "Komari Agent is connected. No inbound monitoring port is required.")
 
     def disconnect(self):
         m = self.m
@@ -764,6 +893,26 @@ umask 077
                 m.remove_user(PANEL_USER[key])
 
     @contextlib.contextmanager
+    def pause_local(self, d):
+        """Stop reporting to the local panel while this host is secondary."""
+        m = self.m
+        marker = d / "monitor/paused"
+        if os.path.lexists(marker) or not self.is_local(d):
+            yield
+            return
+        self.check_ownership("monitor")
+        name = "r4-komari-agent"
+        active, boot = m.rc(name, "status") == 0, m.system.enabled(name)
+        try:
+            m.forget(name)
+            m.atomic(marker, b"1")
+            yield
+        except BaseException:
+            marker.unlink(missing_ok=True)
+            m.restore_services({name: active}, {name: boot})
+            raise
+
+    @contextlib.contextmanager
     def detach(self, d):
         """Revoke public routes on demotion, preserving both applications' data."""
         m = self.m
@@ -775,6 +924,7 @@ umask 077
         web = "r443-web"
         files = [d / "Caddyfile", d / "caddy.json"]
         with contextlib.ExitStack() as stack:
+            stack.enter_context(self.pause_local(d))
             backup = m._stage_node_backups(files, stack)
             work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=d)))
             base, marker, _ = files[0].read_text().partition(PANEL_MARKER)
@@ -847,7 +997,10 @@ umask 077
         if rows:
             m.table(("Panel", "Version", "Local listener"), rows)
         if (d / "monitor").is_dir():
-            m.field("Komari Agent", self.agent_state())
+            m.field("Local Komari Agent" if self.is_local(d) else "Komari Agent", self.agent_state())
+        elif rows:
+            m.field("Local Komari Agent", "External service · not managed by R4"
+                    if self.external_agent() else "Use P → 5 to add this host", "amber")
 
     def address_rows(self, d, private=True):
         m = self.m
@@ -860,7 +1013,7 @@ umask 077
         for key, entry in self.active(d).items():
             address = self.panel_url(entry, private) if private or not entry.get("entry") else entry["domain"] + " · P"
             rows.append((m.tr(PANEL_LABEL[key]), address))
-        if (d / "monitor").is_dir() and not (d / "monitor/paused").exists():
+        if (d / "monitor").is_dir() and not (d / "monitor/paused").exists() and not self.is_local(d):
             rows.append((m.tr("Primary Komari"), self.load(d, "monitor")["komari-agent"]["endpoint"]))
         for item in m.projects.active():
             rows.append((m.tr("Static website" if item["kind"] == "static" else "Reverse proxy"),
@@ -955,6 +1108,7 @@ umask 077
                     options["2"] = "Create a Komari pairing link from a node token"
                     options["3"] = "Change the two panel domains"
                     options["4"] = "Enable or rotate private panel links"
+                    options["5"] = "Install or repair monitoring for this host"
                 else:
                     options["3"] = "Install Miaomiaowu and Komari"
             else:
@@ -979,6 +1133,12 @@ umask 077
             return self.rotate({"1": ["mmw"], "2": ["komari"], "3": ["mmw", "komari"]}[which])
         if op == "3":
             if primary:
-                return self.configure_primary()
+                installing = not self.active(m.root)
+                self.configure_primary()
+                if installing:
+                    self.auto_monitor()
+                return
             return self.disconnect()
+        if op == "5" and primary:
+            return self.monitor_primary()
         return m.BACK

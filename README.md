@@ -1,8 +1,8 @@
 # R4 · Reality443
 
-Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains. Secondary nodes can report to the primary through an authenticated Komari Agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
+Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains and automatically enroll their own Komari Agent. Secondary nodes can report to the primary through an authenticated agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[Download v1.7.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.7.0/Reality443-v1.7.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.7.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.7.0)
+[Download v1.8.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/Reality443-v1.8.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.8.0)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -18,7 +18,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.7.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -62,6 +62,14 @@ Prepare **three distinct hostnames**. Direct each A or AAAA record to this serve
 3. Open both HTTPS links and complete each application's own first-run setup. Use strong, different passwords. Enable **Private Site** in Komari before connecting an agent if monitoring data should be restricted to signed-in users. R4 does not create panel administrators or save their passwords.
 
 The panel services are `r4-mmw` and `r4-komari`. Their working directories are `/opt/reality443/panels/mmw/work` and `/opt/reality443/panels/komari/work`. Back up the application data before uninstalling. Demotion stops both services and removes their public routes while keeping their data. Re-promotion reuses it. On a primary without panels, open **P → 3** to install them. On a primary with panels, the same option changes their domains. Updating the R4 manager alone does not replace running applications.
+
+### Monitor the primary itself
+
+On a new primary, promotion or first panel installation, R4 sets up `r4-komari-agent` automatically. The agent connects to the local Komari listener on `127.0.0.1`. Complete the normal Komari administrator setup in the browser, then sign in to see the new **R4 Primary** entry. It is hidden from guests by default. Reporting starts once Komari leaves its setup screen.
+
+On existing primaries, update the manager and choose **P → 5** or `r4 panels` → **5** to install or repair local monitoring. Use **P → 3** first if panels are missing. `r4 status` shows the agent state. `r4 check` verifies connectivity. The installer preserves an independently running or boot-enabled `komari-agent`. No new public port is required.
+
+R4 registers one record in the managed panel's local SQLite `clients` table as the Komari service user, reusing the UUID in the private panel manifest. It leaves administrator accounts and global discovery settings alone. Remote controls and automatic agent upgrades are disabled. Demoting a primary pauses the local agent and retains its record for a later promotion.
 
 ### Private panel links
 
@@ -167,7 +175,13 @@ Use **I** or `r4 link-ip` for the first XHTTP node. Use `r4 link-ip 2` to select
 
 On an IP-only secondary, `r4 domain` updates the advertised IP or hostname without starting Caddy. On a web node, run `r4 domain` to check and switch to a new domain. R4 updates the server address, SNI, XHTTP Host and share links. It preserves UUIDs, keys, XHTTP paths, custom site files and peer entries. Unmodified pages of the bundled site adopt the new domain label. After a successful switch, reimport the node links and update the subscription URL on clients.
 
-For initial issuance and domain changes, R4 verifies the release helper's SHA-256 digest and runs it under the web service account. The helper uses HTTP-01, saves the key and tracks the order per domain. Caddy handles subsequent renewals.
+For initial issuance and domain changes, R4 verifies the release helper's SHA-256 digest and runs it under the web service account. The helper uses HTTP-01, saves the key and tracks the order per domain.
+
+**Automatic renewal is enabled by default** for the website, panels and enabled Caddy projects. Caddy schedules renewals and retries. Keep DNS pointed at the server, Caddy running and TCP 80 reachable for HTTP-01. [Caddy's `disable_redirects` option](https://caddyserver.com/docs/caddyfile/options#auto-https) leaves certificate management active.
+
+Use `r4 status`, `r4 web` or `r4 check` to see the live renewal status. R4 compares the saved configuration and Caddy's autosave, checks ACME coverage and reports the number of managed names. HTTPS checks warn about certificates in the final 10% of their lifetime with at most seven days remaining. Standalone projects have their own HTTPS check in **M**.
+
+Existing managed sites keep their automatic renewal after a manager-only update. Run `r4 refresh` once for old high-port XHTTP + TLS listeners to serve the renewed certificate from Caddy's live cache on the same public port. The original link stays valid. HY2 uses [Xray's certificate hot reload](https://xtls.github.io/en/config/transports/tls.html) at its default interval.
 
 | Condition | Next step |
 |---|---|

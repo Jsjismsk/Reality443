@@ -2,11 +2,37 @@
 
 import contextlib
 import ctypes
+import http.client
+import json
 import os
 from pathlib import Path
+import pwd
 import signal
 import subprocess
 import sys
+import time
+import urllib.parse
+
+
+def local_ready(port):
+    # The first-run guide has its own HTTP listener but no reporting API.
+    # Start the agent only once the real server is up: the agent submits
+    # machine details on startup and then only every few minutes.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        uid = pwd.getpwnam("r443kom").pw_uid
+        entries = Path("/proc/net/tcp").read_text().splitlines()[1:]
+        address = "0100007F:%04X" % port
+        if not any(r[1] == address and r[3] == "0A" and int(r[7]) == uid
+                   for r in (line.split() for line in entries) if len(r) >= 8):
+            return False
+        conn.request("GET", "/ping", headers={"Connection": "close"})
+        res = conn.getresponse()
+        return res.status == 200 and res.read(5) == b"pong"
+    except (OSError, http.client.HTTPException, KeyError, ValueError):
+        return False
+    finally:
+        conn.close()
 
 
 def run():
@@ -29,6 +55,13 @@ def run():
             output.write(value)
         os.replace(temp, state)
 
+    endpoint = urllib.parse.urlsplit(json.loads((base / "config.json").read_text())["endpoint"])
+    if endpoint.scheme == "http":
+        if endpoint.hostname != "127.0.0.1" or not endpoint.port:
+            return 1
+        write("waiting")
+        while not local_ready(endpoint.port):
+            time.sleep(2)
     write("connecting")
     process = subprocess.Popen(
         [base / "program", "--config", base / "config.json"],

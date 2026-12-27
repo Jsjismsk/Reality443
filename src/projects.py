@@ -393,6 +393,8 @@ depend() {{
         conn._create_connection = lambda *a, **kw: socket.create_connection(("127.0.0.1", 443), 5)
         try:
             conn.request(method, path, headers={"Host": domain, "Connection": "close"})
+            if path == "/" and getattr(conn, "sock", None):
+                self.m.warn_expiring(conn.sock.getpeercert(), domain)
             response = conn.getresponse()
             return response.status
         finally:
@@ -418,6 +420,7 @@ depend() {{
         elif status in (502, 503, 504):
             m.warn("HTTPS is ready, but the upstream is unavailable. Check its address and service.")
         m.ok(f"https://{domain}  ·  HTTP {status}")
+        m.show_renewal(self.base if self.standalone() else m.root, verify=True)
         return status
 
     def apply(self, before, updated, changed=None):

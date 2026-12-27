@@ -74,7 +74,10 @@ class Profiles(unittest.TestCase):
                 with patch.object(m, "sub", side_effect=AssertionError("unexpected keygen")):
                     self.assertTrue(m.edit_pair(items, 0, "port", 32000, domain))
                     self.assertEqual(client, {**before, "port": 32000})
-                    self.assertEqual(inbound["port"], 32000)
+                    if mode == "xhttp":
+                        self.assertEqual((inbound["listen"], inbound["port"]), ("127.0.0.1", 18443))
+                    else:
+                        self.assertEqual(inbound["port"], 32000)
                     self.assertEqual(inbound["settings"], settings)
                     self.assertTrue(m.edit_pair(items, 0, "port", start, domain))
                     self.assertTrue(m.edit_pair(items, 0, "exit", "ss://aes-256-gcm:SeCreT@exit.example.org:8000", domain))
@@ -1003,9 +1006,11 @@ rules:
         p3 = m.make_pair("multi.example.org", "xray", "xhttp", port=2083)
         p4 = m.make_pair("multi.example.org", "xray", "enc", port=2087)
         self.assertTrue(m.has_reality_443([p1[0], p2[0], p3[0], p4[0]]))
-        self.assertTrue(m.needs_cert([p1[0], p2[0], p3[0], p4[0]]))
-        self.assertEqual(m.xray_user([p1[0], p2[0], p3[0], p4[0]]), "r443web")
-        self.assertEqual(p3[1]["streamSettings"]["security"], "tls")
+        self.assertFalse(m.needs_cert([p1[0], p2[0], p3[0], p4[0]]))
+        self.assertEqual(m.xray_user([p1[0], p2[0], p3[0], p4[0]]), "r443x")
+        self.assertEqual(p3[1]["streamSettings"]["security"], "none")
+        self.assertEqual(p3[1]["listen"], "127.0.0.1")
+        self.assertTrue(p3[0]["tls"])
         out = self.d / "multi"
         out.mkdir()
         m.render(out, "multi.example.org", "xray", [p1, p2, p3, p4])
@@ -1013,12 +1018,17 @@ rules:
         tags = [ib["tag"] for ib in cfg["inbounds"]]
         self.assertEqual(len(tags), len(set(tags)))
         self.assertEqual(tags, ["x25519", "x25519-2053", "xhttp-2083", "enc-2087"])
-        # Non-443 XHTTP does not add Caddy reverse_proxy block.
-        self.assertNotIn("reverse_proxy", (out / "Caddyfile").read_text())
-        # Retarget updates direct-TLS XHTTP cert path too.
+        # High-port TLS belongs to Caddy and exposes only its own XHTTP path.
+        source = (out / "Caddyfile").read_text()
+        main, high = source.split("https://multi.example.org:2083 {")
+        self.assertNotIn("reverse_proxy", main)
+        self.assertIn("h2c://127.0.0.1:18443", high)
+        self.assertIn("respond 404", high)
+        self.assertNotIn("file_server", high)
+        self.assertEqual(m.pairs(out)[2][0], p3[0])
         retargeted = m.retarget([p1, p2, p3, p4], "multi.example.org", "new.example.org")
-        cert_file = retargeted[2][1]["streamSettings"]["tlsSettings"]["certificates"][0]["certificateFile"]
-        self.assertIn("/new.example.org/new.example.org.crt", cert_file)
+        self.assertNotIn("tlsSettings", retargeted[2][1]["streamSettings"])
+        self.assertEqual(retargeted[2][1]["streamSettings"]["xhttpSettings"]["host"], "new.example.org")
 
         # protocol_options auto-picks next HTTPS port when 443 is already taken by VLESS.
         self.mock(m, "port_is_free", return_value=True)

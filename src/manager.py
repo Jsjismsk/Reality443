@@ -43,7 +43,7 @@ else:
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 apps = PanelServices(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
 shield = SiteGuard(sys.modules[__name__])
@@ -792,8 +792,12 @@ def pairs(d):
             kind = profile(c)
             protocol = {"socks5": "socks", "ss2022": "shadowsocks", "hy2": "hysteria"}.get(kind, "vless")
             require(ib["protocol"] == protocol, msg)
-            if kind == "xhttp" and c["port"] == 443:
-                require(ib.get("listen") == "127.0.0.1" and 18443 <= ib["port"] <= 18499, msg)
+            if kind == "xhttp":
+                if ib["streamSettings"].get("security") == "tls":
+                    # Read pre-1.8 high-port profiles until the next rebuild.
+                    require(c["port"] != 443 and ib["port"] == c["port"], msg)
+                else:
+                    require(ib.get("listen") == "127.0.0.1" and 18443 <= ib["port"] <= 18499, msg)
             else:
                 require(ib["port"] == c["port"], msg)
             settings = ib["settings"]
@@ -1233,10 +1237,7 @@ def has_reality_443(cs):
 
 
 def needs_cert(cs):
-    return any(
-        profile(c) == "hy2" or (profile(c) == "xhttp" and int(c["port"]) != 443)
-        for c in cs
-    )
+    return any(profile(c) == "hy2" for c in cs)
 
 
 def xray_user(cs):
@@ -1279,21 +1280,27 @@ def site_tls(domain, alpn):
     }
 
 
-def xhttp_listener(ib, domain, port):
-    # On the legacy TLS profile only, Caddy terminates TLS on 443. Other
-    # ports terminate TLS in Xray with the same site certificate.
+def xhttp_listener(ib, internal=18443):
+    # Terminate legacy XHTTP TLS in Caddy on every external port. A renewed
+    # certificate is then served straight from Caddy's live TLS cache.
     stream = ib["streamSettings"]
     opts = stream.setdefault("sockopt", {})
-    if port == 443:
-        ib.update(listen="127.0.0.1", port=18443)
-        stream["security"] = "none"
-        stream.pop("tlsSettings", None)
-        opts["trustedXForwardedFor"] = ["127.0.0.1", "::1"]
-    else:
-        ib.update(listen=bind_address(), port=port)
-        stream["security"] = "tls"
-        stream.setdefault("tlsSettings", site_tls(domain, "h2"))
-        opts.pop("trustedXForwardedFor", None)
+    ib.update(listen="127.0.0.1", port=internal)
+    stream["security"] = "none"
+    stream.pop("tlsSettings", None)
+    opts["trustedXForwardedFor"] = ["127.0.0.1", "::1"]
+
+
+def xhttp_backends(public_ports, reusable):
+    for port in range(18443, 18500):
+        if port in public_ports:
+            continue
+        if reusable is not None and port not in reusable:
+            try:
+                check_port("127.0.0.1", port)
+            except RuntimeError:
+                continue
+        yield port
 
 
 def make_pair(
@@ -1535,7 +1542,7 @@ def make_pair(
         }
         inbound["streamSettings"]["sockopt"] = sockopt
     if mode == "xhttp":
-        xhttp_listener(inbound, domain, port)
+        xhttp_listener(inbound)
     custom_name = _clean_display_name(name)
     if custom_name:
         client["name"] = custom_name
@@ -1591,7 +1598,8 @@ def generate(
     )
 
 
-def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_home=True):
+def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_home=True,
+           reusable_xhttp=None):
     domain = host(domain) if web else endpoint_host(domain)
     if web:
         projects.guard_names([domain])
@@ -1685,7 +1693,7 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
                 )
                 hop_ranges.append(bounds)
     used_tags = set()
-    xhttp_internal = 18443
+    available_xhttp = xhttp_backends(tcp_seen, reusable_xhttp)
     proxy_entries = []
     outbounds = [
         {
@@ -1725,11 +1733,11 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
             settings = ib["streamSettings"]["realitySettings"]
             settings["target"] = "127.0.0.1:8443" if r443 else "127.0.0.1:443"
             settings["xver"] = 1 if r443 or shield.enabled() else 0
-        if k == "xhttp" and p == 443:
-            require(xhttp_internal <= 18499, tr("No internal XHTTP ports available."))
-            ib["port"] = xhttp_internal
-            proxy_entries.append((c["xhttp-opts"]["path"], xhttp_internal))
-            xhttp_internal += 1
+        if k == "xhttp":
+            internal = next(available_xhttp, None)
+            require(internal is not None, tr("No internal XHTTP ports available."))
+            xhttp_listener(ib, internal)
+            proxy_entries.append((p, c["xhttp-opts"]["path"], internal))
         target_out = "direct"
         if c.get("r4-exit-ss"):
             parsed = parse_exit_ss(c["r4-exit-ss"])
@@ -1796,8 +1804,9 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
             if r443
             else "https://DOMAIN {"
         )
-        proxy_blocks = [
-            (
+        proxy_blocks, extra_sites = [], []
+        for public, xp, xport in proxy_entries:
+            block = (
                 "reverse_proxy "
                 + xp
                 + f"* h2c://127.0.0.1:{xport} {{\n"
@@ -1812,8 +1821,20 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
                 "        }\n"
                 "    }"
             )
-            for xp, xport in proxy_entries
-        ]
+            if public == 443:
+                proxy_blocks.append(block)
+            else:
+                # Separate high ports keep separate paths and never expose
+                # the website, panel, or subscription routes on those ports.
+                # Adapt with the very same bind/issuer as the site's TLS
+                # block. Otherwise Caddy sees conflicting policies for one
+                # hostname. Only this extra listener is made public below.
+                bind = "    bind 127.0.0.1\n" if r443 else ""
+                extra_sites.append(
+                    f"# R4 XHTTP TLS\nhttps://{domain}:{public} {{\n" + bind
+                    + "    tls {\n        issuer acme {\n            disable_tlsalpn_challenge\n        }\n    }\n"
+                    + "    route {\n        " + block + "\n        respond 404\n    }\n}\n"
+                )
         proxy = "\n    ".join(proxy_blocks)
         body = """{
     admin off
@@ -1870,7 +1891,7 @@ SITEBLOCK
                 .replace("PROXYBLOCK", proxy)
                 .replace("SUBROOT", "/opt/reality443/subscriptions" if isolated else "/opt/reality443/www")
                 .replace("DOMAIN", domain))
-        text(d / "Caddyfile", apps.render_sites(body, panels, r443), 0o644)
+        text(d / "Caddyfile", apps.render_sites(body + "".join(extra_sites), panels, r443), 0o644)
     if not needs_cert(cs) and not needs_shadowsocks(cs):
         check_core(d, xray, cfg)
 
@@ -2043,6 +2064,101 @@ def fetch(d, need_web=True):
         fetch_caddy(d)
 
 
+def xhttp_tls_ports(source):
+    ports = re.findall(r"(?m)^# R4 XHTTP TLS\nhttps://[a-z0-9.-]+:([0-9]{1,5}) \{$", source)
+    require(all(_valid_public_port(int(p), False) for p in ports), tr("Invalid client port."))
+    return set(ports)
+
+
+def caddy_certificate_hosts(source):
+    """Only R4-generated HTTPS site blocks. Never include a proxy upstream."""
+    return set(re.findall(r"(?m)^https://([a-z0-9.-]+)(?::[0-9]{1,5})? \{$", source))
+
+
+def renewal_hosts(cfg):
+    """Check ACME coverage in both new and pre-v1.8 Caddy configurations."""
+    tls = cfg["apps"]["tls"]
+    policies = tls["automation"]["policies"]
+    certificates = tls.get("certificates", {})
+    explicit = set(certificates.get("automate", []))
+    servers = cfg["apps"]["http"]["servers"].values()
+    if not any(":80" in server.get("listen", []) for server in servers):
+        return set()
+    covered = set()
+    for server in servers:
+        if not {":443", "127.0.0.1:8443"}.intersection(server.get("listen", [])):
+            continue
+        https = server.get("automatic_https", {})
+        # disable_redirects leaves automatic certificate management enabled.
+        if https.get("disable") or https.get("disable_certificates"):
+            continue
+        skipped = set(https.get("skip", [])) | set(https.get("skip_certificates", []))
+        names = {name for route in server["routes"] for match in route.get("match", [])
+                 for name in match.get("host", [])}
+        for name in names - skipped:
+            if certificates and name not in explicit:
+                continue
+            policy = next((p for p in policies if not p.get("subjects") or name in p["subjects"]), {})
+            for issuer in policy.get("issuers", []):
+                challenges = issuer.get("challenges", {})
+                if (issuer.get("module") == "acme" and not challenges.get("bind_host")
+                        and not challenges.get("http", {}).get("disabled")):
+                    covered.add(name)
+                    break
+    return covered
+
+
+def renewal_status(base):
+    """Do not report saved settings as live when Caddy is down or out of sync."""
+    unit_name = "r443-web" if base == root else SITES_UNIT
+    unknown = "Cannot confirm automatic renewal. Check the active Caddy configuration."
+    try:
+        if (base / ".stopped").exists() or rc(unit_name, "status") != 0:
+            return False, "Paused · Caddy is not running"
+        source = base / "Caddyfile"
+        target = base / "caddy.json"
+        live = base / "state/config/caddy/autosave.json"
+        if any(p.is_symlink() or not p.is_file() for p in (source, target, live)):
+            return False, unknown
+        domains = caddy_certificate_hosts(source.read_text())
+        required = {item["domain"] for item in projects.active()}
+        if base == root and node_ready():
+            required.add(domain_of(root))
+            required.update(info["domain"] for info in apps.active(root).values())
+        if not required.issubset(domains):
+            return False, unknown
+        current = json.loads(target.read_text())
+        if live.stat().st_size > 2 * target.stat().st_size or json.loads(live.read_text()) != current:
+            return False, unknown
+        if not domains or renewal_hosts(current) != domains:
+            return False, unknown
+        return True, tr("Enabled · Caddy · {n} domains").format(n=len(domains))
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, AttributeError, sp.SubprocessError):
+        return False, unknown
+
+
+def show_renewal(base, *, verify=False):
+    enabled, value = renewal_status(base)
+    field("Automatic certificate renewal", value, "green" if enabled else "amber")
+    if verify:
+        require(enabled, tr(value))
+        say("Keep Caddy running, DNS pointed at this host and TCP 80 reachable for HTTP-01.")
+
+
+def warn_expiring(cert, label):
+    """Only warn late in a certificate's lifetime, including short-lived certs."""
+    if not isinstance(cert, dict):
+        return
+    try:
+        start = ssl.cert_time_to_seconds(cert["notBefore"])
+        end = ssl.cert_time_to_seconds(cert["notAfter"])
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return
+    if end > start and end - time.time() <= min(7 * 86400, (end - start) / 10):
+        warn(tr("{site} certificate expires {end}. Check Caddy logs, DNS and TCP 80.").format(
+            site=tr(label), end=cert["notAfter"]))
+
+
 def prepare_caddy(d, bin):
     source = d / "Caddyfile"
     original = source.read_text()
@@ -2061,6 +2177,7 @@ def prepare_caddy(d, bin):
     require(r.returncode == 0, tr("Caddyfile validation failed"))
     cfg = json.loads(r.stdout)
     limited = SITEGUARD_BLOCK in routed
+    legacy_ports = xhttp_tls_ports(routed)
     if limited or PANEL_MARKER in routed or SITES_MARKER in routed:
         # Upstream connection errors can contain a Komari Agent token in
         # the request URI. Keep ACME diagnostics, exclude HTTP request logs.
@@ -2071,6 +2188,10 @@ def prepare_caddy(d, bin):
     # Caddy on 443. Accept PROXY only from local Xray and never trust
     # client-provided forwarding headers for byte accounting.
     for server in cfg["apps"]["http"]["servers"].values():
+        if legacy_ports:
+            server["listen"] = [addr.removeprefix("127.0.0.1") if addr.startswith("127.0.0.1:")
+                                and addr.rsplit(":", 1)[1] in legacy_ports else addr
+                                for addr in server.get("listen", [])]
         if limited and server.get("listen") == [":443"]:
             server["listener_wrappers"] = [
                 {"wrapper": "proxy_protocol", "allow": ["127.0.0.1/32"], "fallback_policy": "REJECT"},
@@ -2082,6 +2203,11 @@ def prepare_caddy(d, bin):
     for p in cfg["apps"]["tls"]["automation"]["policies"]:
         for iss in p.get("issuers", []):
             iss.get("challenges", {}).pop("bind_host", None)
+    # Explicitly manage every public hostname, including loopback TLS sites
+    # behind REALITY. Keep Caddy's native scheduling and retry policy.
+    names = caddy_certificate_hosts(routed)
+    require(names and renewal_hosts(cfg) == names, tr("Caddy must manage renewal for every HTTPS domain."))
+    cfg["apps"]["tls"].setdefault("certificates", {})["automate"] = sorted(names)
     text(d / "caddy.json", json.dumps(cfg, indent=2) + "\n", 0o644)
     r = sp.run(
         [str(bin), "validate", "--config", str(d / "caddy.json")],
@@ -2130,6 +2256,8 @@ def available(mode, port=None, hop_range="", need_web=True, *, ss_exit=False):
         check_port("127.0.0.1", 18443 if mode == "xhttp" else 8443)
     else:
         check_port(address, port)
+        if mode == "xhttp":
+            check_port("127.0.0.1", 18443)
         if mode == "ss2022" and not ss_exit:
             check_port(address, port, socket.SOCK_DGRAM)
 
@@ -2238,7 +2366,10 @@ def page(domain, port, ctx=None):
     with socket.create_connection(("127.0.0.1", port), timeout=4) as raw:
         with ctx.wrap_socket(raw, server_hostname=domain) as sock:
             sock.settimeout(5)
-            end = sock.getpeercert().get("notAfter", "")
+            certificate = sock.getpeercert()
+            end = certificate.get("notAfter", "")
+            if port == 443:
+                warn_expiring(certificate, "Website")
             sock.sendall(
                 (
                     "GET / HTTP/1.1\r\nHost: "
@@ -3009,6 +3140,7 @@ def diagnose():
         ("Kernel", os.uname().release),
     ]
     if has_web:
+        info.append(("Automatic certificate renewal", renewal_status(root)[1]))
         try:
             records = [ipaddress.ip_address(ip).version for ip in check_dns(name)]
             info.append(("DNS", f"A × {records.count(4)} / AAAA × {records.count(6)}"))
@@ -3062,6 +3194,9 @@ def resume_node():
             warn("Startup failed. Returning to the stopped state.")
             stop_node()
         raise
+    if (apps.active(root).get("komari", {}).get("self_id")
+            and (not (root / "monitor").exists() or (root / "monitor/paused").exists())):
+        apps.auto_monitor()
 
 
 def gates(domain):
@@ -3083,6 +3218,8 @@ def gates(domain):
     if has_feed:
         with phase(total, total, "Compare the HTTPS subscription with the local file"):
             verify_feed(root)
+    if has_web:
+        show_renewal(root, verify=True)
 
 
 def launch():
@@ -3318,6 +3455,7 @@ def install(
         raise
     if primary:
         ensure_sub_watcher(root)
+        apps.auto_monitor()
     if tuning_profile and mode != "hy2":
         try:
             optimize(tuning_profile)
@@ -3385,7 +3523,8 @@ def preflight(d):
         )
         for ib in cert_inbounds:
             ib["streamSettings"]["tlsSettings"]["certificates"][0].update(
-                certificateFile=str(certs[0]), keyFile=str(certs[0].with_suffix(".key"))
+                certificateFile=str(certs[0]), keyFile=str(certs[0].with_suffix(".key")),
+                oneTimeLoading=False,
             )
         atomic(d / "xray.json", json.dumps(cfg, indent=2).encode(), 0o640, "r443web")
     check_core(d, root / "xray", cfg)
@@ -4652,11 +4791,12 @@ def keep_issuer(d):
         return False
     path = d / "Caddyfile"
     body = path.read_text()
+    count = 1 + len(xhttp_tls_ports(body))
     require(
-        body.partition(PANEL_MARKER)[0].partition(SITES_MARKER)[0].count("        issuer acme {") == 1,
+        body.partition(PANEL_MARKER)[0].partition(SITES_MARKER)[0].count("        issuer acme {") == count,
         tr("Could not preserve the previous certificate settings. Operation stopped."),
     )
-    path.write_text(body.replace("        issuer acme {", match[0], 1))
+    path.write_text(body.replace("        issuer acme {", match[0], count))
     return True
 
 
@@ -4820,13 +4960,9 @@ def checked_listener(c, raw, others):
     if kind == "hy2":
         parse_hop_range(c.get("ports", ""), listen_port=port, stored=True)
     if port == 443:
-        # TCP 443 already belongs to R4 here. Check the newly required
-        # loopback socket instead of treating the running site as a conflict.
-        internal = 8443
-        if kind == "xhttp":
-            internal = 18443 + sum(profile(o) == "xhttp" and o["port"] == 443 for o in others)
-            require(internal <= 18499, tr("No internal XHTTP ports available."))
-        check_port("127.0.0.1", internal)
+        # All XHTTP backends are checked together while staging the routes.
+        if kind != "xhttp":
+            check_port("127.0.0.1", 8443)
     else:
         address = bind_address()
         if kind != "hy2":
@@ -4851,7 +4987,7 @@ def edit_pair(items, index, field_name, value, domain):
         c["port"] = port
         ib["tag"] = kind if port == 443 else f"{kind}-{port}"
         if kind == "xhttp":
-            xhttp_listener(ib, domain, port)
+            xhttp_listener(ib)
         else:
             ib["port"] = port
     elif field_name == "hops":
@@ -4905,6 +5041,10 @@ def change_protocol(
     with phase(1, 4, "Check the requested change and port assignments"):
         domain = domain_of(root)
         current = pairs(root)
+        legacy_tls = any(profile(c) == "xhttp" and ib["streamSettings"].get("security") == "tls"
+                         for c, ib in current)
+        reusable_xhttp = {ib["port"] for c, ib in current
+                          if profile(c) == "xhttp" and ib.get("listen") == "127.0.0.1"}
         upgraded = []
         if refresh:
             require(mode is None and index is None and edit is None and not new_domain,
@@ -5010,6 +5150,7 @@ def change_protocol(
                 web=need_web,
                 panels=apps.active(root),
                 build_home=not (root / "www").is_dir(),
+                reusable_xhttp=reusable_xhttp,
             )
             if need_web:
                 caddy = root / "caddy"
@@ -5144,7 +5285,7 @@ def change_protocol(
                 if system.id == "alpine":
                     old_clients = clients(root)
                     old_openrc = (
-                        xray_user(old_clients),
+                        "r443web" if legacy_tls else xray_user(old_clients),
                         not needs_shadowsocks(old_clients) and has_reality_443(old_clients),
                     )
                     restrict_openrc_binary(root / "xray", user, not rust_files and has_reality_443(clients(d)))
@@ -5279,6 +5420,14 @@ def facts(d):
                 for u in node_units(d)
             )
     table(("Field", "Value"), details)
+    if d == root and web_enabled(d):
+        show_renewal(d)
+        legacy = {str(c["port"]) for c in items if profile(c) == "xhttp" and c["port"] != 443}
+        if legacy and (d / "Caddyfile").is_file() and not (d / "Caddyfile").is_symlink():
+            if legacy - xhttp_tls_ports((d / "Caddyfile").read_text()):
+                warn("Run r4 refresh to serve renewed certificates on old high-port XHTTP + TLS listeners.")
+    elif d == root and projects.standalone():
+        show_renewal(projects.base)
     apps.details(d)
     if items:
         def _exit_label(c):
@@ -5590,9 +5739,12 @@ def wizard():
             _format_netloc(parsed["address"], parsed["port"]),
         )
     field(tr("Domain" if need_web else "Address"), domain, "cyan")
+    if need_web:
+        field("Automatic certificate renewal", "Caddy · enabled by default")
     if panels:
         field("Miaomiaowu", panels["mmw"])
         field("Komari", panels["komari"])
+        field("Local Komari Agent", "Automatic · loopback only")
         say("Each panel will get its own random entry link after installation.")
     elif options.get("monitor"):
         field("Primary Komari", options["monitor"][0])
@@ -5657,6 +5809,7 @@ def switch():
         if (root / "monitor").exists() and not (root / "monitor/paused").exists():
             apps.disconnect()
         ok(tr("This node is now primary."))
+        apps.auto_monitor()
 
 
 def _prompt_peer():
@@ -8054,6 +8207,7 @@ def site_info():
     field(tr("Homepage"), root / "www/index.html")
     field(tr("Caddy source"), root / "Caddyfile")
     field(tr("Active config"), root / "caddy.json")
+    show_renewal(root)
     if front_active() or (root / ".stopped").exists():
         warn(tr("The website is currently offline."))
     if feed_dir(root) == root / "www":
@@ -8209,8 +8363,8 @@ def action(name):
         pairs(root)
         gates(domain_of(root))
         if name == "check":
-            apps.start_agent(verify=True)
-            ok("All requested checks passed.")
+            if apps.start_agent(verify=True) is not False:
+                ok("All requested checks passed.")
         else:
             require(clients(root), tr("Add a protocol first."))
             if "hy2" in modes(root):
@@ -8622,7 +8776,8 @@ def main(args):
         if not node_ready():
             if projects.standalone():
                 apps.address_box(root)
-                return field("Caddy", service_state(SITES_UNIT))
+                field("Caddy", service_state(SITES_UNIT))
+                return show_renewal(projects.base)
             return say("No node configuration found.")
         return summary(root)
     if name in ("security", "peers", "relay", "protocol", "misc", "web-guard"):
