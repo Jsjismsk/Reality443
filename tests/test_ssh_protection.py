@@ -37,15 +37,15 @@ class SSHProtection(unittest.TestCase):
         self.patch(m, "system", m.Linux("debian"))
         self.patch(m.system, "install")
         self.patch(m.system, "reload")
-        self.patch(m.system, "exists", side_effect=lambda name: name == "fail2ban" and self.installed)
+        self.patch(m.system, "exists", side_effect=lambda name: self.installed)
         self.patch(m.system, "enabled", side_effect=lambda name: self.boot)
         self.patch(m, "rc", side_effect=self.service)
         self.patch(m, "sub", side_effect=self.command)
         self.installed = self.running = self.boot = False
-        self.bans = {"sshd": [], "sshd-ddos": []}
+        self.bans = {"sshd": [], "sshd-ddos": [], "r4-sshd": []}
         self.inherited = {}
         self.current = None
-        self.simulated_failure = None
+        self.fail = None
         self.database = "Current database file is:\n`- /var/lib/fail2ban/fail2ban.sqlite3"
         self.unbanned = []
 
@@ -77,8 +77,8 @@ class SSHProtection(unittest.TestCase):
                 return ""
         self.assertEqual(args[0], "fail2ban-client")
         op = args[1]
-        if self.simulated_failure == args[1:]:
-            self.simulated_failure = None
+        if self.fail == args[1:]:
+            self.fail = None
             raise RuntimeError("injected failure")
         if op == "-d":
             # Detect inherited settings before inserting the R4 list.
@@ -202,7 +202,7 @@ class SSHProtection(unittest.TestCase):
 
     def test_nested_allowlist_falls_back_to_existing_resolved_tokens(self):
         self.inherited["sshd"] = ["203.0.113.1", "2001:db8:1::/64", "trusted.example.org"]
-        self.simulated_failure = ["-t"]  # Existing drop-in already interpolates known/ignoreip.
+        self.fail = ["-t"]  # Existing drop-in already interpolates known/ignoreip.
         m.protect(["192.0.2.33"])
         self.assertEqual(self.current["sshd"]["ignoreip"].split(),
                          [*self.inherited["sshd"], *m.BAN_LOCAL, "192.0.2.33"])
@@ -213,7 +213,7 @@ class SSHProtection(unittest.TestCase):
         m.protect([])
         before = (m.jail.read_bytes(), self.state.read_bytes())
         self.inherited["sshd"] = ["203.0.113.1\nbantime = 0"]
-        self.simulated_failure = ["-t"]
+        self.fail = ["-t"]
         with self.assertRaises(RuntimeError):
             m.protect(["192.0.2.3"])
         self.assertEqual((m.jail.read_bytes(), self.state.read_bytes()), before)
@@ -224,7 +224,7 @@ class SSHProtection(unittest.TestCase):
         before = (m.jail.read_bytes(), self.state.read_bytes())
         for point in (["-d"], ["-t"], ["reload"], ["get", "sshd", "ignoreip"]):
             with self.subTest(point=point):
-                self.simulated_failure = point
+                self.fail = point
                 with self.assertRaisesRegex(RuntimeError, "injected"):
                     m.protect(["192.0.2.9"])
                 self.assertEqual((m.jail.read_bytes(), self.state.read_bytes()), before)
@@ -233,7 +233,7 @@ class SSHProtection(unittest.TestCase):
                 self.assertTrue(self.running and self.boot)
 
     def test_first_install_failure_restores_boot_and_running_state(self):
-        self.simulated_failure = ["get", "dbfile"]
+        self.fail = ["get", "dbfile"]
         with self.assertRaisesRegex(RuntimeError, "injected"):
             m.protect(["192.0.2.10"])
         self.assertFalse(self.running or self.boot or self.state.exists() or m.jail.exists())
@@ -241,7 +241,7 @@ class SSHProtection(unittest.TestCase):
     def test_failed_update_respects_manually_stopped_and_disabled_service(self):
         m.protect([])
         self.running = self.boot = False
-        self.simulated_failure = ["get", "dbfile"]
+        self.fail = ["get", "dbfile"]
         with self.assertRaisesRegex(RuntimeError, "injected"):
             m.protect(["192.0.2.10"])
         self.assertFalse(self.running or self.boot)
@@ -258,21 +258,27 @@ class SSHProtection(unittest.TestCase):
 
     def test_unban_failure_keeps_verified_allowlist(self):
         self.bans["sshd"] = ["192.0.2.10"]
-        self.simulated_failure = ["set", "sshd", "unbanip", "192.0.2.10"]
+        self.fail = ["set", "sshd", "unbanip", "192.0.2.10"]
         m.protect(["192.0.2.10"])
         self.assertIn("Allowlist saved", self.out.getvalue())
         self.assertEqual(m._ban_state()["allowlist"], ["192.0.2.10"])
         self.assertTrue(self.running and self.boot)
 
-    def test_invalid_policy_does_not_replace_a_jail(self):
+    def test_legacy_drop_in_upgrade_preserves_original_service_state(self):
+        self.running = self.boot = True
         m.security_dir()
-        body = b"# R4 ssh protection\n[custom]\nbantime = 3600\n"
+        body = b"# R4 ssh protection\n[r4-sshd]\nbantime = 3600\n"
         m.jail.write_bytes(body)
-        self.state.write_text(json.dumps(dict(section="custom", running=True, installed=True,
+        self.state.write_text(json.dumps(dict(section="r4-sshd", running=True, installed=True,
                                                boot=False, jail_sha256=hashlib.sha256(body).hexdigest())))
-        with self.assertRaisesRegex(RuntimeError, "Manual"):
-            m.protect([])
-        self.assertEqual(m.jail.read_bytes(), body)
+        m.ban_status()
+        self.assertIn("1 hour", self.out.getvalue())
+        m.protect(["192.0.2.8"])
+        self.assertEqual(m._ban_state()["section"], "sshd")
+        self.assertNotIn("[r4-sshd]", m.jail.read_text())
+        m.unprotect()
+        self.assertFalse(self.boot)
+        self.assertTrue(self.running)
 
     def test_tampered_drop_in_cannot_be_overwritten_or_removed(self):
         m.protect([])

@@ -41,16 +41,13 @@ class PanelEntry(unittest.TestCase):
             key: dict(domain=f"{key}.example.org", port=30000+i, version="1.7.0", sha256="a"*64)
             for i, key in enumerate(["mmw", "komari"])
         }
-        for info in self.orig.values():
-            info.update(m.apps.new_entry())
-        self.orig["komari"]["self_id"] = str(m.uuid.uuid4())
         m.text(self.path, json.dumps(self.orig))
         (self.root / "domain").write_text("site.example.org")
         (self.root / "Caddyfile").write_text("core vhost" + panels.PANEL_MARKER + "old")
         (self.root / "caddy.json").write_text('{"previous":true}')
 
-    def test_private_entries_and_rotation_select_one_vhost(self):
-        self.assertEqual(m.apps.panel_url(self.orig["mmw"]), "https://mmw.example.org/p/" + self.orig["mmw"]["entry"])
+    def test_legacy_upgrade_and_rotation_select_one_vhost(self):
+        self.assertEqual(m.apps.panel_url(self.orig["mmw"]), "https://mmw.example.org")
         m.apps.rotate(["mmw", "komari"])
         first = m.apps.active(self.root)
         self.assertNotEqual(first["mmw"]["entry"], first["komari"]["entry"])

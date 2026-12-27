@@ -34,7 +34,6 @@ class SubscriptionLinks(unittest.TestCase):
         self.mock(m, "sub", side_effect=AssertionError("No service commands"))
         self.mock(m.socket, "create_connection", side_effect=AssertionError("No network"))
         self.mock(m.shutil, "get_terminal_size", return_value=os.terminal_size((48, 24)))
-        (self.d / "managed").write_text("reality443-node-v2\n")
         (self.d / "domain").write_text("www.example.org")
         (self.d / "subscriptions").mkdir()
         self.local = []
@@ -159,13 +158,12 @@ class SubscriptionLinks(unittest.TestCase):
             m.main(["sub-links"])
         self.assertEqual(self.out.getvalue(), "")
 
-    def test_missing_peer_file_never_infers_links_from_public_content(self):
+    def test_legacy_export_never_migrates_the_feed(self):
         m.peers_file(self.d).unlink()
-        self.feed.write_bytes(b"untrusted")
+        self.feed.write_bytes(m.encode(self.links))
         before = self.snapshot()
-        with self.assertRaisesRegex(RuntimeError, "Restore peers.txt"):
-            m.main(["sub-links"])
-        self.assertEqual(self.out.getvalue(), "")
+        m.main(["sub-links"])
+        self.assertEqual(self.out.getvalue().splitlines(), self.links)
         self.assertEqual(before, self.snapshot())
 
     def test_all_128_and_long_links_without_truncation(self):

@@ -63,8 +63,7 @@ class Multiqueue(unittest.TestCase):
         mock(net, "running", return_value=True)
         mock(net, "devname", return_value=DEVICE)
         self.tx_count = mock(net, "tx_count", return_value=None)
-        mock(net, "probe_bbr", return_value=(True, "3", ["reno", "cubic", "bbr"]))
-        mock(net, "test_algorithm")
+        mock(net, "probe_bbr", return_value=(True, "", ["reno", "cubic", "bbr"]))
         self.boot = mock(net, "change_boot")
         self.live = {net.CC: "bbr", net.QD: "fq"}
         self.rows = queues()

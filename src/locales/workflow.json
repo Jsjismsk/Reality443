@@ -30,6 +30,7 @@
   "Local listeners checked. Test the front-end relay from a client.": ["本机监听已验证。请从客户端另测前置中转路径。", "Локальные порты проверены. Проверьте ретранслятор с клиента."],
   "No local proxy to test.": ["没有可测试的本地协议。", "Нет локальных прокси для проверки."],
   "Check TCP limits and prepare the boot service": ["检查 TCP 上限，准备开机服务", "Проверка лимитов TCP и подготовка автозапуска"],
+  "Apply BBR and verify the egress queue": ["应用 BBR 并核对出口队列", "Применение BBR и проверка исходящей очереди"],
   "Network tuning did not finish. Check r4 tcp-status before retrying.": ["网络调优未完成，请先运行 r4 tcp-status 核对当前状态。", "Настройка не завершена. Перед повтором проверьте r4 tcp-status."],
   "Tuning applied. Check r4 tcp-status or restore with r4 untune.": ["调优已生效。运行 r4 tcp-status 查看，r4 untune 恢复。", "Настройки применены. Проверка — r4 tcp-status, отмена — r4 untune."],
   "Could not read kernel queue status.": ["读取内核队列状态失败。", "Не удалось прочитать состояние очередей ядра."],

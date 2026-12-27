@@ -43,10 +43,6 @@ class RustInstall(unittest.TestCase):
         self.pins = {name: digest(data) for name, data in files.items()}
         self.pins["archive"] = digest(self.package)
         self.patch(m, "SS_RELEASES", {"x86_64": self.pins})
-        self.latest = self.patch(m.releases, "latest", return_value=(
-            "v" + m.SS_VERSION, self.pins["archive"], "https://github.com/shadowsocks/shadowsocks-rust/releases/"
-            f"download/v{m.SS_VERSION}/shadowsocks-v{m.SS_VERSION}.x86_64-unknown-linux-musl.tar.xz",
-        ))
 
     def response(self, url, timeout):
         self.assertEqual(url, "https://github.com/shadowsocks/shadowsocks-rust/releases/"
@@ -60,14 +56,12 @@ class RustInstall(unittest.TestCase):
         self.fetch.assert_not_called()
         (self.root / "xray").touch()
         names = m.stage_shadowsocks(self.stage, [{"type": "ss"}])
-        self.assertEqual(names, ["ssserver", "sslocal", "ss-release.json", "ss_runtime.py"])
+        self.assertEqual(names, ["ssserver", "sslocal", "ss_runtime.py"])
         self.assertEqual(self.version.call_count, 2)
         for name in names:
             (self.stage / name).rename(self.root / name)
         self.assertEqual((self.root / "ss_runtime.py").read_text(), m.SS_RUNTIME)
         clients = [{"type": "vless", "r4-exit-ss": "configured"}]
-        self.patch(m, "node_ready", return_value=True)
-        self.patch(m, "clients", return_value=[{"type": "ss"}])
         cached = self.base / "cached"
         cached.mkdir()
         self.assertEqual(m.stage_shadowsocks(cached, clients), ["ss_runtime.py"])

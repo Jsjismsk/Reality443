@@ -41,8 +41,7 @@ class QueueDefaults(unittest.TestCase):
         mock(net.shutil, "which", side_effect=lambda name: "tc" if name == "tc" else None)
         mock(net, "running", return_value=True)
         mock(net, "devname", return_value="eth0")
-        mock(net, "probe_bbr", return_value=(True, "3", ["reno", "cubic", "bbr"]))
-        mock(net, "test_algorithm")
+        mock(net, "probe_bbr", return_value=(True, "", ["reno", "cubic", "bbr"]))
         self.boot = mock(net, "change_boot")
         self.initial = {net.CC: "cubic", net.QD: "fq_codel"}
         self.live = self.initial.copy()

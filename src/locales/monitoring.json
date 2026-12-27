@@ -17,6 +17,7 @@
   "A remote agent is already configured. Its settings were preserved.": ["已配置连接远端面板的探针，保留原设置，未覆盖。", "Сохранены настройки существующего агента для удалённой панели."],
   "Automatic certificate renewal": ["证书自动续期", "Автопродление сертификатов"],
   "{site} certificate expires {end}. Check Caddy logs, DNS and TCP 80.": ["{site} 证书即将于 {end} 到期，请检查 Caddy 日志、域名解析及 TCP 80。", "Срок сертификата {site} истекает {end}. Проверьте журнал Caddy, DNS и TCP 80."],
+  "Run r4 refresh to serve renewed certificates on old high-port XHTTP + TLS listeners.": ["旧版高端口 XHTTP + TLS 请执行 r4 refresh，让 Caddy 直接提供续期后的证书。", "Для старых высоких портов XHTTP + TLS выполните r4 refresh, чтобы Caddy выдавал обновлённые сертификаты."],
   "Caddy · enabled by default": ["默认开启 · 由 Caddy 管理", "Caddy · включено по умолчанию"],
   "Enabled · Caddy · {n} domains": ["已开启 · Caddy 托管 {n} 个域名", "Включено · Caddy · доменов: {n}"],
   "Paused · Caddy is not running": ["已暂停 · Caddy 未运行", "Приостановлено · Caddy не запущен"],

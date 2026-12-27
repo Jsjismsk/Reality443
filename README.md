@@ -1,27 +1,35 @@
-# Reality443 v2.0.0
+# R4 · Reality443
 
-**从干净环境安装。** v2 使用独立的数据格式，适用于 Debian 和 Alpine Linux。主菜单按 **V** 更新管理器，按 **B** 核对开机自启。主节点自动接入本机 Komari，HTTPS 证书由 Caddy 自动续期。协议菜单 **7** 是 VLESS + ENC + WS。网络菜单 **7** 提供 BBRv3 与 TCP 调优。
+Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains and automatically enroll their own Komari Agent. Secondary nodes can report to the primary through an authenticated agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[中文使用指南](docs/guide-zh.md) · [下载 v2.0.0](https://github.com/Jsjismsk/Reality443/releases/tag/v2.0.0) · [SHA-256](https://github.com/Jsjismsk/Reality443/releases/download/v2.0.0/SHA256SUMS)
+[Download v1.8.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/Reality443-v1.8.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.8.0)
+
+[中文安装、升级和参数选择指南](docs/guide-zh.md)
+
+## Install
+
+Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw and the system package repositories. R4 requires Python 3.9 or later and a running service manager.
+
+| Distribution | Packages | Services | If curl is missing |
+|---|---|---|---|
+| Alpine Linux 3.24 | apk | OpenRC | `apk add --no-cache ca-certificates curl` |
+| Debian 12 or 13 | APT | systemd | `apt-get update && apt-get install -y ca-certificates curl` |
+
+Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v2.0.0/install.sh -o /root/r4-install.sh &&
-R4_LANG=zh sh /root/r4-install.sh --menu-only &&
-r4 lang zh &&
-r4
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/install.sh -o /root/r4-install.sh &&
+sh /root/r4-install.sh
 ```
 
-## Clean installation
+The installer checks the manager's SHA-256 digest, installs it at `/usr/local/bin/r443` and creates the `r4` command. Use `sudo /usr/local/bin/r4` if your sudo path excludes that directory.
 
-v2.0.0 starts a new installation format. Use a clean Debian host with systemd or Alpine Linux with OpenRC on x86_64 or aarch64. The installer verifies ownership before replacing a manager. It does not import previous installation formats. A future compatible release can be installed with **V** or `r4 update`.
+- To install the manager without entering the menu, run `sh /root/r4-install.sh --menu-only` after downloading the installer.
+- To use the manager bundled in the release ZIP, extract it and run `sh install.sh --local` from the extracted directory. Use `sh install.sh --local --menu-only` for a noninteractive manager update. Dependencies and service binaries still require network access.
 
-Use a root shell. Debian needs `ca-certificates` and `curl` from APT. On Alpine, install them with `apk add --no-cache ca-certificates curl`. The installer adds Python 3.9 or newer and checks the downloaded manager against the embedded SHA-256. For English, run the installer without `R4_LANG=zh` and select **L** to change languages. The installed commands are `r4` and `r443`. For a downloaded ZIP, extract it and use `sh install.sh --local`.
+### Upgrade an existing node
 
-### What updates
-
-- **V** checks the latest official R4 release, verifies its digest, data format and version, and runs the new manager in a temporary directory. The replacement is atomic. A failed startup test keeps or restores the previous manager. No live service restart or configuration rebuild is required.
-- Fresh component installs use the latest stable release published by [Xray](https://github.com/XTLS/Xray-core/releases/latest), [Caddy](https://github.com/caddyserver/caddy/releases/latest), [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust/releases/latest), [Realm](https://github.com/zhboner/realm/releases/latest), [Miaomiaowu](https://github.com/iluobei/miaomiaowu/releases/latest), [Komari](https://github.com/komari-monitor/komari/releases/latest) and [Komari Agent](https://github.com/komari-monitor/komari-agent/releases/latest). R4 checks the release, architecture, exact asset name and SHA-256. Unavailable metadata, a missing binary or a failed digest check stops that installation. Retry after resolving connectivity or API limits.
-- System packages come from the configured distribution repositories. The ACME recovery and website guard executables belong to the R4 release. Updating the manager preserves existing application binaries and their data.
+Run the installer above with `--menu-only` to update the manager. Check `r4 version`. The new menu and most fixes are available immediately. Use **`r4 refresh`** only when you want to rebuild managed Xray and Caddy files and restart services on a running node. A short connection interruption is expected. Back up any manual changes to generated files first. Refresh keeps node credentials, the website, existing overrides and the subscription URL. It reuses installed Xray and Caddy binaries. Rebuilding a configuration that uses SS may download the pinned Rust tools. Use `r4 repair` to resume an interrupted initial certificate request. Never uninstall just to upgrade.
 
 ## Language
 
@@ -53,29 +61,29 @@ Prepare **three distinct hostnames**. Direct each A or AAAA record to this serve
 2. R4 selects two different unused high TCP ports, binds each panel to `127.0.0.1`, installs separate service accounts and configures Caddy for the public hostnames. Keep the high ports private. R4 checks the sites over TLS, including when REALITY shares TCP 443.
 3. Open both HTTPS links and complete each application's own first-run setup. Use strong, different passwords. Enable **Private Site** in Komari before connecting an agent if monitoring data should be restricted to signed-in users. R4 does not create panel administrators or save their passwords.
 
-The panel services are `r4-mmw` and `r4-komari`. Their working directories are `/opt/reality443/panels/mmw/work` and `/opt/reality443/panels/komari/work`. Back up the application data before uninstalling. Demotion stops both services and removes their public routes while keeping their data. Re-promotion reuses it. On a primary without panels, open **P → 3** to install them. On a primary with panels, the same option changes their domains. Updating the R4 manager preserves running applications.
+The panel services are `r4-mmw` and `r4-komari`. Their working directories are `/opt/reality443/panels/mmw/work` and `/opt/reality443/panels/komari/work`. Back up the application data before uninstalling. Demotion stops both services and removes their public routes while keeping their data. Re-promotion reuses it. On a primary without panels, open **P → 3** to install them. On a primary with panels, the same option changes their domains. Updating the R4 manager alone does not replace running applications.
 
 ### Monitor the primary itself
 
 On a new primary, promotion or first panel installation, R4 sets up `r4-komari-agent` automatically. The agent connects to the local Komari listener on `127.0.0.1`. Complete the normal Komari administrator setup in the browser, then sign in to see the new **R4 Primary** entry. It is hidden from guests by default. Reporting starts once Komari leaves its setup screen.
 
-Choose **P → 5** or `r4 panels` → **5** to repeat an interrupted Agent installation or recover a missing local credential file. The recorded client identity is reused. An independently installed Agent retains its settings.
+On existing primaries, update the manager and choose **P → 5** or `r4 panels` → **5** to install or repair local monitoring. Use **P → 3** first if panels are missing. `r4 status` shows the agent state. `r4 check` verifies connectivity. The installer preserves an independently running or boot-enabled `komari-agent`. No new public port is required.
 
 R4 registers one record in the managed panel's local SQLite `clients` table as the Komari service user, reusing the UUID in the private panel manifest. It leaves administrator accounts and global discovery settings alone. Remote controls and automatic agent upgrades are disabled. Demoting a primary pauses the local agent and retains its record for a later promotion.
 
 ### Private panel links
 
-Both panels receive separate HTTPS links containing `/p/` and 48 random hexadecimal characters. Use the complete links in **P**. **P → 4** rotates the selected links and invalidates their browser passes.
+New panels receive independent HTTPS links with `/p/` followed by 48 random hexadecimal characters. Copy the full links from the interactive address box or **P** in a private terminal. **Upgrading the manager preserves existing public panel routes.** Choose **P → 4 → 3** to enable private links on both existing panels. Choose **1** or **2** in the same submenu to enable or rotate just one link. No node refresh is needed.
 
 In a fresh browser session the bare hostname returns 404. A valid link sets a host-only Secure, HttpOnly cookie and redirects to the application root. The browser retains the pass for up to eight hours. Each application still requires its own setup and login. Use an independent browser session to check anonymous access, or run `r4 check`. Treat both the link and cookie as sensitive. Rotating a link invalidates its previous URL and browser pass while preserving application accounts, agent tokens and subscriptions.
 
 Miaomiaowu subscription downloads and Komari Agent reporting retain their native authorization. Pairing links omit the private UI path. A secondary can accept a full Komari entry URL and extracts the base address for the agent. Caddy reloads may briefly reconnect existing agents.
 
-Use **P → 3** to change panel domains. R4 checks DNS and HTTPS before committing changes.
+At installation, R4 requests the latest stable release for each application from its official GitHub repository. It verifies the asset name, download origin and SHA-256 digest. If the API is unavailable, it announces a fallback to the verified [Miaomiaowu v0.10.1](https://github.com/iluobei/miaomiaowu/releases/tag/v0.10.1), [Komari 1.7.0](https://github.com/komari-monitor/komari/releases/tag/1.7.0) or [Komari Agent 1.7.0](https://github.com/komari-monitor/komari-agent/releases/tag/1.7.0) build. A mismatched digest stops installation.
 
 ### Secondary
 
-For VLESS + ENC over TCP or WebSocket, SS2022 or SOCKS5, a secondary can use an IP and a high port without a website. REALITY and HY2 also require a website domain and inbound TCP 80/443.
+For VLESS + ENC, SS2022 or SOCKS5, a secondary can use an IP and a high port without a website. REALITY and HY2 also require a website domain and inbound TCP 80/443.
 
 1. Add a server in Komari and copy that server’s **Agent token**. Use a separate token for each host.
 2. During `r4 install` on the secondary, enter the HTTPS panel URL and the token. Alternatively, run `r4 pair` on the primary, paste that node token and copy the resulting private pairing link into the first prompt. Enter on a blank field skips monitoring.
@@ -93,20 +101,21 @@ Monitoring exchanges machine and performance data with the designated dashboard.
 | VLESS · TCP + REALITY + ENC | TCP 443 or an additional HTTPS port | Vision + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
 | VLESS · XHTTP + REALITY + ENC | TCP 443 or an additional HTTPS port | Vision + XHTTP (`auto` + `xmux` + padding) + REALITY + X25519 or ML-KEM-768 ENC |
 | VLESS · TCP + ENC (NAT / IX) | Random high TCP (20000–59999), no domain | Vision + VLESS Encryption (X25519) over TCP without TLS/REALITY |
-| VLESS · ENC + WS | Random high TCP (20000–59999), no domain required for a secondary | X25519 VLESS Encryption, WebSocket path, Vision. No TLS on this listener |
 | Hysteria 2 | Random high UDP (20000–59999) + port hopping | QUIC, 60-second UDP idle timeout, persistent `nftables` hop redirect (`&mport=` / `ports:`) |
 | Shadowsocks 2022 | Random high port (20000–59999), TCP and UDP for direct use, TCP only with an SS exit | `2022-blake3-aes-128-gcm` with a random 16-byte key |
 | SOCKS5 | Random high TCP (20000–59999), no domain | Random username and password, optional source IP or CIDR |
 
-Use `r4 protocol` to add, replace or remove protocols. Protocol **7** uses WebSocket with VLESS Encryption. R4 generates the path and uses it in the server, test client, link and YAML. Changing the port, front end or SS exit preserves the UUID, path and encryption keys. This profile uses WS over TCP. The WebSocket handshake is visible on the network. Xray 26.12.22 reports a deprecation warning for WS. Test client compatibility before deployment.
+Use `r4 protocol` to add, replace or remove protocols. REALITY uses your own domain and Caddy site. The TCP + ENC option works without REALITY or TLS. Legacy XHTTP over TLS remains supported.
 
 - A web node needs TCP 80 for HTTP-01 and TCP 443 for the site. If REALITY owns 443, Caddy uses loopback 8443. Other REALITY inbounds share this site. R4 tries additional HTTPS ports in order (`2053`, `2083`, `2087`, `2096`, `4443`, `8444`, `9443`, `10443`). A separate program occupying 443 still conflicts with a new web installation.
 - Automatic high ports skip kernel reservations and prefer space outside the ephemeral range. TCP and UDP are checked separately. Allow the selected ports in any external firewall. Keep active loopback listeners private. IP-only NAT installations can use an explicitly mapped port if it is free.
-- The HY2 wizard suggests a free 200-port UDP range when possible. Enter `-` if you can forward only one port. R4 omits hopping from exports through a single front-end relay. A new manual range may cover at most 10,000 ports.
+- The HY2 wizard suggests a free 200-port UDP range when possible. Enter `-` if you can forward only one port. R4 omits hopping from exports through a single front-end relay. A new manual range may cover at most 10,000 ports. Existing 10,001-port ranges can still be read.
 
 ### Automatic XTLS Vision
 
-R4 enables `flow: xtls-rprx-vision` for all six eligible VLESS combinations, including WS with VLESS Encryption. Server and client settings must agree. There is no separate toggle. The client must support both the transport and VLESS Encryption. See [Xray flow settings](https://xtls.github.io/config/inbounds/vless.html).
+New, added or replaced VLESS profiles use `flow: xtls-rprx-vision` automatically for all five supported combinations in the table above. R4 uses the same flow in Xray, local checks, client links and Mihomo exports. The legacy XHTTP + TLS profile lacks VLESS Encryption and retains its original settings. See [Xray's flow requirements](https://xtls.github.io/en/config/outbounds/vless.html) and [Mihomo VLESS settings](https://wiki.metacubex.one/config/proxies/vless/).
+
+An installer-only update preserves the active configuration. On an existing running node, run `r4 refresh` to enable Vision on eligible local listeners. This briefly restarts services and preserves the UUIDs, keys, ports, paths, relay and exit settings. Check the affected numbers in the output. Refresh client subscriptions or reimport links afterwards. If a primary stores an upgraded secondary's old URI, use **9 → 9** on the primary to replace that entry. R4 preserves imported peers and manual YAML. Use **9 → Y** for Miaomiaowu imports with XHTTP options.
 
 ### Edit an existing protocol
 
@@ -125,7 +134,7 @@ Press **Enter** to keep an existing value. Enter `-` to remove a relay, clear an
 
 ### Shadowsocks on new installations
 
-The first SS listener or SS exit installs the current official Linux musl package. The server and local forwarder must report the chosen version. Both binary hashes are recorded so ordinary edits can reuse verified executables without a network request.
+An SS2022 listener or an SS exit triggers installation of [shadowsocks-rust v1.25.0](https://github.com/shadowsocks/shadowsocks-rust/releases/tag/v1.25.0). R4 verifies the SHA-256 of the official x86_64 or aarch64 Linux musl archive and each executable, and checks their versions. Nodes without SS skip this download. The unprivileged `r443-xray` service runs Xray with `ssserver` for SS listeners and `sslocal` for SS exits. The supervisor derives the live configuration from the private `xray.json` model. Use `r4 check` to validate the running node.
 
 Exit links accept `ss://` with SIP002 or percent-encoded credentials for AES-128-GCM, AES-256-GCM, ChaCha20-IETF-Poly1305 and SS2022, without plugins. Keep `client.yaml` and `xray.json` private.
 
@@ -148,15 +157,13 @@ Exit links accept `ss://` with SIP002 or percent-encoded credentials for AES-128
 
 The two exports cover R4-managed nodes. Entries written only in `sub-override.yaml` have no original URI in R4. For these, use **9 → 1** and import the full subscription into a trusted client. Keep the output private. The raw commands print only the requested payload, with no logo, colors or prompts.
 
-The primary builds its first subscription from [the stock YAML](src/default-sub.yaml). It merges local and secondary nodes into one `proxies` list and expands `__ALL_PROXIES__` in the selection, latency, AI and final groups. Duplicate names are disambiguated and names reserved by a group or manual proxy are protected. An empty group has a DIRECT fallback.
+Copy each desired peer URI into the primary. The primary stores peer entries privately in `peers.txt` and publishes a **Mihomo / Clash Verge YAML** subscription (`dns` with fake-ip + DoH + `nameserver-policy`, `hosts`, `profile`, `tun`, `proxies`, `proxy-groups` with `include-all: true`, and `rules`) that always includes all of the primary node's own local protocols plus every added peer. Run `r4 sub` on an existing v1.2.1/v1.2.2 primary to automatically migrate its legacy Base64 feed to Mihomo YAML without changing the URL. Update a peer in place with `r4 peers` → **9**. R4 checks the replacement before publishing it. Local protocols and peer links share the limit of 128 managed entries. Manual YAML entries are separate.
 
-The template sets HTTP 7890, SOCKS 7891, fake-IP, IPv6, rule-aware DNS, six policy groups and 13 [ACL4SSR](https://github.com/ACL4SSR/ACL4SSR/tree/master/Clash) sources refreshed daily. These are **client settings**. LAN listening is enabled with local and private address ranges allowed. On shared networks set `allow-lan: false` or narrow the ranges. The server firewall does not open these client ports.
-
-Use **9 → 7** or `r4 sub-override` to edit the private draft. **9 → 8** resets to the bundled template and regenerates the feed. Run `r4 sub-sync` after external edits, especially on OpenRC. New nodes, removals and link changes rebuild the subscription automatically.
+You can customize any subscription setting in `/opt/reality443/sub-override.yaml` (e.g. `nano /opt/reality443/sub-override.yaml`, or `r4 sub-override` / menu **`9 → 7`**), including custom `dns`, `nameserver-policy`, `hosts`, `proxy-groups`, `rules`, `tun`, or extra manual `proxies:`. On systemd hosts, `r443-sub.path` automatically rebuilds the subscription file the moment you save; on Alpine/OpenRC run `r4 sub-sync` after editing.
 
 The built-in editor uses a private draft. R4 checks the top-level structure, the managed proxy list and the supported URI parameters before publishing. This is a limited structural check. Test arbitrary custom settings with your client. A failed edit preserves the old override and feed. Restore stopped services before promoting a secondary or rotating a URL.
 
-Keep `peers.txt` and `sub-override.yaml` root-owned with mode `600`. Use one top-level `proxies` list. Reference any manually added proxy by name in the groups you want. Treat the full template as subscriber-visible.
+Keep `peers.txt` and `sub-override.yaml` root-owned with mode `600`. Use a single top-level `proxies` block list for manual entries. Treat the entire override, including comments, as visible to subscribers. Fresh templates list managed proxies before DIRECT in the PROXY group. Existing templates and client selections are preserved.
 
 Demoting a primary revokes its subscription URL and deletes the peer list. Local credentials and custom overrides remain intact. Promoting it again generates a new URL with the local protocols and any manual entries in the override. Clients can retain previously downloaded credentials. Replace any exposed credentials separately.
 
@@ -174,7 +181,7 @@ For initial issuance and domain changes, R4 verifies the release helper's SHA-25
 
 Use `r4 status`, `r4 web` or `r4 check` to see the live renewal status. R4 compares the saved configuration and Caddy's autosave, checks ACME coverage and reports the number of managed names. HTTPS checks warn about certificates in the final 10% of their lifetime with at most seven days remaining. Standalone projects have their own HTTPS check in **M**.
 
-Caddy serves HTTPS from its live certificate cache. HY2 checks updated certificate files using Xray's reload mechanism. Preserve Caddy data and keep DNS, TCP 80 and TCP 443 reachable.
+Existing managed sites keep their automatic renewal after a manager-only update. Run `r4 refresh` once for old high-port XHTTP + TLS listeners to serve the renewed certificate from Caddy's live cache on the same public port. The original link stays valid. HY2 uses [Xray's certificate hot reload](https://xtls.github.io/en/config/transports/tls.html) at its default interval.
 
 | Condition | Next step |
 |---|---|
@@ -225,9 +232,9 @@ Only unmodified bundled pages follow a domain change. Keep `www/field/` for the 
 
 Use **M** or `r4 misc`, even before you install a node. Choose **1** for static sites or **2** for reverse proxies. Each list supports creation, editing, activation, deactivation, removal and HTTPS checks.
 
-- **Static websites** get a new folder under `/home`, an index page and a 404 page. Removing a route keeps its files. A full uninstall deletes R4-owned project folders including disabled and detached ones. Back up custom site files first.
+- **Static websites** use a new folder under `/home`. Accept the domain as the default folder name or enter a single folder name. R4 creates `index.html` and `404.html` and serves missing paths with status 404. Keep public assets readable and directories traversable. Avoid symlinks. Removing a route preserves that folder. A previously managed folder can be reattached by its original name.
 - **Reverse proxies** accept a port such as `3000`, an address such as `127.0.0.1:3000` or an HTTP/HTTPS origin. Point the domain to this host first. A bare port selects a loopback upstream. An unavailable application can return 502 even when HTTPS is working. Check the upstream separately.
-- **Hosting** uses the node's Caddy service when a web node exists. Otherwise R4 provisions `r4-sites` and saves project records in `/opt/r4-sites/sites.json`. When you later add a web node, R4 transfers the routes and reuses available certificates. Projects hosted by the node stop with the node.
+- **Hosting** uses the node's Caddy service when a web node exists. Otherwise R4 provisions `r4-sites` and saves project records in `/opt/r4-sites/sites.json`. When you later add a web node, R4 transfers the routes and reuses available certificates. Projects hosted by the node stop with the node. Uninstalling removes the managed hosting configuration and keeps the static files under `/home`.
 
 R4 validates staged files before asking Caddy to load the configuration, verifies HTTPS, and restores the previous routes on failure. A shared Caddy reload can briefly interrupt WebSocket connections. Agents reconnect automatically. See [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https) and [configuration reloads](https://caddyserver.com/docs/command-line#signals).
 
@@ -235,7 +242,7 @@ R4 validates staged files before asking Caddy to load the configuration, verifie
 
 Run `r4 relay` to manage forwarding rules interactively. Adding a route only asks for the **destination IP or domain** and a single **port** (inbound and outbound ports are always matched, forwarding both TCP and UDP). Avoid forwarding a port back to itself. A standalone relay requires no local website or certificate.
 
-Switching to Realm pauses the node, its panel routes and subscriptions, and reverses active tuning. `r4 node` restores the original role, subscription and peer list. A deliberate demotion to secondary is a separate operation that revokes the URL and removes the peer list after confirmation.
+Switching to relay mode stops the node services and reverses node tuning. A successful switch also revokes a primary's feed and removes its peer list. R4 keeps the local node credentials. Use `r4 stop` or Realm menu **4** to stop forwarding and keep saved routes. Use `r4 relay` → **3** to reactivate those routes. Run `r4 node` to return to node mode. Check the destination from a client after activating the relay.
 
 ## Firewall, website limits and SSH protection
 
@@ -245,7 +252,7 @@ Open **F** or run `r4 security`. The firewall and Fail2ban can be enabled indepe
 |---|---|
 | **1** | Show live rules, service names, allowed sources, HY2 redirects, SSH bans and counters. |
 | **2** | Enable the R4 IPv4/IPv6 input firewall immediately. New inbound traffic is dropped except for listed services, manual rules, loopback, established or related connections, ICMP and DHCP. |
-| **3** | Enable or update the SSH password policy and set trusted addresses. |
+| **3** | Enable or update the SSH password policy and set trusted addresses. Updating the manager alone leaves the old policy in place. |
 | **4** | Disable the R4 firewall. Manual entries stay saved for the next activation. |
 | **5** | Restore the previous Fail2ban configuration and service state. Existing ban history can remain. Use **9** first to lift a specific ban. |
 | **6** | Add TCP, UDP or both for all sources. Enter one port, a comma-separated list or a range, such as `8080,9000-9010`. Each batch accepts up to 256 distinct port numbers. |
@@ -284,38 +291,47 @@ Check the detected source before pressing **Enter** in **3**. This trusts the so
 
 R4 sets `findtime = 600`, `maxretry = 6` and `bantime = -1`. Restart persistence depends on a working [Fail2ban database](https://manpages.debian.org/trixie/fail2ban/jail.conf.5.en.html). R4 warns if it is disabled or memory-only. Store the local settings and any terminal output containing addresses privately.
 
-## BBRv3 and TCP tuning
+## Optional TCP tuning
 
-Tuning is optional and host-wide. A regular installation leaves the running kernel in place. Use `r4 tcp-status` for the current algorithm, BBR version, queue, TCP limits and saved profile. `r4 recommend 1000 80` uses a measured 1,000 Mbps path and 80 ms round-trip time. It makes no external speed test.
+`r4 recommend` inspects BBR, the default egress queue, available memory and TCP ceilings without installing packages or changing settings. Provide measured Mbps and round-trip time in ms for sizing. For example, `r4 recommend 1000 100` gives 11.92 MiB in flight (Mbps × ms × 125 bytes). This is a sizing estimate, not a throughput prediction. R4 suggests a preview only if the current limits fall short and the host meets the preset checks. No measurements, uncertain queue support or custom shaping favor keeping the current configuration.
 
-| Menu | Preview | Apply | Effect |
-|---|---|---|---|
-| 7 → 1 / 2 | `r4 tcp-plan` | `r4 tune` | BBRv3, CAKE and TCP ceilings of at least 8 MiB |
-| 7 → 3 / 4 | `r4 tcp-plan-fq` | `r4 tune-fq` | BBRv3, fq and ceilings of at least 32 MiB. Requires 512 MiB RAM and 128 MiB available |
-| 7 → 5 / 6 | `r4 tcp-status` | `r4 untune` | Inspect or restore the previous controller, queue and TCP parameters |
 
-R4 checks the algorithm registered by the running kernel and tests it on a TCP socket before applying changes. A plain `bbr` name alone cannot prove version 3. The script leaves existing tuning intact if verification fails. HY2 uses QUIC.
+Open the network menu with **7** and review the proposed changes before applying a profile. Tuning affects the host's network stack and uses the installed kernel. Use `r4 untune` before switching profiles.
 
-The profiles preserve larger TCP ceilings. The queue check distinguishes a standard single queue, a uniform `mq` tree and custom shaping. A mixed tree or an unknown qdisc stops the change. R4 saves rollback state under `/opt/reality443`. The `r4-network` service rechecks BBRv3 and reapplies the chosen queue and TCP settings at boot. Use `r4 untune` before switching profiles.
+| Profile | Buffer ceilings | Requirements |
+|---|---|---|
+| BBR + CAKE | Raises TCP receive and send ceilings to at least 8 MiB. | Kernel BBR and CAKE support and a compatible network queue. |
+| BBR + fq | Raises TCP and core receive and send ceilings to at least 32 MiB and enables TCP SACK. | Kernel BBR and fq support, at least 512 MiB total and 128 MiB available memory. |
 
-### Optional kernel trial
+| Inspect or apply | Command |
+|---|---|
+| Show current values | `r4 tcp-status` |
+| Preview CAKE or fq | `r4 tcp-plan` or `r4 tcp-plan-fq` |
+| Apply CAKE or fq after service checks | `r4 tune` or `r4 tune-fq` |
+| Restore the previous settings | `r4 untune` |
 
-**7 → 7** or `r4 bbr3` checks the current kernel. If needed, option **1** builds the [Google Container-Optimized OS kernel source](https://cos.googlesource.com/third_party/kernel/+/refs/heads/cos-7.3/) with the [13 Google TCP BBRv3 changes](https://github.com/google/bbr/commits/bbr-v3-2026-09-16-01/). This is a local integration of Google's open-source code. Google describes its [BBRv3 release](https://github.com/google/bbr/blob/bbr-v3-2026-09-16-01/README.md) as intended for research and testing. R4 does not download a community kernel image or invoke a third-party installer.
+R4 keeps its TCP changes in a separate sysctl drop-in. It leaves IP forwarding, loopback routing, file limits and ECN untouched. Both profiles enable receive autotuning, window scaling and TCP MTU probing. Higher existing ceilings are preserved. These values limit buffer growth and do not reserve that memory up front. TCP congestion control does not govern Hysteria 2's QUIC transport.
 
-1. Verify recovery console access and take a backup. A build needs at least 1 GiB available RAM, 8 GiB free under `/opt` and 256 MiB free under `/boot`. It can take hours. Keep the terminal open.
-2. The trial requires an ordinary GRUB 2 installation on a writable ext filesystem with working one-time boot support. Unsupported boot layouts, dedicated DKMS drivers, signature enforcement or Secure Boot can block a build. The distribution kernel stays installed.
-3. R4 verifies the Google source tree and each patch, builds under a temporary non-root account and checks module indexes before preparing an initramfs and a one-time GRUB entry. It never reboots the host.
-4. Reboot manually. If the trial succeeds, choose **2** in `r4 bbr3` to check services and BBRv3, and keep the kernel. Then choose the desired TCP profile. If the trial fails, use the recovery console to boot the distribution kernel.
-5. Choose **3** to return to distribution boot. After an interrupted build the kernel menu can remove the verified temporary user and build tree. A running kernel must be retained until the next reboot. Reboot and repeat removal to delete its inactive files. Track upstream security updates for any locally built kernel. A local build has its own lifecycle. Distribution package upgrades do not patch it.
+### Single and multiqueue interfaces
+
+After updating the manager with `--menu-only`, use `r4 tcp-status` to review the current interface, congestion control, system default and saved R4 profile. A running node can apply this update without `r4 refresh`. R4 considers the lowest-metric default IPv4 route, falling back to IPv6 when needed. Equal-cost routes on different interfaces stop automatic selection.
+
+| Current layout | How R4 handles it |
+|---|---|
+| `mq · fq × 2` with BBR and default `fq` | `r4 tcp-plan-fq` previews the 32 MiB preset. `r4 tune-fq` keeps the matching queue tree, checks TCP limits and saves the R4 profile. Undo retains the original BBR and fq. |
+| Uniform implicit `mq` leaves | R4 checks the parent IDs, algorithms, options and active TX count when sysfs is accessible. Switching algorithms rebuilds the mq tree and verifies every active leaf. This can briefly interrupt traffic. Each queue runs its own scheduler. |
+| Single implicit root | R4 saves the interface queue and system default independently, including when the interface acquired `pfifo_fast 0:` before the system loaded a different default. |
+| Mixed, nested, offloaded or manually numbered mq queues | R4 skips these layouts. Do not remove a live queue to pass the check. |
+
+Recognized implicit schedulers are `fq`, `fq_codel`, `pfifo_fast` and `cake`. On an algorithm change R4 records its mq root handle and verifies it before removal. Undo briefly sets the default to the original leaf scheduler while the kernel recreates the implicit root, then restores the original system default. R4 can reapply the saved profile after boot with a changed number of active TX queues. It leaves separate ingress and clsact rules in place. The kernel documents how [default_qdisc applies to multiqueue devices](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc).
+
+Legacy `pfifo_fast` roots with a kernel-assigned handle from an older R4 rollback are recognized only with a matching default and standard priority layout.
 
 ## Maintenance
 
 | Command | Purpose |
 |---|---|
 | `r4 status` | List enabled protocols and services. |
-| **B** or `r4 boot-check` | Audit persistent startup for the active role and enabled features. |
-| `r4 boot-repair` | Restore missing startup entries. Deliberately stopped services stay stopped. |
-| **V** or `r4 update` | Update only the manager and retain services, settings and credentials. |
 | `r4 check` | Check the site, each local proxy, landing exits and any active subscription. |
 | `r4 refresh` | Rebuild managed configurations and restart with rollback on failed checks. |
 | `r4 recommend [Mbps RTT-ms]` | Inspect the host and estimate a buffer preset without applying it. |
@@ -326,7 +342,7 @@ The profiles preserve larger TCP ceilings. The queue check distinguishes a stand
 
 **Privacy.** Public IP detection uses local routing only. Enter the external address yourself behind NAT. Installation contacts the selected package repositories, GitHub and, for web nodes, the certificate authority. Health checks make HTTPS requests through the node to Cloudflare or Google, which can observe the egress IP. A configured front-end relay must be tested separately. Status output and system logs may include endpoint addresses. Never post raw logs, exported links or private files.
 
-**Full uninstall** is available under **U** or `r4 uninstall`. Back up credentials, both panel databases and custom websites first. R4 checks ownership before stopping services. It removes its accounts, units, startup links, rules, service logs, PID files, panel data, certificates, generated subscriptions, managed website directories and commands. If the running kernel belongs to R4, restore distribution boot, reboot, then repeat removal. The tool leaves shared packages, system logs, unrelated sites, application backends and the operator's own backups untouched.
+Back up panel databases, custom pages and credentials before uninstalling. The **U** menu opens a separate removal screen. The explicit `r4 uninstall` command starts removal immediately. Removal includes managed panels, panel databases, local Agent credentials, service accounts, certificates, subscriptions, node settings, relay rules, HY2 port-hopping rules and manager commands. Shared system packages, system logs and separately downloaded archives remain.
 
 ## Development
 
@@ -341,6 +357,8 @@ python3 tools/build.py
 python3 -m unittest discover -s tests
 ```
 
-With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all ten profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. The test also exercises a SOCKS5 inbound with an SS2022 landing exit. Pass a Mihomo executable as the third argument to check local and imported YAML in an offline template. For the production Rust service path, run `python3 tools/check-local.py CADDY XRAY MIHOMO SSSERVER SSLOCAL` with paths to all five executables. This also tests SS2022 through another SS2022 endpoint and checks that the chained listener leaves UDP closed. This test does not exercise service managers, public ACME or live nftables.
+With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. The test also exercises a SOCKS5 inbound with an SS2022 landing exit. Pass a Mihomo executable as the third argument to check local and imported YAML in an offline template. For the production Rust service path, run `python3 tools/check-local.py CADDY XRAY MIHOMO SSSERVER SSLOCAL` with paths to all five executables. This also tests SS2022 through another SS2022 endpoint and checks that the chained listener leaves UDP closed. This test does not exercise service managers, public ACME or live nftables.
 
-With Mihomo supplied, the offline checks additionally use curl to transfer the local HTTPS page through each Vision profile, including ENC over WebSocket with and without a Shadowsocks exit. A negative control also checks that missing Vision settings fail. Tested with [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36).
+With Mihomo supplied, the offline checks additionally use curl to transfer the local HTTPS page through each Vision profile. They verify that omitting the required flow on a TCP + ENC client fails. Tested with [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36).
+
+Release dependencies include [Xray 26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22), [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9), [Realm 2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) and [acmez 3.1.7](https://github.com/mholt/acmez/tree/v3.1.7). The ACME helper directory includes the Go and acmez licenses.

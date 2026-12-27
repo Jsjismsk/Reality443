@@ -81,9 +81,8 @@ class Panels(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "digest"):
                 m.apps.release("mmw")
         self.api.side_effect = urllib.error.URLError("offline")
-        with patch.object(m.time, "sleep"), self.assertRaisesRegex(RuntimeError, "GitHub"):
-            m.apps.release("mmw")
-        self.assertNotIn("verified build", self.out.getvalue())
+        self.assertEqual(m.apps.release("mmw")[0], "v0.10.1")
+        self.assertIn("verified build", self.out.getvalue())
 
     def test_panel_domains_are_valid_distinct_names_and_retry_one_field(self):
         for pair in (dict(SITES, mmw="www.example.org"), dict(SITES, komari=SITES["mmw"])):

@@ -384,7 +384,7 @@ actionunban = /usr/bin/python3 -I {self.action} unban <ip> {life}
                         self.require(m.rc(SITEGUARD_UNIT, "stop") == 0, "Could not stop the service.")
                     self.start()
                     if not m.system.enabled(SITEGUARD_UNIT):
-                        m.lifecycle.enable(SITEGUARD_UNIT)
+                        m.sub(m.system.boot(SITEGUARD_UNIT, True))
                 if not uninstall:
                     if bool(old) != bool(cfg) and not stopped:
                         m.change_protocol(None, None, force_web=True)

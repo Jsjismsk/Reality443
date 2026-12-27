@@ -1,6 +1,7 @@
 """Miaomiaowu and Komari integration for the standalone R4 manager."""
 
 import contextlib
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -16,13 +17,17 @@ import tempfile
 import time
 import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 
 
 MONITOR_RUNTIME = Path(__file__).with_name("monitor_runtime.py").read_text()
+# Verified remote-only launcher shipped with R4 v1.4.0–v1.7.0.
+PREVIOUS_MONITOR = "ae93cdb6f2664e5c20482d0efc68b11fa7d108a26b9e090a848226a7da66050d"
 LOCAL_ENROLLMENT = Path(__file__).with_name("komari_local.py").read_text()
 SETUP_PENDING = "Waiting for Komari setup"
-# Minimum verified versions. Installations always resolve the upstream stable release.
+# A release lookup is made only at install time. A pinned, verified build
+# remains available if anonymous GitHub API access is rate-limited.
 PANEL_BINARIES = {
     "mmw": ("iluobei/miaomiaowu", "v0.10.1", {
         "amd64": "363096f7acea908634c1e0d65ce04f65538dd4a7d222b774ce4ff07671d6deeb",
@@ -95,7 +100,38 @@ class PanelServices:
         repo, pinned, hashes = PANEL_BINARIES[key]
         arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
         self.require(arch in hashes, "Supported architectures are x86_64 and aarch64.")
-        return m.releases.latest(repo, f"{key}-linux-{arch}", pinned, hashes[arch])
+        file = f"{key}-linux-{arch}"
+        url = f"https://api.github.com/repos/{repo}/releases/latest"
+        request = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json", "User-Agent": "Reality443/" + m.VERSION,
+        })
+        error = "Could not verify the official panel release or its SHA-256 digest."
+        try:
+            with urllib.request.urlopen(request, timeout=18) as response:
+                self.require(response.url == url, error)
+                body = response.read(2 * 1024**2 + 1)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+            m.warn(m.tr("Release API unavailable. Using the verified build {version}.").format(version=pinned))
+            return pinned, hashes[arch], f"https://github.com/{repo}/releases/download/{pinned}/{file}"
+        self.require(len(body) <= 2 * 1024**2, error)
+        try:
+            info = json.loads(body)
+            version = info["tag_name"]
+            self.require(info["prerelease"] is False and info["draft"] is False
+                         and re.fullmatch(PANEL_TAG, version), error)
+            def number(s):
+                return tuple(map(int, s.lstrip("v").split(".")))
+            self.require(number(version) >= number(pinned), error)
+            asset, = [a for a in info["assets"] if a["name"] == file]
+            link = f"https://github.com/{repo}/releases/download/{version}/{file}"
+            self.require(asset["browser_download_url"] == link and asset["state"] == "uploaded"
+                         and re.fullmatch("sha256:[a-f0-9]{64}", asset["digest"]), error)
+            digest = asset["digest"][7:]
+            if number(version) == number(pinned):
+                self.require(digest == hashes[arch], error)
+            return version, digest, link
+        except (TypeError, KeyError, ValueError):
+            raise RuntimeError(m.tr(error)) from None
 
     def check_available(self, group):
         m = self.m
@@ -121,12 +157,12 @@ class PanelServices:
             dest.mkdir(mode=0o755)
             dest.chmod(0o755)
             (dest / "work").mkdir(mode=0o700)
+            version, digest, link = self.release(key)
+            label = m.tr(PANEL_LABEL[key])
+            m.say(m.tr("Downloading and checking {app} {version}.").format(app=label, version=version))
             try:
-                version, digest, link = self.release(key)
-                label = m.tr(PANEL_LABEL[key])
-                m.say(m.tr("Downloading and checking {app} {version}.").format(app=label, version=version))
                 m.download(link, digest, dest / "program")
-            except (m.releases.Unavailable, urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
                 if not local:
                     raise
                 raise LocalAgentDownloadError(m.tr(
@@ -172,12 +208,14 @@ class PanelServices:
                     self.require(self.m.host(domain) == domain and type(port) is int
                                  and self.m.HIGH_PORT_MIN <= port <= self.m.HIGH_PORT_MAX
                                  and port not in seen and domain not in seen)
-                    self.require(re.fullmatch("[0-9a-f]{48}", row["entry"])
-                                 and re.fullmatch("[0-9a-f]{64}", row["ticket"])
-                                 and row["entry"] not in seen and row["ticket"] not in seen)
-                    seen.update([row["entry"], row["ticket"], port, domain])
-                    if key == "komari":
-                        self.require(str(uuid.UUID(row["self_id"], version=4)) == row["self_id"])
+                    if "entry" in row or "ticket" in row:
+                        self.require(re.fullmatch("[0-9a-f]{48}", row["entry"])
+                                     and re.fullmatch("[0-9a-f]{64}", row["ticket"])
+                                     and row["entry"] not in seen and row["ticket"] not in seen)
+                        seen.update([row["entry"], row["ticket"]])
+                    seen.update([port, domain])
+                    if "self_id" in row:
+                        self.require(key == "komari" and str(uuid.UUID(row["self_id"], version=4)) == row["self_id"])
                 elif "local" in row:
                     self.require(row["local"] is True and row["endpoint"] == self.local_endpoint(d))
                 else:
@@ -300,7 +338,8 @@ umask 077
             runner, config = folder / "monitor.py", folder / "config.json"
             self.require(runner.is_file() and not runner.is_symlink()
                          and runner.stat().st_uid == os.geteuid() and not runner.stat().st_mode & 0o022
-                         and runner.read_text() == MONITOR_RUNTIME)
+                         and (runner.read_text() == MONITOR_RUNTIME
+                              or hashlib.sha256(runner.read_bytes()).hexdigest() == PREVIOUS_MONITOR))
             if (not os.path.lexists(config)
                     and ((self.m.root / "monitor/paused").exists() or (repair_local and info.get("local")))):
                 return
@@ -319,7 +358,7 @@ umask 077
 
     @staticmethod
     def panel_url(info, private=True):
-        suffix = "/p/" + info["entry"] if private else ""
+        suffix = "/p/" + info["entry"] if private and info.get("entry") else ""
         return "https://" + info["domain"] + suffix
 
     @staticmethod
@@ -331,8 +370,10 @@ umask 077
             header_up -True-Client-IP
             header_up -Forwarded
 """ % info["port"]
-            # Forward application cookies without exposing the browser pass.
-            result += '            header_up Cookie "(^|;[ ]*)__Host-R4Gate=[^;]*(;[ ]*|$)" "$1"\n'
+            if info.get("entry"):
+                # The browser pass belongs to the Caddy admission route.
+                # Forward application cookies without exposing that pass.
+                result += '            header_up Cookie "(^|;[ ]*)__Host-R4Gate=[^;]*(;[ ]*|$)" "$1"\n'
             if subscription:
                 # Unknown MMW short codes can fall back to the SPA. Do not
                 # expose the panel HTML through this compatibility route.
@@ -343,6 +384,8 @@ umask 077
 """
             return result + "        }"
 
+        if not info.get("entry"):
+            return "    " + backend()
         entry = "/p/" + info["entry"]
         cookie = "__Host-R4Gate=" + info["ticket"]
         if key == "mmw":
@@ -412,7 +455,8 @@ umask 077
                 m.projects.reload(False)
                 m.projects.check_live(m.root)
                 self.check_panels()
-                m.projects.verify_after_reload()
+                m.page(m.domain_of(m.root), 443)
+                m.verify_feed(m.root)
             except BaseException:
                 for dest in files:
                     os.replace(saved[dest], dest)
@@ -447,9 +491,9 @@ umask 077
         for key in PANEL_GROUPS["panels"]:
             info = config[key]
             name = info["domain"]
-            http_action = "respond 404"
+            http_action = "respond 404" if info.get("entry") else f"redir https://{name}{{uri}} permanent"
             privacy = ""
-            if key == "mmw":
+            if key == "mmw" and info.get("entry"):
                 # Prevent third-party analytics scripts in the admin UI.
                 # Preserve the optional Cloudflare Turnstile login widget.
                 privacy = """        Content-Security-Policy "script-src-elem 'self' 'unsafe-inline' blob: https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'"
@@ -596,6 +640,9 @@ umask 077
         self.check_binary("panels", "komari", panels["komari"])
         self.require(m.rc("r4-komari", "status") == 0,
                      "Start the local Komari panel before connecting this host.")
+        if "self_id" not in panels["komari"]:
+            panels["komari"]["self_id"] = str(uuid.uuid4())
+            m.atomic(m.root / "panels/managed.json", (json.dumps(panels, indent=2) + "\n").encode())
         m.say("Connecting this host to Komari over loopback. New local entries are hidden from guests.")
         return self.connect(None, local=True)
 
@@ -659,7 +706,7 @@ umask 077
                 connection.close()
 
         ticket = ""
-        if public:
+        if public and info.get("entry"):
             if fetch("/")[0] != 404:
                 return False
             status, location, grant, _ = fetch("/p/" + info["entry"])
@@ -703,8 +750,10 @@ umask 077
     def check_panels(self):
         m = self.m
         for key, info in self.active(m.root).items():
+            if not info.get("entry"):
+                m.check_redirect(info["domain"])
             self.wait_site(key, info, public=True)
-            m.ok(m.tr(PANEL_LABEL[key]) + " · " + m.tr("Private entry verified"))
+            m.ok(m.tr(PANEL_LABEL[key]) + " · " + m.tr("Private entry verified" if info.get("entry") else "HTTPS verified"))
 
     def agent_state(self):
         m = self.m
@@ -792,20 +841,21 @@ umask 077
             if not path.exists():
                 stack.enter_context(self.provision("monitor", target=target, local=local))
                 ready = self.start_agent(verify=True)
-                m.lifecycle.enable(name)
+                m.sub(m.system.boot(name, True))
             else:
                 config = self.check_ownership("monitor")
                 key = "komari-agent"
                 self.check_binary("monitor", key, config[key], repair_local=local)
-                files = [path / "managed.json", path / key / "config.json", path / "paused"]
+                files = [path / "managed.json", path / key / "config.json", path / "paused", path / key / "monitor.py"]
                 if local:
                     target = self.local_target()
                 body = self.agent_config(target, local=local).encode()
                 backups = m._stage_node_backups(files, stack)
                 active, boot = m.rc(name, "status") == 0, m.system.enabled(name)
                 try:
+                    upgrade_runner = local and files[3].read_text() != MONITOR_RUNTIME
                     unchanged = (local and config[key].get("local") and not files[2].exists()
-                                 and files[1].is_file() and files[1].read_bytes() == body)
+                                 and files[1].is_file() and files[1].read_bytes() == body and not upgrade_runner)
                     if not unchanged:
                         if m.must_stop(name):
                             m.require(m.rc(name, "stop") == 0, m.tr("Could not stop ") + name)
@@ -816,10 +866,12 @@ umask 077
                             config[key].pop("local", None)
                         m.atomic(files[0], (json.dumps(config, indent=2) + "\n").encode())
                         m.atomic(files[1], body, 0o640, PANEL_USER[key])
+                        if upgrade_runner:
+                            m.atomic(files[3], MONITOR_RUNTIME.encode(), 0o644)
                         files[2].unlink(missing_ok=True)
                     ready = self.start_agent(verify=True)
                     if not boot:
-                        m.lifecycle.enable(name)
+                        m.sub(m.system.boot(name, True))
                 except BaseException:
                     if m.must_stop(name):
                         m.rc(name, "stop")
@@ -944,7 +996,10 @@ umask 077
         self.first_run_note()
 
     def first_run_note(self):
-        self.m.say("Use the complete private links in P. A new browser visiting only the domain receives 404.")
+        if all(info.get("entry") for info in self.active(self.m.root).values()):
+            self.m.say("Use the complete private links in P. A new browser visiting only the domain receives 404.")
+        else:
+            self.m.warn("Some panels still allow the bare domain. Choose 4 to issue private entry links.")
         self.m.say("Open each panel to complete its own setup. For private monitoring, turn on Private Site in Komari.")
 
     def details(self, d):
@@ -969,7 +1024,7 @@ umask 077
         if m.web_enabled(d):
             rows.append((m.tr("Website URL"), "https://" + m.domain_of(d)))
         for key, entry in self.active(d).items():
-            address = self.panel_url(entry, private) if private else entry["domain"] + " · P"
+            address = self.panel_url(entry, private) if private or not entry.get("entry") else entry["domain"] + " · P"
             rows.append((m.tr(PANEL_LABEL[key]), address))
         if (d / "monitor").is_dir() and not (d / "monitor/paused").exists() and not self.is_local(d):
             rows.append((m.tr("Primary Komari"), self.load(d, "monitor")["komari-agent"]["endpoint"]))
@@ -1056,13 +1111,16 @@ umask 077
         self.details(m.root)
         options = {"1": "Show full links for copying"}
         if primary and self.active(m.root):
-            m.say("Use the complete link to enter. The browser pass lasts up to 8 hours. Keep the link private.")
+            if all(info.get("entry") for info in self.active(m.root).values()):
+                m.say("Use the complete link to enter. The browser pass lasts up to 8 hours. Keep the link private.")
+            else:
+                m.warn("Some panels still allow the bare domain. Choose 4 to issue private entry links.")
         if not (m.root / ".stopped").exists():
             if primary:
                 if self.active(m.root):
                     options["2"] = "Create a Komari pairing link from a node token"
                     options["3"] = "Change the two panel domains"
-                    options["4"] = "Rotate private panel links"
+                    options["4"] = "Enable or rotate private panel links"
                     options["5"] = "Install or repair monitoring for this host"
                 else:
                     options["3"] = "Install Miaomiaowu and Komari"
@@ -1081,7 +1139,7 @@ umask 077
                 return self.connect(target)
         if op == "4":
             m.warn("Only selected entry links and browser passes will change. Keep the new URLs private.")
-            which = m.choose("Rotate private panel links",
+            which = m.choose("Enable or rotate private panel links",
                              {"1": "Miaomiaowu", "2": "Komari", "3": "Both panels", "0": "Back"})
             if which == "0":
                 return m.BACK

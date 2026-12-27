@@ -158,15 +158,16 @@ class LocalMonitor(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
             m.apps.monitor_primary()
 
-    def test_primary_menu_reuses_private_identity(self):
+    def test_old_primary_menu_adds_private_identity_once(self):
         config = self.panels
+        config["komari"].pop("self_id")
         path = self.root / "panels/managed.json"
         m.atomic(path, json.dumps(config).encode())
         self.mock(m.apps, "connect")
         self.mock(m, "ask", return_value="5")
         m.apps.menu()
         updated = json.loads(path.read_bytes())
-        self.assertEqual(updated["komari"]["self_id"], config["komari"]["self_id"])
+        self.assertTrue(updated["komari"].get("self_id"))
         self.assertEqual(updated["mmw"], config["mmw"])
         self.assertEqual(updated["komari"]["port"], config["komari"]["port"])
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -221,11 +222,7 @@ class LocalMonitor(unittest.TestCase):
         response.status = 200
         client.sock.getpeercert.return_value = {"notAfter": "demo"}
         near_expiry = self.mock(m, "warn_expiring")
-        info = dict(domain="monitor.example.org", port=32888, **m.apps.new_entry())
-        root, grant = unittest.mock.Mock(status=404), unittest.mock.Mock(status=303)
-        cookie = "__Host-R4Gate=" + info["ticket"] + "; Path=/; Secure; HttpOnly; SameSite=Lax"
-        grant.getheader.side_effect = lambda key, default: {"Set-Cookie": cookie, "Location": "/"}.get(key, default)
-        client.getresponse.side_effect = [root, grant, response]
+        info = dict(domain="monitor.example.org", port=32888)
         self.assertTrue(m.apps.check_site("komari", info, True))
         near_expiry.assert_called_once_with({"notAfter": "demo"}, "Komari")
 

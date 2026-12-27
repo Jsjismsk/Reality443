@@ -212,7 +212,6 @@ class Ports(unittest.TestCase):
     def test_hopping_failure_removes_new_boot_service(self):
         unit = self.mock_hopping()
         self.mock(m, "sub", return_value="")
-        m.system.enabled.side_effect = [False, False, True]
         self.mock(m, "nft_apply", side_effect=RuntimeError("failed"))
         with self.assertRaisesRegex(RuntimeError, "failed"):
             m.sync_hy2_hop()

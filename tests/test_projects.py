@@ -46,7 +46,6 @@ class Projects(unittest.TestCase):
         self.mock(m, "prepare_caddy", side_effect=self.prepare)
         self.mock(m, "sync_firewall")
         self.mock(m, "page")
-        self.mock(m, "check_h2")
         self.mock(m, "verify_feed")
         self.mock(m.shutil, "chown")
         self.mock(m.os, "chown")
@@ -105,39 +104,6 @@ class Projects(unittest.TestCase):
         self.running.add("r443-web")
         self.boot.add("r443-web")
 
-    def test_tls_reload_waits_for_a_live_handshake_but_never_accepts_bad_certs(self):
-        self.web_node()
-        self.mock(m.time, "sleep")
-        m.page.side_effect = [m.ssl.SSLError("TLS cache pending"), None, None]
-        m.verify_feed.side_effect = [ConnectionResetError(), None]
-        self.sites.verify_after_reload()
-        self.assertEqual(m.page.call_count, 3)
-        self.assertEqual(m.verify_feed.call_count, 2)
-        m.page.reset_mock()
-        m.page.side_effect = m.ssl.SSLCertVerificationError("wrong host")
-        with self.assertRaises(m.ssl.SSLCertVerificationError):
-            self.sites.verify_after_reload()
-        m.page.assert_called_once()
-
-    def test_removal_of_a_shared_certificate_name_reloads_at_most_once(self):
-        class ReloadError(m.ssl.SSLError):
-            reason = "TLSV1_ALERT_INTERNAL_ERROR"
-        self.mock(m.time, "sleep")
-        m.check_h2.side_effect = [ReloadError(), ReloadError(), None]
-        self.sites.verify_after_reload(True, ["keep.example.org"])
-        self.sites.reload.assert_called_once_with(True)
-        self.sites.check_live.assert_called_once_with(self.sites.base)
-        self.assertEqual(m.check_h2.call_count, 3)
-        m.page.assert_not_called()
-
-    def test_repeated_tls_failure_remains_an_error(self):
-        self.web_node()
-        self.mock(m.time, "sleep")
-        m.page.side_effect = m.ssl.SSLError("no certificates")
-        with self.assertRaises(m.ssl.SSLError):
-            self.sites.verify_after_reload()
-        m.verify_feed.assert_not_called()
-
     def test_standalone_site_firewall_and_lifecycle(self):
         self.assertIn("M", m.main_choices()[0])
         home = self.add()
@@ -167,7 +133,7 @@ class Projects(unittest.TestCase):
         self.add()
         self.assertEqual((home / "index.html").read_text(), "personal")
         self.sites.remove()
-        self.assertFalse(home.exists())
+        self.assertEqual((home / "index.html").read_text(), "personal")
         self.assertFalse(self.sites.base.exists())
 
     def test_reverse_proxy_edit_and_saved_endpoint(self):

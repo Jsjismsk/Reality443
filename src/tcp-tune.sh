@@ -1,4 +1,31 @@
-"""Apply the private TCP snapshot under the same boot unit as BBRv3."""
+#!/bin/sh
+# Reality443 TCP tuning for Linux with OpenRC or systemd.
+set -eu
+umask 077
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+action=$(printf '%s' "${1:-help}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+R4_LANG=$(printf '%s' "${R4_LANG:-en}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+export R4_LANG
+message() {
+  case "${R4_LANG:-en}" in
+    zh) printf '%b\n' "$2" ;;
+    ru) printf '%b\n' "$3" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+case "$action" in
+  plan|plan-fq|apply|apply-fq|status|undo) ;;
+  *) message 'Usage: sh tcp-tune.sh plan | plan-fq | apply | apply-fq | status | undo' '\0347\0224\0250\0346\0263\0225\0357\0274\0232sh tcp-tune.sh plan | plan-fq | apply | apply-fq | status | undo' '\0320\0222\0321\0213\0320\0267\0320\0276\0320\0262: sh tcp-tune.sh plan | plan-fq | apply | apply-fq | status | undo'
+     [ "$action" = help ] && exit 0
+     exit 2 ;;
+esac
+[ "$#" = 1 ] && [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] || {
+  message 'Run as root on Linux and specify one action.' '\0350\0257\0267\0345\0234\0250 Linux \0344\0270\0212\0347\0224\0250 root \0350\0272\0253\0344\0273\0275\0350\0277\0220\0350\0241\0214\0345\0271\0266\0346\0214\0207\0345\0256\0232\0344\0270\0200\0344\0270\0252\0346\0223\0215\0344\0275\0234\0343\0200\0202' '\0320\0227\0320\0260\0320\0277\0321\0203\0321\0201\0321\0202\0320\0270\0321\0202\0320\0265 \0320\0262 Linux \0320\0276\0321\0202 \0320\0270\0320\0274\0320\0265\0320\0275\0320\0270 root \0320\0270 \0321\0203\0320\0272\0320\0260\0320\0266\0320\0270\0321\0202\0320\0265 \0320\0276\0320\0264\0320\0275\0320\0276 \0320\0264\0320\0265\0320\0271\0321\0201\0321\0202\0320\0262\0320\0270\0320\0265.' >&2
+  exit 1
+}
+command -v python3 >/dev/null || { message 'Python 3.9 or newer is required.' '\0351\0234\0200\0350\0246\0201 Python 3.9 \0346\0210\0226\0346\0233\0264\0351\0253\0230\0347\0211\0210\0346\0234\0254\0343\0200\0202' '\0320\0242\0321\0200\0320\0265\0320\0261\0321\0203\0320\0265\0321\0202\0321\0201\0321\0217 Python 3.9 \0320\0270\0320\0273\0320\0270 \0320\0275\0320\0276\0320\0262\0320\0265\0320\0265.' >&2; exit 1; }
+exec python3 -I - "$action" <<'PYTCP'
 import fcntl
 import json
 import os
@@ -9,12 +36,12 @@ from pathlib import Path
 
 PROC = Path("/proc/sys/net")
 MEMINFO = Path("/proc/meminfo")
-CONF = Path("/opt/reality443/tcp.conf")
-STATE = Path("/opt/reality443/tcp.json")
+CONF = Path("/etc/sysctl.d/99-r443-tcp.conf")
+STATE = Path("/etc/r443-tcp-state.json")
 BOOT = (
-    Path("/etc/systemd/system/multi-user.target.wants/r4-network.service")
+    Path("/usr/lib/systemd/system/systemd-sysctl.service")
     if Path("/run/systemd/system").is_dir()
-    else Path("/etc/runlevels/default/r4-network")
+    else Path("/etc/runlevels/boot/sysctl")
 )
 BASE = ("tcp_window_scaling", "tcp_moderate_rcvbuf", "tcp_mtu_probing", "tcp_rmem", "tcp_wmem")
 EXTRA = ("tcp_sack", "rmem_max", "wmem_max")
@@ -51,12 +78,12 @@ TEXT = {
     "TCP preview": ["TCP \u8c03\u4f18\u9884\u89c8", "\u0418\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f TCP"],
     "TCP rollback": ["TCP \u56de\u9000", "\u041e\u0442\u043a\u0430\u0442 TCP"],
     "TCP settings applied": ["\u5df2\u5e94\u7528 TCP \u8bbe\u7f6e", "\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 TCP \u043f\u0440\u0438\u043c\u0435\u043d\u0435\u043d\u044b"],
-    "R4 drop-in:": ["R4 调优文件", "Файл R4"],
+    "R4 drop-in:": ["R4 \u914d\u7f6e\u6587\u4ef6\uff1a", "\u0424\u0430\u0439\u043b R4:"],
     "present": ["\u5df2\u5199\u5165", "\u0435\u0441\u0442\u044c"],
     "absent": ["\u672a\u5199\u5165", "\u043d\u0435\u0442"],
     "Boot loader:": ["\u5f00\u673a\u52a0\u8f7d\uff1a", "\u0410\u0432\u0442\u043e\u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0430:"],
     "available": ["\u53ef\u7528", "\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430"],
-    "check r4-network": ["请检查 r4-network 服务", "Проверьте службу r4-network"],
+    "check sysctl service": ["\u8bf7\u6838\u5bf9 sysctl \u670d\u52a1", "\u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0441\u043b\u0443\u0436\u0431\u0443 sysctl"],
     "Saved:": ["\u5df2\u4fdd\u5b58\uff1a", "\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e:"],
     "Unknown network control.": ["\u65e0\u6548\u7684\u7f51\u7edc\u63a7\u5236\u9879\u3002", "\u041d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u044b\u0439 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440 \u0441\u0435\u0442\u0438."],
     "The 32 MiB profile requires 512 MiB total and 128 MiB available RAM. Use the 8 MiB profile or free memory first.": ["32 MiB \u65b9\u6848\u8981\u6c42\u81f3\u5c11 512 MiB \u603b\u5185\u5b58\u4e14 128 MiB \u53ef\u7528\u3002\u53ef\u9009\u62e9 8 MiB \u65b9\u6848\u6216\u5148\u91ca\u653e\u5185\u5b58\u3002", "\u0414\u043b\u044f \u043f\u0440\u043e\u0444\u0438\u043b\u044f 32 \u041c\u0438\u0411 \u043d\u0443\u0436\u043d\u043e 512 \u041c\u0438\u0411 \u041e\u0417\u0423 \u0438 128 \u041c\u0438\u0411 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0439 \u043f\u0430\u043c\u044f\u0442\u0438. \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 8 \u041c\u0438\u0411 \u0438\u043b\u0438 \u043e\u0441\u0432\u043e\u0431\u043e\u0434\u0438\u0442\u0435 \u043f\u0430\u043c\u044f\u0442\u044c."],
@@ -77,7 +104,7 @@ TEXT = {
     "Restored TCP settings and removed the R4 drop-in.": ["\u5df2\u6062\u590d TCP \u8bbe\u7f6e\u5e76\u79fb\u9664 R4 \u914d\u7f6e\u6587\u4ef6\u3002", "\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b TCP \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u044b. \u0424\u0430\u0439\u043b R4 \u0443\u0434\u0430\u043b\u0451\u043d."],
     "Unknown TCP action.": ["\u4e0d\u652f\u6301\u7684 TCP \u64cd\u4f5c\u3002", "\u041d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u0430\u044f \u043e\u043f\u0435\u0440\u0430\u0446\u0438\u044f TCP."],
     "The current TCP values already meet this profile.": ["\u5f53\u524d TCP \u53c2\u6570\u5df2\u6ee1\u8db3\u8981\u6c42\u3002", "\u0422\u0435\u043a\u0443\u0449\u0438\u0435 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b TCP \u0443\u0436\u0435 \u0441\u043e\u043e\u0442\u0432\u0435\u0442\u0441\u0442\u0432\u0443\u044e\u0442 \u043f\u0440\u043e\u0444\u0438\u043b\u044e."],
-    "No R4 boot service found. Nothing applied.": ["未找到 R4 自启服务，已保留当前配置。", "Автозапуск R4 не настроен. Настройки сохранены."],
+    "No sysctl boot service found. Nothing applied.": ["\u672a\u68c0\u6d4b\u5230 sysctl \u5f00\u673a\u670d\u52a1\uff0c\u672a\u4fee\u6539\u53c2\u6570\u3002", "\u0421\u043b\u0443\u0436\u0431\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 sysctl \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u0430. \u0418\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439 \u043d\u0435\u0442."],
     "TCP setup failed: {}": ["TCP \u8bbe\u7f6e\u5931\u8d25\uff1a{}", "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0438\u0442\u044c TCP: {}"],
 }
 
@@ -148,7 +175,7 @@ def targets(old, profile):
 
 
 def config(before, after):
-    return "# Reality443 TCP \u00b7 managed by r4-network\n" + "".join(
+    return "# Reality443 TCP \u00b7 managed by tcp-tune.sh\n" + "".join(
         f"net.{namespace(k)}.{k} = {after[k]}\n" for k in BASE + EXTRA
         if k in before and before[k] != after[k]
     )
@@ -210,9 +237,10 @@ def load():
     must(trusted(STATE), "Unsafe TCP rollback file.")
     snap = json.loads(STATE.read_text())
     old = snap["before"]
-    profile = snap.get("profile")
+    # Version 1 predates selectable profiles and only covered BASE.
+    profile = "cake" if snap.get("version") == 1 else snap.get("profile")
     must(
-        snap.get("version") == 2 and profile in LIMITS
+        snap.get("version") in (1, 2) and profile in LIMITS
         and set(old) == set(BASE if profile == "cake" else BASE + EXTRA)
         and all(isinstance(v, str) and v == " ".join(v.split()) for v in old.values())
         and snap["after"] == targets(old, profile),
@@ -222,7 +250,7 @@ def load():
         expected = config(old, snap["after"])
         must(
             trusted(CONF)
-            and CONF.read_text() == expected,
+            and CONF.read_text() in (expected, expected.replace("tcp-tune.sh", "tcp-tune-alpine.sh")),
             t("External changes detected. Check {}", CONF),
         )
     snap["profile"] = profile
@@ -266,24 +294,15 @@ def main(action):
     if action == "status":
         table("TCP settings", {k: read(k) for k in BASE + EXTRA if (PROC / namespace(k) / k).exists()})
         print(t("R4 drop-in:"), t("present" if CONF.exists() else "absent"))
-        print(t("Boot loader:"), t("available" if BOOT.exists() else "check r4-network"))
+        print(t("Boot loader:"), t("available" if BOOT.exists() else "check sysctl service"))
         return
     snap = load()
-    if action == "verify":
-        if snap:
-            must(CONF.is_file() and all(read(k) == val for k, val in snap["after"].items()),
-                 "TCP profile differs from live settings.")
-        return
-    if action == "boot" and not snap:
-        return
     if action == "undo" and not snap:
         print(t("No R4 TCP changes to undo."))
         return
     profile = "fq" if action.endswith("-fq") else "cake"
-    if snap and action in ("undo", "boot"):
+    if snap and action == "undo":
         profile = snap["profile"]
-        if action == "boot":
-            action = "apply-fq" if profile == "fq" else "apply"
     if snap and snap["profile"] != profile and action.startswith("apply"):
         raise RuntimeError(t("Run r4 untune before switching profiles."))
     current = {k: read(k) for k in (BASE if profile == "cake" else BASE + EXTRA)}
@@ -312,7 +331,7 @@ def main(action):
     if not keys:
         print(t("The current TCP values already meet this profile."))
         return
-    must(BOOT.exists(), "No R4 boot service found. Nothing applied.")
+    must(BOOT.exists(), "No sysctl boot service found. Nothing applied.")
     if not CONF.parent.exists():
         CONF.parent.mkdir()
         CONF.parent.chmod(0o755)
@@ -336,12 +355,6 @@ def main(action):
 
 if __name__ == "__main__":
     try:
-        os.umask(0o077)
-        if sys.argv[1:] == ["help"]:
-            print("plan | plan-fq | apply | apply-fq | status | boot | verify | undo")
-            sys.exit(0)
-        must(os.geteuid() == 0 and sys.platform.startswith("linux") and len(sys.argv) == 2,
-             "Run as root on Linux and specify one action.")
         # Lock the directory without creating another persistent file.
         lock = os.open(str(STATE.parent), os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -352,3 +365,4 @@ if __name__ == "__main__":
     except Exception as e:
         print(t("TCP setup failed: {}", e), file=sys.stderr)
         sys.exit(1)
+PYTCP

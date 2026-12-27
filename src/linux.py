@@ -46,7 +46,7 @@ class Linux:
 
     def path(self, name):
         return (
-            Path("/etc/systemd/system", name if name.endswith(".path") else name + ".service")
+            Path("/etc/systemd/system", name + ".service")
             if self.systemd
             else Path("/etc/init.d", name)
         )
@@ -54,24 +54,26 @@ class Linux:
     def service(self, name, action):
         if not self.systemd:
             return ["rc-service", name, action]
-        unit = self.path(name).name
-        return ["systemctl", "is-active" if action == "status" else action, unit]
+        if action == "status":
+            return ["systemctl", "is-active", name + ".service"]
+        return ["systemctl", action, name + ".service"]
 
     def boot(self, name, enabled):
         if self.systemd:
-            return ["systemctl", "enable" if enabled else "disable", self.path(name).name]
+            return ["systemctl", "enable" if enabled else "disable", name + ".service"]
         return ["rc-update", "add" if enabled else "del", name, "default"]
 
     def enabled(self, name):
         if not self.systemd:
-            link = Path("/etc/runlevels/default") / name
-            return link.is_symlink() and link.is_file() and link.resolve() == self.path(name).resolve()
-        # static, indirect and enabled-runtime can return zero too.
-        result = subprocess.run(
-            ["systemctl", "is-enabled", self.path(name).name],
-            capture_output=True, text=True, timeout=20,
+            return os.path.lexists("/etc/runlevels/default/" + name)
+        return (
+            subprocess.run(
+                ["systemctl", "is-enabled", "--quiet", name + ".service"],
+                capture_output=True,
+                timeout=20,
+            ).returncode
+            == 0
         )
-        return result.returncode == 0 and result.stdout.strip() == "enabled"
 
     def exists(self, name):
         if os.path.lexists(self.path(name)):
@@ -138,10 +140,6 @@ class Linux:
     def package_commands(self, feature):
         if self.id == "alpine":
             pkgs = {
-                "kernel": ["build-base", "bison", "flex", "bc", "perl", "openssl-dev", "elfutils-dev",
-                           "ncurses-dev", "linux-headers", "patch", "xz", "zstd", "gzip", "coreutils",
-                           "findutils", "tar", "gawk", "diffutils", "rsync", "file", "bash", "gmp-dev",
-                           "mpc1-dev", "mpfr-dev", "kmod"],
                 "caps": ["libcap-setcap"],
                 "tc": ["iproute2-tc"],
                 "guard": ["nftables"],
@@ -154,18 +152,16 @@ class Linux:
             if feature == "ban" and not Path("/dev/log").exists() and not any(
                     self.exists(name) for name in ("syslog", "rsyslog", "syslog-ng", "socklog")):
                 pkgs.append("busybox-openrc")
-            return [["apk", "add", "--no-cache", "--upgrade", *pkgs]]
+            return [["apk", "add", "--no-cache", *pkgs]]
         if self.deb:
             pkgs = {
-                "kernel": ["build-essential", "bison", "flex", "bc", "libssl-dev", "libelf-dev",
-                           "libncurses-dev", "rsync", "cpio", "kmod", "zstd", "file", "patch", "perl", "xz-utils"],
                 "caps": ["libcap2-bin"],
                 "tc": ["iproute2"],
                 "guard": ["nftables"],
                 "ban": ["fail2ban", "python3-systemd", "nftables"],
             }[feature]
             return [
-                ["apt-get", "-o", "APT::Update::Error-Mode=any", "update"],
+                ["apt-get", "update"],
                 ["apt-get", "install", "-y", "--no-install-recommends", *pkgs],
             ]
         if self.rpm:
@@ -187,7 +183,6 @@ class Linux:
     def install(self, feature):
         commands = self.package_commands(feature)
         label = {
-            "kernel": "kernel build tools",
             "epel": "EPEL repository support",
             "caps": "port binding tools",
             "tc": "traffic control tools",
@@ -279,14 +274,14 @@ WantedBy=multi-user.target
         nft = "/usr/sbin/nft"
         if not Path(nft).exists() and Path("/sbin/nft").exists():
             nft = "/sbin/nft"
-        if name == "r4-network":
+        if name == "r443-cake":
             deps = (
                 "r443-web.service r443-xray.service"
                 if need_web
                 else "r443-xray.service"
             )
             order = f"After=network-online.target systemd-sysctl.service {deps}\nRequires={deps}"
-            commands = "ExecStart=/usr/local/bin/r443 network-boot"
+            commands = "ExecStart=/usr/bin/python3 -I /opt/reality443/cake.py boot"
         elif name == "r4-guard":
             order = "After=nftables.service firewalld.service\nBefore=r443-web.service r443-xray.service r4-relay.service"
             commands = f"ExecStart={nft} -f /etc/r4-security/input.nft\nExecStop=-{nft} delete table inet r4_guard"
