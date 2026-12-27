@@ -16,20 +16,9 @@ class Issuance(unittest.TestCase):
         with patch.object(m.time, "time", return_value=2_000_000_000):
             self.assertFalse(m.issuance_failure(msg))
 
-    def test_keep_acme(self):
-        with tempfile.TemporaryDirectory() as temp:
-            d = Path(temp)
-            new = d / "new"
-            new.mkdir()
-            base = "        issuer acme {\n            disable_tlsalpn_challenge\n        }\n"
-            email = "        issuer acme https://acme.zerossl.com/v2/DV90 {\n            email team@example.org\n            disable_tlsalpn_challenge\n        }\n"
-            with patch.object(m, "root", d):
-                (new / "Caddyfile").write_text(base)
-                (d / "Caddyfile").write_text(base)
-                self.assertFalse(m.keep_issuer(new))
-                (d / "Caddyfile").write_text(email)
-                self.assertTrue(m.keep_issuer(new))
-                self.assertEqual((new / "Caddyfile").read_text(), email)
+    def test_issuance_stops_before_using_a_nonstandard_issuer(self):
+        self.assertEqual(m.LE_ISSUER, "acme-v02.api.letsencrypt.org-directory")
+        self.assertNotIn("zerossl", m.LE_ISSUER)
 
     def test_rate_limit_is_domain_specific(self):
         with tempfile.TemporaryDirectory() as d:

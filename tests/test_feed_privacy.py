@@ -120,7 +120,7 @@ class SubscriptionTests(unittest.TestCase):
             path.chmod(0o600)
         self.assertEqual(target.read_bytes(), b"private-value")
 
-    def test_legacy_web_root_must_not_be_a_symlink(self):
+    def test_missing_private_directory_must_not_publish_in_the_webroot(self):
         (self.d / "subscriptions").rmdir()
         (self.d / "www").symlink_to(self.d)
         with self.assertRaises(RuntimeError):
@@ -135,9 +135,10 @@ class SubscriptionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Restore peers.txt"):
             m.sync_feed(self.d)
         self.assertEqual(primary.read_bytes(), old)
-        primary.write_bytes(m.encode(m.local_links(self.d) + [self.peer]) + b"\r\n")
-        m.sync_feed(self.d)
-        self.assertEqual(m.peers_of(self.d), [self.peer])
+        primary.write_text("untrusted published data")
+        with self.assertRaisesRegex(RuntimeError, "Restore peers.txt"):
+            m.sync_feed(self.d)
+        self.assertFalse(self.pf.exists())
 
     def test_uri_round_trip(self):
         c = m.client(self.d)
@@ -148,13 +149,14 @@ class SubscriptionTests(unittest.TestCase):
         ss = m.uri_to_mihomo(f"ss://{encoded}@ss.example.org:8388")
         self.assertEqual(ss["password"], "test")
 
-    def test_default_group_prefers_nodes_but_custom_order_is_preserved(self):
+    def test_default_group_prefers_auto_and_respects_custom_order(self):
         proxies = [{"name": "Node"}, {"name": "Node"}]
         default = m.render_mihomo_yaml(proxies)
         group = default.split("proxy-groups:\n")[1].split("rules:\n")[0]
-        self.assertTrue(group.endswith('  - Node\n  - "Node (2)"\n  - DIRECT\n'))
+        self.assertIn("      - ♻️ 自动选择\n      - DIRECT\n      - Node", group)
+        self.assertEqual(group.count('      - "Node (2)"'), 4)
         empty = m.render_mihomo_yaml([])
-        self.assertIn("  proxies:\n  - DIRECT\nrules:", empty)
+        self.assertIn("    tolerance: 50\n    proxies:\n      - DIRECT\n", empty)
         custom = "proxy-groups:\n- name: PICK\n  proxies:\n  - DIRECT\n  - Node\n"
         self.assertTrue(m.render_mihomo_yaml(proxies, custom).endswith(custom))
 

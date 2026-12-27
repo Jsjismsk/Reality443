@@ -38,7 +38,7 @@ KEY_LENGTHS = {
     "2022-blake3-aes-256-gcm": 32,
     "2022-blake3-chacha20-poly1305": 32,
 }
-LEGACY_AEAD = {"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305"}
+AEAD_2017 = {"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305"}
 
 
 def validate(settings, *, inbound=False):
@@ -52,7 +52,7 @@ def validate(settings, *, inbound=False):
             for part in parts
         ):
             raise ValueError("Invalid SS key length")
-    elif inbound or method not in LEGACY_AEAD:
+    elif inbound or method not in AEAD_2017:
         raise ValueError("Unsupported SS method")
 
 

@@ -35,7 +35,7 @@ class Profiles(unittest.TestCase):
         self.mock(m, "sync_hy2_hop")
         self.mock(m.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid()))
         self.mock(m.platform, "machine", return_value="aarch64")
-        self.mock(m, "ss_binary_ok", return_value=True)  # No release downloads in unit fixtures.
+        self.mock(m, "reuse_shadowsocks", return_value=True)  # Downloads are covered in test_ss_install.
         self.mock(m, "sub", side_effect=self.binary)
         self.make(self.d, "xhttp")
         self.own = m.link_for(m.client(self.d))
@@ -98,7 +98,7 @@ class Profiles(unittest.TestCase):
             self.assertEqual(subprocess.check_output([*cmd, "--VeRsIoN"], text=True).strip(), m.VERSION)
 
     def test_vision_matches_every_generated_export_and_health_client(self):
-        allowed = {"x25519", "mlkem", "xhttp-x25519", "xhttp-mlkem", "enc"}
+        allowed = {"x25519", "mlkem", "xhttp-x25519", "xhttp-mlkem", "enc", "ws-enc"}
         self.assertEqual(set(m.VISION_MODES), allowed)
         for mode in m.LABELS:
             with self.subTest(mode=mode):
@@ -120,7 +120,7 @@ class Profiles(unittest.TestCase):
                 self.assertEqual(m.node_export([c], []), url)
                 self.assertEqual("flow: xtls-rprx-vision" in m.node_export([c], [], True), bool(expected))
 
-    def test_legacy_xhttp_rejects_vision_and_peer_state_is_preserved(self):
+    def test_tls_xhttp_rejects_vision_and_peer_state_is_preserved(self):
         c, ib = m.make_pair("site.example.org", "xray", "xhttp", port=443)
         self.assertFalse(m.enable_vision(c, ib))
         c["flow"] = "xtls-rprx-vision"
@@ -163,19 +163,19 @@ class Profiles(unittest.TestCase):
                 out = m.outbound(c)
                 server = json.loads((d / "xray.json").read_text())["inbounds"][0]
                 self.assertEqual(out["protocol"], server["protocol"])
-                if mode in ("hy2", "enc", "ss2022", "socks5"):
+                if mode in ("hy2", *m.DOMAINLESS_MODES):
                     self.assertGreaterEqual(u.port, m.HIGH_PORT_MIN)
                     self.assertLessEqual(u.port, m.HIGH_PORT_MAX)
                     self.assertNotEqual(u.port, 443)
                 else:
                     self.assertEqual(u.port, 443)
-                if mode in ("enc", "ss2022", "socks5"):
+                if mode in m.DOMAINLESS_MODES:
                     self.assertEqual(
                         u.scheme,
-                        {"enc": "vless", "ss2022": "ss", "socks5": "socks5"}[mode],
+                        {"enc": "vless", "ws-enc": "vless", "ss2022": "ss", "socks5": "socks5"}[mode],
                     )
                     self.assertEqual(out["settings"]["port"], u.port)
-                    if mode == "enc":
+                    if mode in m.ENC_MODES:
                         self.assertEqual(query["flow"], ["xtls-rprx-vision"])
                         self.assertEqual(out["settings"]["flow"], "xtls-rprx-vision")
                     continue
@@ -260,10 +260,12 @@ class Profiles(unittest.TestCase):
                 m.add_peer(self.d, peer)
         self.assertEqual(m.records(self.d), [self.own, self.peer])
 
-    def test_role_switch_immediate(self):
+    def test_role_switch_confirms_subscription_revocation(self):
         m.promote(self.d)
         m.add_peer(d=self.d, uri=self.peer)
-        self.mock(m, "ask", side_effect=AssertionError("Unexpected confirmation prompt"))
+        self.mock(m, "choose", side_effect=["0", "1"])
+        self.assertIs(m.switch(), m.BACK)
+        self.assertEqual(m.records(self.d), [self.own, self.peer])
         self.mock(m, "verify_feed")
         self.mock(m, "warn")
         self.mock(m, "ok")
@@ -303,6 +305,7 @@ class Profiles(unittest.TestCase):
             self.assertNotIn(m.subscription(self.d), tty.getvalue())
 
     def test_wizard(self):
+        self.mock(m, "recommend", return_value={"bbr3": "bbr3", "safe": True, "MemTotal": 1024, "MemAvailable": 256})
         self.mock(m, "root", self.d / "missing")
         install = self.mock(m, "install")
         choose = self.mock(m, "choose", side_effect=["1", "1", "1", "2", "4"])
@@ -396,8 +399,8 @@ class Profiles(unittest.TestCase):
     def test_pack(self):
         sha = hashlib.sha256((BASE / "r443").read_bytes()).hexdigest()
         self.assertIn(sha, (BASE / "install.sh").read_text())
-        for f in ["install.sh", "src/tcp-tune.sh"]:
-            subprocess.check_call(["sh", "-n", str(BASE / f)])
+        subprocess.check_call(["sh", "-n", str(BASE / "install.sh")])
+        compile(m.tcp_script, "tcp.py", "exec")
         self.assertEqual(
             subprocess.check_output(
                 ["sh", str(BASE / "install.sh"), "--version"], text=True
@@ -421,6 +424,7 @@ class Profiles(unittest.TestCase):
                 443,
                 2222,
                 by_mode["enc"]["port"],
+                by_mode["ws-enc"]["port"],
                 by_mode["ss2022"]["port"],
                 by_mode["socks5"]["port"],
             }
@@ -531,7 +535,7 @@ class Profiles(unittest.TestCase):
         self.mock(m, "root", node)
         self.mock(m, "relay", location("/opt/r4-relay"))
         self.mock(m, "guard", location("/etc/r4-security"))
-        self.mock(m, "netunit", location("/etc/init.d/r443-cake"))
+        self.mock(m, "netunit", location("/etc/init.d/r4-network"))
         self.mock(m, "Path", side_effect=location)
         self.mock(
             m.system, "path", side_effect=lambda name: location("/etc/init.d", name)
@@ -540,6 +544,8 @@ class Profiles(unittest.TestCase):
         self.mock(m, "ask", side_effect=AssertionError("Unexpected confirmation prompt"))
         self.mock(m, "forget")
         self.mock(m, "remove_user")
+        self.mock(m.pwd, "getpwall", return_value=[])
+        self.mock(m.grp, "getgrall", return_value=[])
         undo = self.mock(m, "disable_net")
         target = location("/usr/local/bin/r443")
         target.write_bytes((BASE / "r443").read_bytes())
@@ -641,7 +647,7 @@ class Profiles(unittest.TestCase):
             m.os.environ.pop("NO_COLOR", None)
             self.assertIn("\033[1;37m", m.paint("ok", "nonexistent"))
 
-    def test_mihomo_yaml_subscription_and_legacy_migration(self):
+    def test_mihomo_yaml_subscription_with_managed_peer_list(self):
         d = self.d / "mihomo"
         d.mkdir()
         # This fixture builds listeners independently, outside the wizard.
@@ -689,12 +695,12 @@ class Profiles(unittest.TestCase):
         self.assertTrue(m.override_file(d).is_file())
         self.assertIn("enhanced-mode: fake-ip", sub_yaml)
         self.assertIn("default-nameserver:", sub_yaml)
-        self.assertIn("fake-ip-filter:", sub_yaml)
+        self.assertIn("respect-rules: true", sub_yaml)
         self.assertIn("nameserver-policy:", sub_yaml)
-        self.assertIn("hosts:", sub_yaml)
-        self.assertIn("profile:", sub_yaml)
-        self.assertIn("tun:", sub_yaml)
-        self.assertIn("include-all: true", sub_yaml)
+        self.assertIn("proxy-server-nameserver:", sub_yaml)
+        self.assertIn("rule-providers:", sub_yaml)
+        self.assertIn("socks-port: 7891", sub_yaml)
+        self.assertIn("name: ♻️ 自动选择", sub_yaml)
         self.assertIn('x-padding-bytes: "100-1000"', sub_yaml)
         self.assertIn("proxies:", sub_yaml)
         self.assertIn("proxy-groups:", sub_yaml)
@@ -769,23 +775,13 @@ rules:
         # Empty proxy list produces valid YAML with `proxies: []`.
         empty_yaml = m.render_mihomo_yaml([])
         self.assertIn("proxies: []", empty_yaml)
-        self.assertIn("include-all: true", empty_yaml)
+        self.assertNotIn("__ALL_PROXIES__", empty_yaml)
+        self.assertIn("tolerance: 50\n    proxies:\n      - DIRECT", empty_yaml)
 
-        # Legacy Base64 feed auto-migration preserves peers without duplicating locals.
-        leg = self.d / "legacy"
-        leg.mkdir()
-        self.make(leg, "x25519")
-        leg_own = m.link_for(m.client(leg))
-        token_file = m.feed_dir(leg) / ("sub-" + "b" * 64)
-        token_file.write_bytes(m.encode([leg_own, self.peer]))
-        self.assertFalse(m.peers_file(leg).exists())
-        self.assertEqual(m.peers_of(leg), [self.peer])
-        m.sync_feed(leg)
-        self.assertTrue(m.peers_file(leg).is_file())
-        migrated = token_file.read_text()
-        self.assertIn("enhanced-mode: fake-ip", migrated)
-        self.assertEqual(m.records(leg), [leg_own, self.peer])
-        self.assertEqual(migrated.count('name: "local.example.org · REALITY"'), 1)
+        # A public file cannot become a private peer registry.
+        m.peers_file(self.d).unlink(missing_ok=True)
+        with self.assertRaises(RuntimeError):
+            m.peers_of(self.d)
 
     def test_custom_protocol_name_and_rename_preserve_on_retarget(self):
         c, ib = m.make_pair(
@@ -886,6 +882,7 @@ rules:
         self.mock(m, "security_dir")
         self.mock(m.system, "exists", return_value=False)
         self.mock(m.system, "reload")
+        self.mock(m.system, "enabled", side_effect=[False, True])
         self.mock(m.system, "boot", return_value=["systemctl", "enable", "r4-guard.service"])
         self.mock(m.shutil, "which", return_value="/usr/sbin/nft")
         self.mock(m, "guard_unit", self.d / "r4-guard")
@@ -1084,6 +1081,7 @@ rules:
         self.mock(m, "LOCK_FILE", self.d / "r443.lock")
         self.mock(m, "_lock_depth", 0)
         self.mock(m, "relay_records", return_value=[])
+        self.mock(m, "feed", return_value=None)
         self.mock(m, "choose", side_effect=["1", "3"])
         self.mock(m, "ask", side_effect=["198.51.100.10", "2053"])
         enter = self.mock(m, "enter_relay")
@@ -1155,14 +1153,14 @@ rules:
         )
         self.assertNotIn("https://site.example.org:8443", (d3 / "Caddyfile").read_text())
 
-        # 4. select_protocol offers VLESS TCP+REALITY+ENC, VLESS XHTTP+REALITY+ENC, VLESS TCP+ENC (NAT/IX), HY2, SS2022, SOCKS5 (no WS / TLS VLESS).
+        # 4. select_protocol offers VLESS TCP+REALITY+ENC, VLESS XHTTP+REALITY+ENC, VLESS ENC over TCP or WS, HY2, SS2022 and SOCKS5.
         with patch.object(m, "choose", side_effect=["2", "1"]) as ch:
             self.assertEqual(m.select_protocol(), "xhttp-x25519")
             menu_opts = ch.call_args_list[0].args[1]
             joined = " ".join(menu_opts.values()).lower()
-            self.assertNotIn("ws", joined)
+            self.assertIn("enc + ws + vision", joined)
             self.assertNotIn("+ tls", joined)
-            self.assertEqual(set(menu_opts), {"1", "2", "3", "4", "5", "6", "0"})
+            self.assertEqual(set(menu_opts), {"1", "2", "3", "4", "5", "6", "7", "0"})
         with patch.object(m, "choose", side_effect=["2", "2"]):
             self.assertEqual(m.select_protocol(), "xhttp-mlkem")
         with patch.object(m, "choose", side_effect=["3"]):
@@ -1173,6 +1171,8 @@ rules:
             self.assertEqual(m.select_protocol(), "ss2022")
         with patch.object(m, "choose", side_effect=["6"]):
             self.assertEqual(m.select_protocol(), "socks5")
+        with patch.object(m, "choose", side_effect=["7"]):
+            self.assertEqual(m.select_protocol(), "ws-enc")
 
     def test_domainless_secondary_ss2022_and_socks5(self):
         # 1. generate/render with web=False works with public IPv4 or IPv6, skipping Caddy/www/subscriptions.
@@ -1356,6 +1356,7 @@ rules:
         # 5. action("check") and action("tune-fq") work on IP-only nodes without requiring a domain.
         gates_mock = self.mock(m, "gates")
         opt_mock = self.mock(m, "optimize")
+        self.mock(m.system, "enabled", return_value=True)
         m.action("check")
         gates_mock.assert_called_with("203.0.113.10")
         m.action("tune-fq")

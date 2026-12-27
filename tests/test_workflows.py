@@ -51,6 +51,7 @@ class Workflow(unittest.TestCase):
 
     def node(self, modes=("ss2022",)):
         self.d.mkdir()
+        (self.d / "managed").write_text("reality443-node-v2\n")
         pairs = [m.make_pair("192.0.2.1", "x", kind, 20200+i, name=f"demo-{i}")
                  for i, kind in enumerate(modes)]
         m.render(self.d, "192.0.2.1", "x", pairs, web=False)
@@ -132,6 +133,8 @@ class Workflow(unittest.TestCase):
         self.mock(m, "gates")
         m.action("export")
         self.assertIn(m.local_links(self.d)[0], self.out.getvalue())
+        self.mock(m.system, "enabled", return_value=True)
+        self.mock(m, "rc", return_value=0)
         m.action("check")
         sync.assert_not_called()
         write.assert_not_called()

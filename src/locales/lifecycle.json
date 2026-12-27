@@ -13,7 +13,6 @@
   "Relay mode is not active.": ["当前未启用中转模式。", "Режим ретранслятора не включён."],
   "Realm stopped. Routes saved. Use r4 relay to apply them again.": ["Realm 已停用，已保留原有路由。运行 r4 relay 可重新启用。", "Realm остановлен. Маршруты сохранены. Для повторного запуска выполните r4 relay."],
   "Node setup did not finish. Restoring Realm.": ["节点未能启动，正在恢复 Realm 中转。", "Не удалось запустить узел. Восстанавливается ретранслятор Realm."],
-  "On a primary, applying routes revokes the subscription and removes all peer links.": ["若当前是主节点，应用路由后将撤销订阅地址并删除全部从节点链接。", "На основном узле применение маршрутов отзовёт подписку и удалит все ссылки на дополнительные узлы."],
   "Applying routes stops the node and undoes R4 network tuning.": ["应用路由会停止节点服务并撤销 R4 网络调优。", "При применении маршрутов службы узла остановятся, а настройка сети R4 будет отменена."],
   "Pending changes. Choose 3 to apply or 0 to discard.": ["路由修改尚未生效。选 3 应用，选 0 放弃。", "Изменения маршрутов ещё не применены. Выберите 3 для применения или 0 для отмены."],
   "Apply routes and restart Realm": ["应用路由并重启 Realm", "Применить маршруты и перезапустить Realm"],

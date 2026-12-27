@@ -55,6 +55,7 @@ class SecurityUI(unittest.TestCase):
         self.mock(m, "_lock_depth", 0)
         self.mock(m.system, "exists", return_value=False)
         self.mock(m.system, "reload")
+        self.mock(m.system, "enabled", side_effect=[False, True])
         self.mock(m.system, "boot", return_value=["systemctl", "enable", "r4-guard.service"])
         self.mock(m.shutil, "which", return_value="/usr/sbin/nft")
         nft_apply = self.mock(m, "nft_apply")
@@ -114,6 +115,9 @@ class SecurityUI(unittest.TestCase):
 
     def test_bans_and_counts(self):
         (self.guard / "ban.json").write_text('{"section":"sshd"}')
+        self.mock(m, "_ban_state", return_value=dict(section="sshd", allowlist=[]))
+        self.mock(m, "jail", self.guard / "ban.json")
+        self.mock(m, "verify_ban")
         self.mock(m, "sub", return_value=STATUS)
         m.ban_status()
         result = self.out.getvalue()
@@ -132,7 +136,7 @@ class SecurityUI(unittest.TestCase):
         self.assertNotIn("Banned IP list:", result)
 
     def test_missing_dependencies_are_reported_separately(self):
-        (self.guard / "ban.json").write_text('{"section":"r4-sshd"}')
+        (self.guard / "ban.json").write_text('{"section":"invalid"}')
         (self.guard / "enabled").touch()
         self.mock(
             m, "sub", side_effect=[FileNotFoundError("secret"), RuntimeError("secret")]
@@ -147,6 +151,9 @@ class SecurityUI(unittest.TestCase):
 
     def test_partial_status_reports_incomplete(self):
         (self.guard / "ban.json").write_text('{"section":"sshd"}')
+        self.mock(m, "_ban_state", return_value=dict(section="sshd", allowlist=[]))
+        self.mock(m, "jail", self.guard / "ban.json")
+        self.mock(m, "verify_ban")
         self.mock(m, "sub", return_value=STATUS.replace("192.0.2.33", "bad-address"))
         m.ban_status()
         self.assertIn("incomplete", self.out.getvalue())
@@ -154,6 +161,9 @@ class SecurityUI(unittest.TestCase):
 
     def test_no_bans(self):
         (self.guard / "ban.json").write_text('{"section":"sshd"}')
+        self.mock(m, "_ban_state", return_value=dict(section="sshd", allowlist=[]))
+        self.mock(m, "jail", self.guard / "ban.json")
+        self.mock(m, "verify_ban")
         self.mock(
             m,
             "sub",

@@ -12,7 +12,6 @@
   "Rebuild managed configs and restart services": ["重建托管配置并重启服务", "Пересоздать управляемые конфигурации и перезапустить службы"],
   "Usage: r4 recommend [Mbps RTT-ms]": ["用法为 r4 recommend [带宽Mbps 往返延迟ms]", "Формат команды r4 recommend [Мбит/с RTT-мс]"],
   "A profile is already active. Review r4 tcp-status before changing it.": ["已有调优配置，修改前请先运行 r4 tcp-status。", "Профиль активен. Перед изменениями проверьте r4 tcp-status."],
-  "BBR is not currently available. Keep system settings.": ["当前未检测到可用的 BBR，建议保留系统设置。", "BBR сейчас недоступен. Сохраните системные настройки."],
   "Cannot verify a standard queue layout. Keep current shaping and check tc.": ["无法确认队列结构可安全接管，建议保留原配置并检查 tc。", "Не удалось подтвердить стандартную структуру очередей. Сохраните настройки и проверьте tc."],
   "Target queue": ["目标队列", "Целевая очередь"],
   "Congestion control": ["拥塞控制", "Контроль перегрузки"],

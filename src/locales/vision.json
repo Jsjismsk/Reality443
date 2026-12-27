@@ -2,11 +2,7 @@
   "Unsupported Vision settings for this protocol.": ["此协议的 Vision 配置不受支持。", "Этот протокол не поддерживает заданный режим Vision."],
   "The server and client have different Vision settings.": ["服务端与客户端的 Vision 设置不一致，请核对节点配置。", "Настройки Vision на сервере и клиенте различаются."],
   "This transport requires VLESS Encryption for Vision.": ["此传输方式需要先配置 VLESS Encryption 才能使用 Vision。", "Для Vision на этом транспорте требуется VLESS Encryption."],
-  "Enable XTLS Vision": ["将启用 XTLS Vision", "Включение XTLS Vision"],
-  "Run r4 refresh to enable Vision": ["执行 r4 refresh 补齐 Vision", "Для включения Vision выполните r4 refresh"],
   "Update the affected client links after the checks pass.": ["检查通过后，请更新这些节点的客户端链接。", "После проверки обновите ссылки этих узлов в клиенте."],
-  "XTLS Vision enabled. Refresh subscriptions or reimport the affected links.": ["已启用 XTLS Vision。请刷新客户端订阅，或重新导入已更新的链接。", "XTLS Vision включён. Обновите подписки или заново импортируйте изменённые ссылки."],
-  "If a primary stores this node, replace its old link with 9 → 9 there.": ["若主节点收录了这个从节点，请在主节点用 9 → 9 替换旧链接。", "Если узел добавлен на основном сервере, замените старую ссылку через 9 → 9."],
   "Vision + ENC + XHTTP, auto HTTPS port": ["Vision + ENC + XHTTP，自动选择 HTTPS 端口", "Vision + ENC + XHTTP, автоматический выбор порта HTTPS"],
   "Vision + X25519, high TCP port, no domain (NAT / IX)": ["Vision + X25519，高位 TCP 端口，无需域名（NAT / IX）", "Vision + X25519, высокий порт TCP, без домена (NAT / IX)"]
 }

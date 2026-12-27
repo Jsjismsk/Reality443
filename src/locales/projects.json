@@ -123,10 +123,6 @@
     "请将域名解析到本机并放行 TCP 80、443。Caddy 自动签发和续期证书。",
     "Направьте домен на сервер и откройте TCP 80 и 443. Caddy управляет HTTPS."
   ],
-  "Project hosting will stop. Files under /home will remain.": [
-    "将停止托管项目，保留 /home 下的网站文件。",
-    "Хостинг будет остановлен. Файлы сайтов в /home сохранятся."
-  ],
   "Project settings saved.": [
     "项目配置已保存。",
     "Проект сохранён."
@@ -138,10 +134,6 @@
   "Projects changed. Reopen the menu and try again.": [
     "项目列表已变化，请重新打开菜单。",
     "Проекты изменились. Откройте меню заново."
-  ],
-  "R4 project hosting removed. Website folders under /home were kept.": [
-    "已停止项目托管，保留 /home 下的网站文件。",
-    "Хостинг R4 удалён. Папки сайтов в /home сохранены."
   ],
   "Receiving and verifying files": [
     "正在接收并校验文件",
@@ -198,10 +190,6 @@
   "The field directory contains different files. Back it up and move it before restoring the built-in site.": [
     "field 目录已有其他文件。请先备份并移走该目录，再恢复内置网站。",
     "В папке field есть другие файлы. Сохраните их и переместите папку перед восстановлением."
-  ],
-  "The folder and its files will be kept.": [
-    "文件夹和内容会保留在本机。",
-    "Папка и её содержимое сохранятся."
   ],
   "This folder already belongs to a project.": [
     "该文件夹已被其他项目使用。",

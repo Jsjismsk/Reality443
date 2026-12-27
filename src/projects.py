@@ -28,10 +28,13 @@ NAME_IN_USE = "That domain already belongs to the website, a panel or another pr
 
 
 class CaddyProjects:
+    service_user = SITES_USER
+
     def __init__(self, manager):
         self.m = manager
         self.home = Path("/home")
         self.transferring = False
+        self.new_folder = None
 
     @property
     def base(self):
@@ -107,20 +110,57 @@ class CaddyProjects:
         marker = self.base / "managed"
         self.require(not self.base.is_symlink() and self.base.is_dir()
                      and self.base.stat().st_uid == os.geteuid() and not self.base.stat().st_mode & 0o022
-                     and marker.is_file() and not marker.is_symlink() and marker.read_text() == "r4-sites-v1"
+                     and marker.is_file() and not marker.is_symlink() and marker.read_text() == "r4-sites-v2"
                      and self.registry.is_file() and not self.registry.is_symlink()
                      and self.registry.stat().st_uid == os.geteuid() and not self.registry.stat().st_mode & 0o077)
         try:
             data = json.loads(self.registry.read_text())
             self.require(isinstance(data, dict) and type(data["standalone"]) is bool)
             self.validate(data["projects"])
+            folders = data.get("folders", {})
+            self.require(isinstance(folders, dict) and all(
+                self.folder(key) and type(value) is int and value > 0 for key, value in folders.items()))
         except (ValueError, TypeError, KeyError):
             raise RuntimeError(self.m.tr(PROJECT_ERROR)) from None
         return data
 
     def save(self, entries, standalone):
-        self.m.atomic(self.registry, (json.dumps({"projects": entries, "standalone": standalone},
-                                                 ensure_ascii=False, indent=2) + "\n").encode())
+        # Remember folders after route deletion as well. Never search /home
+        # for markers or assume an arbitrary directory belongs to R4.
+        previous = self.load() if self.registry.exists() else {}
+        folders = dict(previous.get("folders", {}))
+        for item in [*previous.get("projects", []), *entries]:
+            if item["kind"] != "static":
+                continue
+            folder = self.folder(item["value"])
+            if os.path.lexists(folder):
+                self.check_folder(folder)
+                folders[folder.name] = folder.stat().st_ino
+        record = {"projects": entries, "standalone": standalone}
+        if folders:
+            record["folders"] = folders
+        self.m.atomic(self.registry, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode())
+
+    def purge_folders(self):
+        data = self.load()
+        folders = dict(data.get("folders", {}))
+        for item in data["projects"]:
+            if item["kind"] == "static":
+                self.require(item["value"] in folders)
+        result = {}
+        homes = {Path(u.pw_dir) for u in self.m.pwd.getpwall() if u.pw_dir}
+        for name, inode in folders.items():
+            path = self.folder(name)
+            if not os.path.lexists(path):
+                continue
+            self.check_folder(path)
+            current = path.stat()
+            self.require(path not in homes and current.st_ino == inode
+                         and not self.home.stat().st_mode & 0o022,
+                         "A project folder changed ownership or is a login directory. Removal stopped.")
+            result[path] = (current.st_dev, current.st_ino)
+        self.m.lifecycle.check_mounts(result)
+        return result
 
     def active(self):
         return [x for x in self.load()["projects"] if x["enabled"]]
@@ -178,6 +218,10 @@ a{{display:inline-block;color:inherit;text-underline-offset:5px;margin-top:20px}
         self.require(not marker.is_symlink() and marker.is_file() and marker.stat().st_uid == os.geteuid()
                      and marker.read_text() == "managed static website\n",
                      "The directory already exists and is not a managed R4 website.")
+        inode = path.stat().st_ino
+        if self.new_folder != (path, inode):
+            self.require(self.load().get("folders", {}).get(path.name) == inode,
+                         "The directory already exists and is not a managed R4 website.")
         self.require(all(not (path / f).is_symlink() for f in ("index.html", "404.html")), PATH_ERROR)
 
     @contextlib.contextmanager
@@ -196,6 +240,7 @@ a{{display:inline-block;color:inherit;text-underline-offset:5px;margin-top:20px}
             "404.html": self.initial(item["domain"], True),
         }
         created, written = False, {}
+        previous_new = self.new_folder
         try:
             if os.path.lexists(path):
                 self.check_folder(path)
@@ -203,6 +248,7 @@ a{{display:inline-block;color:inherit;text-underline-offset:5px;margin-top:20px}
                 path.mkdir(mode=0o755)
                 created = True
                 path.chmod(0o755)
+                self.new_folder = (path, path.stat().st_ino)
             for name, body in files.items():
                 file = path / name
                 if not os.path.lexists(file):
@@ -225,6 +271,8 @@ a{{display:inline-block;color:inherit;text-underline-offset:5px;margin-top:20px}
                 with contextlib.suppress(OSError):
                     path.rmdir()
             raise
+        finally:
+            self.new_folder = previous_new
 
     def routes(self, body):
         body = body.partition(SITES_MARKER)[0]
@@ -318,7 +366,7 @@ depend() {{
             return
         self.base.mkdir(mode=0o755)
         self.base.chmod(0o755)
-        self.m.text(self.base / "managed", "r4-sites-v1")
+        self.m.text(self.base / "managed", "r4-sites-v2")
         self.save([], False)
 
     def prepare_solo(self):
@@ -387,6 +435,34 @@ depend() {{
                 pass
             time.sleep(0.25)
         raise RuntimeError(self.m.tr("Caddy did not load the new configuration."))
+
+    def verify_after_reload(self, standalone=False, retained=()):
+        """Verify surviving HTTPS names against an actual TLS handshake."""
+        m = self.m
+        retried = False
+        delays = (0, 0.15, 0.35, 0.75, 1.5, 2.5)
+        for attempt, delay in enumerate(delays):
+            if delay:
+                time.sleep(delay)
+            try:
+                if not standalone:
+                    m.page(m.domain_of(m.root), 443)
+                    m.verify_feed(m.root)
+                for name in retained:
+                    m.check_h2(name, 443)
+                return
+            except ssl.SSLCertVerificationError:
+                raise
+            except (ssl.SSLError, ConnectionError) as exc:
+                if attempt == len(delays) - 1:
+                    raise
+                # Retiring one name on a multi-SAN certificate may evict
+                # the live TLS cache for other names. Reload the same
+                # verified config once, without restarting any listener.
+                if not retried and getattr(exc, "reason", "") == "TLSV1_ALERT_INTERNAL_ERROR":
+                    self.reload(standalone)
+                    self.check_live(self.base if standalone else m.root)
+                    retried = True
 
     def request(self, domain, path, method="GET"):
         conn = http.client.HTTPSConnection(domain, 443, timeout=5)
@@ -478,13 +554,15 @@ depend() {{
                         self.reload(standalone)
                         self.check_live(base)
                         if standalone and not boot:
-                            m.sub(m.system.boot(unit, True))
+                            m.lifecycle.enable(unit)
                 with m.phase(3, 3, "Verify HTTPS and the project response"):
+                    previous_names = {p["domain"] for p in before["projects"] if p["enabled"]}
+                    active_names = {p["domain"] for p in updated if p["enabled"]}
+                    retained = previous_names & active_names if previous_names - active_names else set()
+                    if not standalone or retained:
+                        self.verify_after_reload(standalone, sorted(retained))
                     if changed and changed["enabled"]:
                         self.verify(changed, wait=True)
-                    if not standalone:
-                        m.page(m.domain_of(m.root), 443)
-                        m.verify_feed(m.root)
             except BaseException:
                 m.warn("Project update failed. Restoring previous routes.")
                 for file in files:
@@ -588,17 +666,24 @@ depend() {{
         if os.path.lexists(self.m.system.path(SITES_UNIT)):
             self.check_unit(True)
 
-    def remove(self):
+    def remove(self, folders=None):
         if not os.path.lexists(self.base):
             return
         m = self.m
         self.uninstall_check()
+        expected = self.purge_folders()
+        self.require(folders is None or expected == folders)
         if os.path.lexists(m.system.path(SITES_UNIT)):
             m.forget(SITES_UNIT)
             m.system.path(SITES_UNIT).unlink()
             m.remove_user(SITES_USER)
+        for path, identity in expected.items():
+            self.check_folder(path)
+            current = path.stat()
+            self.require(identity == (current.st_dev, current.st_ino))
+            shutil.rmtree(path)
         shutil.rmtree(self.base)
-        m.ok("R4 project hosting removed. Website folders under /home were kept.")
+        m.ok("R4 hosting and verified static project folders removed.")
 
     def listing(self, kind):
         m = self.m
@@ -655,7 +740,7 @@ depend() {{
             m.field("Domain", old["domain"])
             if kind == "static":
                 m.field("Folder", self.folder(old["value"]))
-                m.say("The folder and its files will be kept.")
+                m.say("Removing the route keeps this folder until a full R4 uninstall.")
             if m.choose("Remove this route?", {"1": "Remove route", "0": "Back"}) != "1":
                 return m.BACK
             updated.remove(old)

@@ -4,8 +4,8 @@ set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-version='1.8.0'
-digest='88b6389ce6da38eeb0a85600bb9453e0eb06547dec73bf9af9773491b7ed3436'
+version='2.0.0'
+digest='60601096a7cfae68335268f65aabe56a7f42552069f806dfd1119b02a669c85a'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
 fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
 target=/usr/local/bin/r443
@@ -53,6 +53,8 @@ for arg in "$@"; do
   esac
 done
 [ "$(id -u)" = 0 ] && [ -r /etc/os-release ] || die 'Run as root on Linux.'
+# Supplied by the installed distribution.
+# shellcheck source=/dev/null
 . /etc/os-release
 case "${ID:-}" in
   alpine) command -v rc-service >/dev/null || die 'Alpine requires OpenRC.' ;;
@@ -60,6 +62,13 @@ case "${ID:-}" in
     [ -d /run/systemd/system ] || die 'This distribution needs a running systemd instance.' ;;
   *) die 'Unsupported distribution. Check /etc/os-release.' ;;
 esac
+if [ -L /opt/reality443 ] || { [ -e /opt/reality443 ] && { [ -L /opt/reality443/managed ] || [ ! -f /opt/reality443/managed ] || ! grep -qx reality443-node-v2 /opt/reality443/managed; }; }; then
+  case "$language" in
+    zh) die '目录不属于 R4 v2。请在干净的系统上安装，未修改任何文件。' ;;
+    ru) die 'Каталог не принадлежит R4 v2. Требуется чистая установка.' ;;
+    *) die 'The existing directory is not owned by R4 v2. A clean installation is required.' ;;
+  esac
+fi
 if [ -L "$target" ] || { [ -e "$target" ] && { [ ! -f "$target" ] || ! head -n 2 "$target" | grep -q '^# Reality443 standalone'; }; }; then
   die "Another program owns $target. No files changed."
 fi
@@ -70,10 +79,10 @@ msg "v$version  /  $ID"
 step 1 'Check dependencies' '检查系统依赖' 'Проверка зависимостей'
 umask 022
 case "$ID" in
-  alpine) packages apk add --no-cache python3 ca-certificates curl ;;
+  alpine) packages apk add --no-cache --upgrade python3 ca-certificates curl ;;
   debian|ubuntu)
     export DEBIAN_FRONTEND=noninteractive
-    packages apt-get update
+    packages apt-get update -o APT::Update::Error-Mode=any
     packages apt-get install -y --no-install-recommends python3 ca-certificates curl passwd ;;
   *)
     if ! rpm -q python3 ca-certificates shadow-utils policycoreutils >/dev/null 2>&1; then

@@ -33,7 +33,7 @@ class Transitions(unittest.TestCase):
         self.mock(m.system, "restore_labels")
         self.mock(m, "XRAY_UNIT", m.system.path("r443-xray"))
         self.mock(m, "XRAY_LOG", self.d / "r443-xray.log")
-        self.mock(m, "netunit", m.system.path("r443-cake"))
+        self.mock(m, "netunit", m.system.path("r4-network"))
         self.mock(m, "rc", side_effect=self.service)
         self.mock(m.platform, "machine", return_value="aarch64")
         self.mock(m, "ss_binary_ok", return_value=True)  # No release downloads in unit fixtures.
@@ -101,7 +101,7 @@ class Transitions(unittest.TestCase):
             m.system.path(u).write_text(
                 m.unit(u, "caddy" if u == "r443-web" else "xray", "run", "r443web")
             )
-        m.netunit.write_text(m.cake_unit(web))
+        m.netunit.write_text(m.network_unit(web))
         if web:
             (self.d / "caddy.json").write_text('{"version": "old"}')
             (self.d / "www/index.html").write_text("personal site")
@@ -121,7 +121,7 @@ class Transitions(unittest.TestCase):
             m.protocol_menu()
             self.assertEqual(prompt.call_count, len(answers))
 
-    def legacy_vision_node(self, web):
+    def vision_node(self, web):
         def build(d, domain, xray, *args, **kwargs):
             modes = ["enc", "xhttp-x25519", "xhttp-mlkem", "x25519", "xhttp"] if web else ["enc"]
             items = []
@@ -129,9 +129,6 @@ class Transitions(unittest.TestCase):
                 c, ib = m.make_pair(domain, xray, mode, port=443 if mode == "xhttp" else 31000+i,
                                     relay_host="edge.example.org", relay_port=32000+i,
                                     exit_ss="ss://aes-128-gcm:fixture@exit.example.org:40000")
-                if mode in ("enc", "xhttp-x25519", "xhttp-mlkem"):
-                    c.pop("flow")
-                    ib["settings"]["clients"][0].pop("flow")
                 items.append((c, ib))
             m.render(d, domain, xray, items, web=web)
 
@@ -146,44 +143,42 @@ class Transitions(unittest.TestCase):
             m.promote(self.d)
             m.add_peer(self.d, "socks5://a:b@peer.example.org:2222")
 
-    def test_refresh_upgrades_only_supported_local_flows_and_preserves_identity(self):
-        self.legacy_vision_node(True)
+    def test_refresh_preserves_vision_and_identity(self):
+        self.vision_node(True)
         before = m.pairs(self.d)
         links = m.local_links(self.d)
         feed, peers = m.feed(self.d), m.peers_of(self.d)
-        self.assertNotIn("flow=", links[1])
-        self.assertEqual(feed.read_text().count("flow: xtls-rprx-vision"), 1)
+        self.assertIn("flow=", links[1])
+        self.assertEqual(feed.read_text().count("flow: xtls-rprx-vision"), 4)
         m.action("refresh")
         updated = m.pairs(self.d)
-        for c, ib in before[:3]:
-            c["flow"] = ib["settings"]["clients"][0]["flow"] = "xtls-rprx-vision"
         self.assertEqual(updated, before)
         self.assertEqual(m.feed(self.d), feed)
         self.assertEqual(m.peers_of(self.d), peers)
         self.assertEqual(feed.read_text().count("flow: xtls-rprx-vision"), 4)
-        self.assertEqual(m.local_links(self.d)[3:], links[3:])
+        self.assertEqual(m.local_links(self.d), links)
         self.assertNotIn("exit.example.org", feed.read_text())
         self.assertEqual((self.d / "client.txt").read_text().splitlines(), m.local_links(self.d))
         m.action("refresh")
         self.assertEqual(m.pairs(self.d), updated)
 
     def test_refresh_ip_only_vision_does_not_install_a_website(self):
-        self.legacy_vision_node(False)
+        self.vision_node(False)
         old = m.client(self.d)
-        self.assertNotIn("flow", old)
+        self.assertEqual(old["flow"], m.VISION_FLOW)
         m.action("refresh")
-        self.assertEqual(m.client(self.d), dict(old, flow="xtls-rprx-vision"))
+        self.assertEqual(m.client(self.d), old)
         self.assertFalse(m.web_enabled())
         m.ensure_certificate.assert_not_called()
 
-    def test_vision_upgrade_rollback_restores_old_flow_and_subscription(self):
-        self.legacy_vision_node(True)
+    def test_refresh_rollback_preserves_flow_and_subscription(self):
+        self.vision_node(True)
         before = self.snapshot()
         m.verify_feed.side_effect = RuntimeError("subscription unavailable")
         with self.assertRaisesRegex(RuntimeError, "subscription unavailable"):
             m.action("refresh")
         self.assertEqual(before, self.snapshot())
-        self.assertNotIn("flow", m.client(self.d))
+        self.assertEqual(m.client(self.d)["flow"], m.VISION_FLOW)
 
     def test_relay_port_and_listener_can_change_independently(self):
         self.setup_node(True)
@@ -331,7 +326,7 @@ class Transitions(unittest.TestCase):
         m.ensure_certificate.side_effect = issue
         m.change_protocol("hy2", None, port=30002, hop_range="", new_domain="new.example.org")
         self.assertEqual(m.modes(self.d), ["hy2", "ss2022"])
-        self.assertEqual(m.netunit.read_text(), m.cake_unit(True))
+        self.assertEqual(m.netunit.read_text(), m.network_unit(True))
         self.assertEqual(self.running, set(m.units))
         self.assertEqual(self.enabled, set(m.units))
         m.sync_firewall.assert_called_once()

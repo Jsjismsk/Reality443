@@ -18,17 +18,19 @@ import socket
 import ssl
 import subprocess as sp
 import sys
-import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-import zipfile
 from pathlib import Path
 
 if __package__:
     from .linux import Linux
+    from .releases import Releases
+    from .lifecycle import Lifecycle
+    from .bbr3 import GoogleKernel
     from .siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from .projects import CaddyProjects, SITES_MARKER, SITES_UNIT
     from .panels import PANEL_MARKER, PANEL_USER, PanelServices
@@ -36,6 +38,9 @@ if __package__:
     from .terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 else:
     from linux import Linux
+    from releases import Releases
+    from lifecycle import Lifecycle
+    from bbr3 import GoogleKernel
     from siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from projects import CaddyProjects, SITES_MARKER, SITES_UNIT
     from panels import PANEL_MARKER, PANEL_USER, PanelServices
@@ -43,7 +48,10 @@ else:
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.8.0"
+VERSION = "2.0.0"
+releases = Releases(sys.modules[__name__])
+lifecycle = Lifecycle(sys.modules[__name__])
+kernel = GoogleKernel(sys.modules[__name__])
 apps = PanelServices(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
 shield = SiteGuard(sys.modules[__name__])
@@ -369,6 +377,8 @@ def phase(number, total, title):
 def human_error(e):
     if isinstance(e, RuntimeError):
         return tr(str(e))
+    if isinstance(e, urllib.error.URLError):
+        return tr("Download failed. Check DNS and connectivity, then retry.")
     if isinstance(e, sp.TimeoutExpired):
         return tr("Operation timed out. Check the network and services.")
     if isinstance(e, OSError):
@@ -428,7 +438,7 @@ def host(x):
 
 def enc_pair(xray, mode):
     require(
-        mode in ("x25519", "mlkem", "xhttp-x25519", "xhttp-mlkem", "enc"),
+        mode in VISION_MODES,
         tr("Invalid ENC option."),
     )
     raw = sub([xray, "vlessenc"])
@@ -458,7 +468,7 @@ def profile(c):
             )
         return "xhttp"
     if c["type"] == "vless" and c.get("encryption") and not c.get("tls"):
-        return "enc"
+        return "ws-enc" if c.get("network") == "ws" else "enc"
     return "mlkem" if len(c.get("encryption", "")) > 1000 else "x25519"
 
 
@@ -539,7 +549,8 @@ def node_units(d=None):
     return units
 
 
-DOMAINLESS_MODES = ("enc", "ss2022", "socks5")
+ENC_MODES = ("enc", "ws-enc")
+DOMAINLESS_MODES = (*ENC_MODES, "ss2022", "socks5")
 
 
 def needs_caddy_for(mode, primary):
@@ -587,8 +598,10 @@ def link_for(client):
     export_host, export_port = _export_endpoint(client)
     endpoint = _format_netloc(export_host, export_port)
     name = "#" + urllib.parse.quote(client["name"], safe="")
-    if kind == "enc":
-        args = dict(type="tcp", security="none", encryption=client["encryption"])
+    if kind in ENC_MODES:
+        args = dict(type=client["network"], security="none", encryption=client["encryption"])
+        if kind == "ws-enc":
+            args["path"] = client["ws-opts"]["path"]
         if vision_enabled(client):
             args["flow"] = VISION_FLOW
         return (
@@ -623,7 +636,7 @@ def link_for(client):
         hop = (
             ""
             if _clean_relay_host(client.get("r4-relay-host"))
-            else parse_hop_range(client.get("ports", ""), listen_port=client["port"], stored=True)
+            else parse_hop_range(client.get("ports", ""), listen_port=client["port"])
         )
         return (
             "hysteria2://"
@@ -793,11 +806,8 @@ def pairs(d):
             protocol = {"socks5": "socks", "ss2022": "shadowsocks", "hy2": "hysteria"}.get(kind, "vless")
             require(ib["protocol"] == protocol, msg)
             if kind == "xhttp":
-                if ib["streamSettings"].get("security") == "tls":
-                    # Read pre-1.8 high-port profiles until the next rebuild.
-                    require(c["port"] != 443 and ib["port"] == c["port"], msg)
-                else:
-                    require(ib.get("listen") == "127.0.0.1" and 18443 <= ib["port"] <= 18499, msg)
+                require(ib["streamSettings"]["security"] == "none"
+                        and ib.get("listen") == "127.0.0.1" and 18443 <= ib["port"] <= 18499, msg)
             else:
                 require(ib["port"] == c["port"], msg)
             settings = ib["settings"]
@@ -874,7 +884,7 @@ def port_is_free(port, tcp=True, udp=False):
     return tcp or udp
 
 
-def parse_hop_range(raw, listen_port=None, *, stored=False):
+def parse_hop_range(raw, listen_port=None):
     s = str(raw or "").strip().lower()
     if not s or s in ("-", "none", "off", "0"):
         return ""
@@ -883,7 +893,7 @@ def parse_hop_range(raw, listen_port=None, *, stored=False):
     start, end = int(m[1]), int(m[2])
     require(
         1024 <= start < end <= 65535
-        and (end - start + 1) <= (10001 if stored else 10000)
+        and (end - start + 1) <= 10000
         and not (start <= 8443 <= end)
         and (end < 18443 or start > 18499),
         tr("Use a port range in 1024–65535 (max span 10000) excluding internal ports."),
@@ -897,7 +907,7 @@ def parse_hop_range(raw, listen_port=None, *, stored=False):
 
 
 def _hop_bounds(spec):
-    cleaned = parse_hop_range(spec, stored=True)
+    cleaned = parse_hop_range(spec)
     if not cleaned:
         return None
     a, b = cleaned.split("-", 1)
@@ -1182,7 +1192,7 @@ def parse_exit_ss(raw):
 
 REALITY_MODES = ("x25519", "mlkem", "xhttp-x25519", "xhttp-mlkem")
 VISION_FLOW = "xtls-rprx-vision"
-VISION_MODES = (*REALITY_MODES, "enc")
+VISION_MODES = (*REALITY_MODES, *ENC_MODES)
 
 
 def supports_vision(c):
@@ -1192,14 +1202,12 @@ def supports_vision(c):
     # transports require a VLESS Encryption session, including XHTTP.
     if c.get("network") == "tcp" and c.get("tls") and c.get("reality-opts"):
         return True
-    return (profile(c) in ("enc", "xhttp-x25519", "xhttp-mlkem")
-            and c.get("network") in ("tcp", "xhttp")
+    return (profile(c) in (*ENC_MODES, "xhttp-x25519", "xhttp-mlkem")
+            and c.get("network") in ("tcp", "xhttp", "ws")
             and c.get("encryption") not in (None, "", "none"))
 
 
 def vision_enabled(c):
-    # Read the actual state. A manager-only update must keep exporting
-    # working pre-Vision links until the server has been refreshed.
     flow = c.get("flow", "")
     require(flow == "" or (flow == VISION_FLOW and supports_vision(c)),
             tr("Unsupported Vision settings for this protocol."))
@@ -1209,7 +1217,16 @@ def vision_enabled(c):
 def check_vision_pair(c, ib):
     settings = ib["settings"]
     user = settings["clients"][0]
-    expected = VISION_FLOW if vision_enabled(c) else ""
+    stream = ib["streamSettings"]
+    if c.get("network") == "ws" or stream.get("network") == "ws":
+        path = c.get("ws-opts", {}).get("path", "")
+        require(c.get("network") == stream.get("network") == "ws" and profile(c) == "ws-enc"
+                and not c.get("tls") and stream.get("security") == "none"
+                and c.get("encryption") not in (None, "", "none") and settings.get("decryption") not in (None, "", "none")
+                and re.fullmatch(r"/transfer/[a-f0-9]{24}", path) and stream.get("wsSettings", {}).get("path") == path,
+                tr("WebSocket paths or VLESS Encryption settings do not match."))
+    expected = VISION_FLOW if supports_vision(c) else ""
+    require(c.get("flow", "") == expected, tr("The server and client have different Vision settings."))
     require(user.get("flow", settings.get("flow", "")) == expected,
             tr("The server and client have different Vision settings."))
     if expected:
@@ -1281,7 +1298,7 @@ def site_tls(domain, alpn):
 
 
 def xhttp_listener(ib, internal=18443):
-    # Terminate legacy XHTTP TLS in Caddy on every external port. A renewed
+    # Terminate XHTTP TLS in Caddy on every external port. A renewed
     # certificate is then served straight from Caddy's live TLS cache.
     stream = ib["streamSettings"]
     opts = stream.setdefault("sockopt", {})
@@ -1320,7 +1337,7 @@ def make_pair(
         port = _listen_port(mode, port)
     path = "/transfer/" + secrets.token_hex(12)
     uid = str(uuid.uuid4())
-    if mode in ("enc", "ss2022", "socks5"):
+    if mode in DOMAINLESS_MODES:
         if port is None:
             port = random_high_port(tcp=True, udp=(mode == "ss2022"))
         else:
@@ -1335,11 +1352,13 @@ def make_pair(
             port=port,
             udp=mode != "socks5",
         )
-        if mode == "enc":
+        if mode in ENC_MODES:
             dec, enc = enc_pair(xray, "x25519")
             client.update(
                 type="vless", network="tcp", tls=False, uuid=uid, encryption=enc
             )
+            if mode == "ws-enc":
+                client.update(network="ws", **{"ws-opts": {"path": path}})
             protocol = "vless"
             settings = dict(clients=[dict(id=uid)], decryption=dec)
         elif mode == "ss2022":
@@ -1367,6 +1386,8 @@ def make_pair(
             settings=settings,
             streamSettings={"network": "tcp", "security": "none"},
         )
+        if mode == "ws-enc":
+            inbound["streamSettings"].update(network="ws", wsSettings={"path": path})
     elif mode == "hy2":
         port = (
             random_high_port(tcp=False, udp=True) if port is None else int(port)
@@ -1534,7 +1555,7 @@ def make_pair(
     inbound["tag"] = mode if client["port"] == 443 else f"{mode}-{client['port']}"
     if mode == "hy2":
         inbound["streamSettings"]["hysteriaSettings"]["udpIdleTimeout"] = 60
-    if mode in ("enc", "socks5", *REALITY_MODES, "xhttp"):
+    if mode in (*ENC_MODES, "socks5", *REALITY_MODES, "xhttp"):
         sockopt = {
             "tcpKeepAliveIdle": 30,
             "tcpKeepAliveInterval": 10,
@@ -1598,12 +1619,12 @@ def generate(
     )
 
 
-def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_home=True,
+def render(d, domain, xray, items, web=True, panels=None, build_home=True,
            reusable_xhttp=None):
     domain = host(domain) if web else endpoint_host(domain)
     if web:
         projects.guard_names([domain])
-    if web and isolated:
+    if web:
         (d / "subscriptions").mkdir(mode=0o750)
         (d / "subscriptions").chmod(0o750)
     if web and build_home:
@@ -1620,7 +1641,7 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
                 tr("This port is used by a local panel. Choose another port."))
     require(web or not need_web_for(cs, False), tr("REALITY and HY2 require a domain pointing to this server."))
     r443 = has_reality_443(cs)
-    has_legacy_xhttp_443 = any(
+    has_xhttp_443 = any(
         profile(c) == "xhttp" and int(c["port"]) == 443 for c in cs
     )
     tcp_seen, udp_seen, hop_ranges = set(), set(), []
@@ -1634,7 +1655,7 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
         require(
             not (web and p == 80)
             and not (r443 and p == 8443)
-            and not (has_legacy_xhttp_443 and 18443 <= p <= 18499),
+            and not (has_xhttp_443 and 18443 <= p <= 18499),
             tr("Selected port conflicts with an internal listener port."),
         )
         if k in REALITY_MODES:
@@ -1660,7 +1681,7 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
             if p != 443:
                 require(p not in tcp_seen, tr("Two protocols use the same port."))
                 tcp_seen.add(p)
-        elif k in ("enc", "ss2022", "socks5"):
+        elif k in DOMAINLESS_MODES:
             require(
                 p != 443, tr("Port 443 is reserved for HTTPS / REALITY / XHTTP.")
             )
@@ -1685,7 +1706,7 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
             )
             udp_seen.add(p)
             if c.get("ports"):
-                bounds = _hop_bounds(parse_hop_range(c["ports"], listen_port=p, stored=True))
+                bounds = _hop_bounds(parse_hop_range(c["ports"], listen_port=p))
                 require(
                     not any(bounds[0] <= up <= bounds[1] for up in udp_seen)
                     and not any(_ranges_overlap(bounds, r) for r in hop_ranges),
@@ -1889,7 +1910,7 @@ SITEBLOCK
 """
         body = (body.replace("SITEBLOCK", site)
                 .replace("PROXYBLOCK", proxy)
-                .replace("SUBROOT", "/opt/reality443/subscriptions" if isolated else "/opt/reality443/www")
+                .replace("SUBROOT", "/opt/reality443/subscriptions")
                 .replace("DOMAIN", domain))
         text(d / "Caddyfile", apps.render_sites(body + "".join(extra_sites), panels, r443), 0o644)
     if not needs_cert(cs) and not needs_shadowsocks(cs):
@@ -1913,17 +1934,34 @@ artifacts = {
 
 
 def download(link, expected, output):
-    h = hashlib.sha256()
-    with busy("Receiving and verifying files"), urllib.request.urlopen(link, timeout=45) as r, output.open("xb") as f:
-        require(r.url.startswith("https://"), tr("Unsafe download redirect"))
-        for b in iter(lambda: r.read(262144), b""):
-            h.update(b)
-            f.write(b)
-            require(f.tell() < 180 * 1024 * 1024, tr("Invalid installation package"))
-    require(
-        h.hexdigest() == expected,
-        tr("Package checksum mismatch. Installation stopped."),
-    )
+    """Retry transient failures with a new file. Never retry a hash mismatch."""
+    allowed = {"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+               "github-releases.githubusercontent.com"}
+    require(re.fullmatch("[a-f0-9]{64}", expected) and link.startswith("https://github.com/"),
+            tr("Unsafe download redirect"))
+    with busy("Receiving and verifying files"):
+        for attempt in range(3):
+            h = hashlib.sha256()
+            try:
+                with urllib.request.urlopen(link, timeout=45) as r:
+                    final = urllib.parse.urlsplit(r.url)
+                    require(final.scheme == "https" and final.netloc in allowed, tr("Unsafe download redirect"))
+                    with output.open("xb") as f:
+                        try:
+                            for b in iter(lambda: r.read(262144), b""):
+                                h.update(b)
+                                f.write(b)
+                                require(f.tell() < 180 * 1024 * 1024, tr("Invalid installation package"))
+                            require(h.hexdigest() == expected, tr("Package checksum mismatch. Installation stopped."))
+                        except BaseException:
+                            output.unlink(missing_ok=True)
+                            raise
+                return
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
+                status = getattr(exc, "code", None)
+                if attempt == 2 or (status and status < 500):
+                    raise
+                time.sleep(1 + attempt)
 
 
 # Official static Linux builds and the hashes of the exact extracted binaries.
@@ -1964,6 +2002,32 @@ def ss_binary_ok(path, digest):
     return verified_executable(path, digest)
 
 
+def ss_receipt(d):
+    """Keep protocol edits offline when the installed pair is intact."""
+    arch = platform.machine()
+    path = d / "ss-release.json"
+    if not os.path.lexists(path):
+        return {}
+    try:
+        info = path.lstat()
+        if (path.is_file() and not path.is_symlink() and info.st_uid == os.geteuid()
+                and not info.st_mode & 0o077 and info.st_size <= 1024):
+            row = json.loads(path.read_bytes())
+            if (row["arch"] == arch and re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", row["version"])
+                    and all(re.fullmatch("[0-9a-f]{64}", row[k]) for k in ("ssserver", "sslocal"))):
+                return row
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return {}
+
+
+def reuse_shadowsocks():
+    if not node_ready() or not needs_shadowsocks(clients(root)):
+        return False
+    cache = ss_receipt(root)
+    return all(ss_binary_ok(root / name, cache.get(name)) for name in ("ssserver", "sslocal"))
+
+
 def stage_shadowsocks(d, cs):
     """Stage all modifications before an active service is touched."""
     if not needs_shadowsocks(cs):
@@ -1973,27 +2037,29 @@ def stage_shadowsocks(d, cs):
     pins = SS_RELEASES[arch]
     binaries = ("ssserver", "sslocal")
     staged = []
-    if not all(ss_binary_ok(root / name, pins[name]) for name in binaries):
-        say(tr("Downloading and verifying shadowsocks-rust {version}.").format(version=SS_VERSION))
-        filename = f"shadowsocks-v{SS_VERSION}.{arch}-unknown-linux-musl.tar.xz"
+    if not reuse_shadowsocks():
+        tag, digest, link = releases.latest(
+            "shadowsocks/shadowsocks-rust", "shadowsocks-v{version}." + arch + "-unknown-linux-musl.tar.xz",
+            SS_VERSION, pins["archive"],
+        )
+        version = tag.lstrip("v")
+        say(tr("Downloading and verifying shadowsocks-rust {version}.").format(version=version))
+        receipt = {"version": version, "arch": arch}
         with tempfile.TemporaryDirectory(dir=d) as tmp:
-            archive = Path(tmp) / filename
-            download(
-                f"https://github.com/shadowsocks/shadowsocks-rust/releases/download/v{SS_VERSION}/{filename}",
-                pins["archive"], archive,
-            )
-            with tarfile.open(archive, "r:xz") as tar:
-                for name in binaries:
-                    entry = tar.getmember(name)
-                    require(entry.isfile() and 0 < entry.size <= 64 * 1024**2, tr("Invalid installation package"))
-                    binary = d / name
-                    with tar.extractfile(entry) as src, binary.open("xb") as dst:
-                        shutil.copyfileobj(src, dst)
-                    binary.chmod(0o755)
-                    require(ss_binary_ok(binary, pins[name]), tr("Package checksum mismatch. Installation stopped."))
-                    require(sub([binary, "-V"]).strip().split()[-1:] == [SS_VERSION],
-                            tr("Unexpected shadowsocks-rust version."))
-                    staged.append(name)
+            archive = Path(tmp) / "shadowsocks.tar.xz"
+            download(link, digest, archive)
+            for name in binaries:
+                binary = d / name
+                releases.extract(archive, binary, name)
+                checksum = hashlib.sha256(binary.read_bytes()).hexdigest()
+                if version == SS_VERSION:
+                    require(checksum == pins[name], tr("Package checksum mismatch. Installation stopped."))
+                receipt[name] = checksum
+            for name in binaries:
+                require(sub([d / name, "-V"]).strip().split()[-1:] == [version],
+                        tr("Unexpected shadowsocks-rust version."))
+            text(d / "ss-release.json", json.dumps(receipt) + "\n")
+            staged.extend([*binaries, "ss-release.json"])
     text(d / "ss_runtime.py", SS_RUNTIME, 0o644)
     if not (d / "xray").exists():
         # Temporary preflight only. The symlink is never installed.
@@ -2017,45 +2083,11 @@ def check_core(d, xray, cfg):
 
 
 def fetch_xray(d):
-    x, xh, _, _ = artifacts[platform.machine()]
-    with tempfile.TemporaryDirectory() as tmp:
-        z = Path(tmp) / "x.zip"
-        say(tr("Downloading and verifying Xray 26.12.22."))
-        download(
-            "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-"
-            + x
-            + ".zip",
-            xh,
-            z,
-        )
-        with (
-            zipfile.ZipFile(z) as a,
-            a.open("xray") as src,
-            (d / "xray").open("xb") as dst,
-        ):
-            shutil.copyfileobj(src, dst)
-    (d / "xray").chmod(0o755)
+    releases.install("xray", d)
 
 
 def fetch_caddy(d):
-    _, _, c, ch = artifacts[platform.machine()]
-    with tempfile.TemporaryDirectory(dir=d) as tmp:
-        tg = Path(tmp) / "c.tar.gz"
-        say(tr("Downloading and verifying Caddy 2.11.9."))
-        download(
-            "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_"
-            + c
-            + ".tar.gz",
-            ch,
-            tg,
-        )
-        tmp_bin = Path(tmp) / "caddy"
-        with tarfile.open(tg) as a:
-            member = next(m for m in a if m.name in ("caddy", "./caddy") and m.isfile())
-            with a.extractfile(member) as src, tmp_bin.open("xb") as dst:
-                shutil.copyfileobj(src, dst)
-        tmp_bin.chmod(0o755)
-        os.replace(tmp_bin, d / "caddy")
+    releases.install("caddy", d)
 
 
 def fetch(d, need_web=True):
@@ -2076,7 +2108,7 @@ def caddy_certificate_hosts(source):
 
 
 def renewal_hosts(cfg):
-    """Check ACME coverage in both new and pre-v1.8 Caddy configurations."""
+    """Check ACME automation for every declared HTTPS host."""
     tls = cfg["apps"]["tls"]
     policies = tls["automation"]["policies"]
     certificates = tls.get("certificates", {})
@@ -2130,7 +2162,8 @@ def renewal_status(base):
         current = json.loads(target.read_text())
         if live.stat().st_size > 2 * target.stat().st_size or json.loads(live.read_text()) != current:
             return False, unknown
-        if not domains or renewal_hosts(current) != domains:
+        if (not domains or renewal_hosts(current) != domains
+                or set(current["apps"]["tls"]["certificates"]["automate"]) != domains):
             return False, unknown
         return True, tr("Enabled · Caddy · {n} domains").format(n=len(domains))
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, AttributeError, sp.SubprocessError):
@@ -2177,7 +2210,7 @@ def prepare_caddy(d, bin):
     require(r.returncode == 0, tr("Caddyfile validation failed"))
     cfg = json.loads(r.stdout)
     limited = SITEGUARD_BLOCK in routed
-    legacy_ports = xhttp_tls_ports(routed)
+    tls_ports = xhttp_tls_ports(routed)
     if limited or PANEL_MARKER in routed or SITES_MARKER in routed:
         # Upstream connection errors can contain a Komari Agent token in
         # the request URI. Keep ACME diagnostics, exclude HTTP request logs.
@@ -2188,9 +2221,9 @@ def prepare_caddy(d, bin):
     # Caddy on 443. Accept PROXY only from local Xray and never trust
     # client-provided forwarding headers for byte accounting.
     for server in cfg["apps"]["http"]["servers"].values():
-        if legacy_ports:
+        if tls_ports:
             server["listen"] = [addr.removeprefix("127.0.0.1") if addr.startswith("127.0.0.1:")
-                                and addr.rsplit(":", 1)[1] in legacy_ports else addr
+                                and addr.rsplit(":", 1)[1] in tls_ports else addr
                                 for addr in server.get("listen", [])]
         if limited and server.get("listen") == [":443"]:
             server["listener_wrappers"] = [
@@ -2579,11 +2612,15 @@ def outbound(cfg):
         }
     if cfg["type"] == "vless" and vision_enabled(cfg):
         target["flow"] = VISION_FLOW
-    if mode == "enc":
-        return {
+    if mode in ENC_MODES:
+        result = {
             "protocol": "vless",
             "settings": dict(**target, id=cfg["uuid"], encryption=cfg["encryption"]),
         }
+        if mode == "ws-enc":
+            result["streamSettings"] = {"network": "ws", "security": "none",
+                                        "wsSettings": {"path": cfg["ws-opts"]["path"]}}
+        return result
     if mode == "hy2":
         target.update(version=2)
         return {
@@ -2779,45 +2816,43 @@ def verify_proxy(cfg, targets=HTTPS_CHECKS):
             proc.wait()
 
 
-tcp_script = Path(__file__).with_name("tcp-tune.sh").read_text()
+tcp_script = Path(__file__).with_name("tcp.py").read_text()
 
 
 def tcp(action):
-    result = sp.run(["/bin/sh", "-c", tcp_script, "tcp-tune.sh", action])
+    result = sp.run([sys.executable, "-I", "-c", tcp_script, action])
     require(result.returncode == 0, tr("TCP tuning failed. Check the messages above."))
 
 
 def disable_net():
-    if Path("/etc/r443-tcp-state.json").is_file():
+    if (root / "tcp.json").is_file():
         tcp("undo")
-    if (root / "cake-before.json").is_file():
-        require(netprogram.is_file(), tr("Network rollback tool missing"))
-        if rc("r443-cake", "status", True) == 0:
+    if (root / "network.json").is_file():
+        if rc("r4-network", "status", True) == 0:
             require(
-                rc("r443-cake", "stop") == 0, tr("Could not stop the tuning service.")
+                rc("r4-network", "stop") == 0, tr("Could not stop the tuning service.")
             )
         require(
             sp.run(["python3", "-I", "-c", netcode, "undo"]).returncode == 0,
-            tr("Check queue and BBR rollback status."),
+            tr("Check queue and BBRv3 rollback status."),
         )
 
 
-netunit = system.path("r443-cake")
-netprogram = root / "cake.py"
+netunit = system.path("r4-network")
 netcode = Path(__file__).with_name("network.py").read_text()
-def cake_unit(need_web=True):
+def network_unit(need_web=True):
     if system.systemd:
-        return system.oneshot("r443-cake", need_web=need_web)
+        return system.oneshot("r4-network", need_web=need_web)
     dep = "need r443-web r443-xray" if need_web else "need r443-xray"
     return f"""#!/sbin/openrc-run
 # Managed by Reality443 Alpine v3
-description="Apply the saved BBR and queue settings after Reality443 services"
+description="Apply the saved BBRv3 and queue settings after Reality443 services"
 depend() {{
     {dep}
     after networking sysctl
 }}
 start() {{
-    /usr/bin/python3 /opt/reality443/cake.py boot
+    /usr/local/bin/r443 network-boot
 }}
 stop() {{
     return 0
@@ -2825,7 +2860,7 @@ stop() {{
 """
 
 
-unitcode = cake_unit(True)
+unitcode = network_unit(True)
 
 
 def managed(path, data, mode):
@@ -2848,9 +2883,8 @@ def managed(path, data, mode):
 
 
 def netfiles():
-    managed(netprogram, netcode, 0o700)
     need_web = web_enabled(root) if node_ready() else True
-    body = cake_unit(need_web) if not need_web else unitcode
+    body = network_unit(need_web) if not need_web else unitcode
     managed(netunit, body, 0o644 if system.systemd else 0o755)
     system.reload()
 
@@ -2862,8 +2896,8 @@ def fq_memory_ok(info):
 def tuning_advice(info, bdp=None):
     if info.get("managed"):
         return "", tr("A profile is already active. Review r4 tcp-status before changing it.")
-    if not info.get("bbr"):
-        return "", tr("BBR is not currently available. Keep system settings.")
+    if not info.get("bbr3"):
+        return "", tr("BBRv3 not confirmed. Use 7 → 7 to check kernel options.")
     if not info.get("safe"):
         return "", tr("Cannot verify a standard queue layout. Keep current shaping and check tc.")
     if bdp is None:
@@ -2930,14 +2964,14 @@ def recommend(args=()):
         warn(tr("TCP buffer limits could not be read."))
         return
     profile, reason = tuning_advice(info, bdp)
-    field("BBR", "Available" if info.get("bbr") else "Unavailable")
+    field("BBRv3", "Available" if info.get("bbr3") else "Unavailable")
     field("Interface queue", info.get("queue") or "Unknown")
     if info.get("default"):
         field("Default queue", info["default"])
     if info.get("cc"):
         field("Congestion control", info["cc"])
     if (
-        info.get("safe") and not info.get("managed")
+        info.get("bbr3") and info.get("safe") and not info.get("managed")
         and (info.get("leaf") == "cake" or (info.get("leaf") == "fq" and fq_memory_ok(info)))
         and (not profile or profile == info["leaf"])
     ):
@@ -2959,6 +2993,7 @@ def recommend(args=()):
         field("BDP", f"{bdp / 1024**2:.2f} MiB")
     field("Recommendation", {"cake": "r4 tcp-plan", "fq": "r4 tcp-plan-fq"}.get(profile, tr("Skip")))
     say(reason)
+    return info
 
 
 def optimize(profile="cake"):
@@ -2968,20 +3003,16 @@ def optimize(profile="cake"):
     banner("Network tuning")
     suffix = "-fq" if profile == "fq" else ""
     with phase(1, 3, "Check TCP limits and prepare the boot service"):
+        require(sp.run([sys.executable, "-I", "-c", netcode, "verify-v3"]).returncode == 0,
+                tr("BBRv3 not confirmed. Use 7 → 7 to check kernel options."))
         tcp("plan" + suffix)
-        had_state = (root / "cake-before.json").is_file()
+        had_state = (root / "network.json").is_file()
         if not shutil.which("tc"):
             system.install("tc")
         netfiles()
-    with phase(2, 3, "Apply BBR and verify the egress queue"):
-        result = sp.run(["python3", "-I", str(netprogram), "apply" + suffix])
-        if result.returncode == 3:
-            raise RuntimeError(
-                tr(
-                    "Website and proxy ready. BBR is unavailable. Existing network settings and kernel retained."
-                )
-            )
-        elif result.returncode:
+    with phase(2, 3, "Apply BBRv3 and verify the egress queue"):
+        result = sp.run([sys.executable, "-I", "-c", netcode, "apply" + suffix])
+        if result.returncode:
             raise RuntimeError(
                 tr("Network tuning did not finish. Check r4 tcp-status before retrying.")
             )
@@ -2993,7 +3024,7 @@ def optimize(profile="cake"):
             say(tr("TCP tuning failed. Restoring the previous network settings."))
             require(
                 sp.run(["python3", "-I", "-c", netcode, "undo"]).returncode == 0,
-                tr("Check queue and BBR rollback status."),
+                tr("Check queue and BBRv3 rollback status."),
             )
         raise
     ok("Tuning applied. Check r4 tcp-status or restore with r4 untune.")
@@ -3194,6 +3225,8 @@ def resume_node():
             warn("Startup failed. Returning to the stopped state.")
             stop_node()
         raise
+    if feed(root):
+        ensure_sub_watcher(root)
     if (apps.active(root).get("komari", {}).get("self_id")
             and (not (root / "monitor").exists() or (root / "monitor/paused").exists())):
         apps.auto_monitor()
@@ -3255,8 +3288,8 @@ def launch():
     time.sleep(0.6)
     gates(domain)
     for name in node_units(root):
-        if not system.enabled(name):
-            sub(system.boot(name, True))
+        lifecycle.enable(name)
+    ok("Startup verified for node services.")
     ok(
         tr("Certificate, website and active protocols verified.")
         if has_web
@@ -3302,6 +3335,7 @@ def install(
 ):
     with phase(1, 5, "Check the host, ports and service accounts"):
         system.validate()
+        require(lifecycle.device_check(), tr("Check device permissions before installing services."))
         require(
             platform.machine() in artifacts,
             tr("Supported architectures are x86_64 and aarch64."),
@@ -3342,6 +3376,7 @@ def install(
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         d = Path(tmp) / "service"
         d.mkdir()
+        text(d / "managed", "reality443-node-v2\n", 0o644)
         with phase(2, 5, "Download and verify service binaries"):
             fetch(d, need_web=need_web)
             config = apps.stage(d, "panels", domains=panel_domains, exclude={port}) if primary else {}
@@ -3532,8 +3567,6 @@ def preflight(d):
 
 def feed_dir(d):
     folder = d / "subscriptions"
-    if not os.path.lexists(folder):
-        folder = d / "www"  # Legacy installations only.
     require(
         not folder.is_symlink(), tr("The subscription directory cannot be a symlink.")
     )
@@ -4002,161 +4035,7 @@ def _import_peer(uri):
     raise RuntimeError(tr("Enter a single VLESS, HY2, SS or SOCKS5 URI with credentials and a port."))
 
 
-DEFAULT_SUB_OVERRIDE = """# R4 Mihomo / Clash Verge YAML override template
-# Edit this file anytime with: nano /opt/reality443/sub-override.yaml
-# On systemd hosts, saving automatically regenerates the subscription via r443-sub.path.
-# On OpenRC/Alpine (or to apply manually), run: r4 sub-sync
-# Local node protocols and peers are always injected under `proxies:`.
-# Any manual entries you add under `proxies:` here are preserved and merged cleanly.
-# Use `- __ALL_PROXIES__` inside custom `proxy-groups:` to expand all managed proxy names.
-
-dns:
-  default-nameserver:
-  - 223.5.5.5
-  - 119.29.29.29
-  direct-nameserver: []
-  enable: true
-  enhanced-mode: fake-ip
-  fake-ip-filter:
-  - +.localhost
-  - +.lan
-  - +.local
-  - +.localdomain
-  - +.internal
-  - +.arpa
-  - +.pool.ntp.org
-  - +.ntp.org.cn
-  - time.windows.com
-  - time.apple.com
-  - time.asia.apple.com
-  - time.euro.apple.com
-  - time-ios.apple.com
-  - time-macos.apple.com
-  - time.android.com
-  - time.google.com
-  - time.cloudflare.com
-  - time.nist.gov
-  - ntp.aliyun.com
-  - ntp1.aliyun.com
-  - ntp2.aliyun.com
-  - ntp3.aliyun.com
-  - ntp4.aliyun.com
-  - ntp5.aliyun.com
-  - ntp6.aliyun.com
-  - ntp7.aliyun.com
-  - ntp.tencent.com
-  - ntp.ntsc.ac.cn
-  - +.msftncsi.com
-  - +.msftconnecttest.com
-  - captive.apple.com
-  - connectivitycheck.gstatic.com
-  - connectivitycheck.android.com
-  - detectportal.firefox.com
-  - network-test.debian.org
-  - +.market.xiaomi.com
-  - localhost.ptlogin2.qq.com
-  fake-ip-filter-mode: blacklist
-  fake-ip-range: 198.18.0.1/16
-  fallback: []
-  ipv6: true
-  listen: 127.0.0.1:1053
-  nameserver:
-  - https://223.5.5.5/dns-query
-  - https://223.6.6.6/dns-query
-  - https://doh.360.cn/dns-query
-  nameserver-policy:
-    +.arpa: system
-    +.internal: system
-    +.lan: system
-    +.local: system
-    +.localdomain: system
-    +.localhost: system
-    +.msftconnecttest.com: system
-    +.msftncsi.com: system
-    captive.apple.com: system
-    detectportal.firefox.com: system
-    network-test.debian.org: system
-    geosite:apple:
-    - https://223.6.6.6/dns-query
-    - https://223.5.5.5/dns-query
-    geosite:cn:
-    - https://223.5.5.5/dns-query
-    - https://223.6.6.6/dns-query
-    geosite:google:
-    - https://1.1.1.1/dns-query
-    - https://8.8.8.8/dns-query
-  prefer-h3: false
-  proxy-server-nameserver:
-  - https://223.5.5.5/dns-query
-  - https://223.6.6.6/dns-query
-  - https://doh.360.cn/dns-query
-  proxy-server-nameserver-policy: {}
-  respect-rules: false
-  use-hosts: true
-  use-system-hosts: true
-hosts:
-  +.localhost:
-  - 127.0.0.1
-  - "::1"
-  localhost:
-  - 127.0.0.1
-  - "::1"
-ipv6: true
-mode: rule
-profile:
-  store-fake-ip: true
-  store-selected: true
-proxy-groups:
-- name: PROXY
-  type: select
-  include-all: true
-  lazy: true
-  expected-status: '204'
-  timeout: 5000
-  url: http://www.google.com/generate_204
-  proxies:
-  - __ALL_PROXIES__
-  - DIRECT
-rules:
-- DOMAIN,dns.alidns.com,DIRECT
-- DOMAIN,doh.pub,DIRECT
-- DOMAIN-SUFFIX,localhost,DIRECT
-- DOMAIN-SUFFIX,lan,DIRECT
-- DOMAIN-SUFFIX,local,DIRECT
-- DOMAIN-SUFFIX,localdomain,DIRECT
-- DOMAIN-SUFFIX,internal,DIRECT
-- DOMAIN-SUFFIX,home.arpa,DIRECT
-- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
-- IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
-- IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
-- IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
-- IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
-- IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
-- IP-CIDR,224.0.0.0/4,DIRECT,no-resolve
-- IP-CIDR,255.255.255.255/32,DIRECT,no-resolve
-- IP-CIDR6,::1/128,DIRECT,no-resolve
-- IP-CIDR6,fc00::/7,DIRECT,no-resolve
-- IP-CIDR6,fe80::/10,DIRECT,no-resolve
-- IP-CIDR6,ff00::/8,DIRECT,no-resolve
-- DOMAIN-SUFFIX,msftncsi.com,DIRECT
-- DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
-- DOMAIN,captive.apple.com,DIRECT
-- DOMAIN,detectportal.firefox.com,DIRECT
-- DOMAIN,network-test.debian.org,DIRECT
-- GEOSITE,category-ads-all,REJECT
-- GEOSITE,google,PROXY
-- GEOSITE,apple,DIRECT
-- GEOSITE,cn,DIRECT
-- GEOSITE,geolocation-!cn,PROXY
-- GEOIP,private,DIRECT
-- GEOIP,CN,DIRECT
-- MATCH,PROXY
-tcp-concurrent: true
-tun:
-  mtu: 1280
-  stack: mixed
-unified-delay: true
-"""
+DEFAULT_SUB_OVERRIDE = Path(__file__).with_name("default-sub.yaml").read_text()
 
 
 def override_file(d):
@@ -4291,7 +4170,7 @@ def merge_mihomo_override(proxies, override_text):
     non_empty_manual = [
         ln for ln in manual_lines if ln.strip() and not ln.strip().startswith("#")
     ]
-    indent = 0
+    indent = 2 if tpl == DEFAULT_SUB_OVERRIDE else 0
     if non_empty_manual:
         first = re.match(r"^( *)-(?:\s|$)", non_empty_manual[0])
         require(first, tr("Use one top-level proxies: block list in sub-override.yaml."))
@@ -4326,6 +4205,10 @@ def merge_mihomo_override(proxies, override_text):
         m = re.match(r"^(\s*)-\s+['\"]?__ALL_PROXIES__['\"]?\s*$", line)
         if in_groups and m:
             indent = m.group(1)
+            # An empty url-test list is rejected by some clients. Keep the
+            # generated profile valid while the last node is being replaced.
+            if not names and expanded and expanded[-1].strip() == "proxies:":
+                expanded.append(f"{indent}- DIRECT")
             for nm in names:
                 expanded.append(f"{indent}- {_yaml_scalar(nm)}")
         else:
@@ -4393,7 +4276,7 @@ def ensure_sub_watcher(d):
         )
 
 
-def remove_sub_watcher():
+def remove_sub_watcher(*, strict=False):
     if not system.systemd:
         return
     svc_file = Path("/etc/systemd/system/r443-sub.service")
@@ -4411,6 +4294,8 @@ def remove_sub_watcher():
         if removed:
             system.reload()
     except (OSError, RuntimeError, sp.TimeoutExpired):
+        if strict:
+            raise
         # Feed revocation always takes precedence over watcher cleanup.
         warn(tr("Check the r443-sub.path and r443-sub.service units."))
 
@@ -4483,28 +4368,6 @@ def edit_sub_override():
 
 def peers_file(d):
     return d / "peers.txt"
-
-
-def _legacy_peers(d):
-    # Only a complete legacy Base64 feed can reconstruct missing peer state.
-    # Never replace a YAML feed with local-only data on a failed recovery.
-    raw = b"".join(primary_file(d).read_bytes().split())
-    local_eps = {endpoint(u) for u in local_links(d)}
-    try:
-        lines = [
-            line.strip()
-            for line in base64.b64decode(raw, validate=True).decode().splitlines()
-            if line.strip()
-        ]
-        return [u for u in lines if endpoint(u) not in local_eps]
-    except (ValueError, RuntimeError):
-        raise RuntimeError(
-            tr("Cannot recover peers. Restore peers.txt before rebuilding the subscription.")
-        ) from None
-
-
-def encode(links):
-    return base64.b64encode(("\n".join(links) + ("\n" if links else "")).encode())
 
 
 def subscription_groups(d):
@@ -4636,6 +4499,7 @@ def promote(d):
         not _private_sub_file(pf) or not pf.read_bytes().strip(),
         tr("A previous peers.txt exists. Back it up and move it before promotion."),
     )
+    require(feed_dir(d).is_dir(), tr("Unexpected subscription directory contents. Operation stopped."))
     _publish_feed(d, [], feed_dir(d) / ("sub-" + secrets.token_hex(32)))
     ensure_sub_watcher(d)
 
@@ -4712,7 +4576,7 @@ def peers_of(d):
     pf = peers_file(d)
     if _private_sub_file(pf):
         return [line.strip() for line in pf.read_text().splitlines() if line.strip()]
-    return _legacy_peers(d)
+    raise RuntimeError(tr("Missing private subscription data. Restore peers.txt before rebuilding the subscription."))
 
 
 def add_peer(d, uri):
@@ -4776,28 +4640,6 @@ def reload_node(*, previous=None):
             sync_firewall()
         finally:
             restore_services(*previous)
-
-
-def keep_issuer(d):
-    # Carry the existing R4-managed ACME issuer across protocol changes.
-    previous = root / "Caddyfile"
-    if not previous.is_file():
-        return False
-    match = re.search(
-        r"(?m)^        issuer acme https://acme\.zerossl\.com/v2/DV90 \{\n            email [A-Za-z0-9_+.-]+@[A-Za-z0-9.-]+$",
-        previous.read_text(),
-    )
-    if not match:
-        return False
-    path = d / "Caddyfile"
-    body = path.read_text()
-    count = 1 + len(xhttp_tls_ports(body))
-    require(
-        body.partition(PANEL_MARKER)[0].partition(SITES_MARKER)[0].count("        issuer acme {") == count,
-        tr("Could not preserve the previous certificate settings. Operation stopped."),
-    )
-    path.write_text(body.replace("        issuer acme {", match[0], count))
-    return True
 
 
 def retarget(items, old, new):
@@ -4958,7 +4800,7 @@ def checked_listener(c, raw, others):
     kind = profile(c)
     port = protocol_port(kind, raw, others, udp=ss_udp(c))
     if kind == "hy2":
-        parse_hop_range(c.get("ports", ""), listen_port=port, stored=True)
+        parse_hop_range(c.get("ports", ""), listen_port=port)
     if port == 443:
         # All XHTTP backends are checked together while staging the routes.
         if kind != "xhttp":
@@ -5041,20 +4883,10 @@ def change_protocol(
     with phase(1, 4, "Check the requested change and port assignments"):
         domain = domain_of(root)
         current = pairs(root)
-        legacy_tls = any(profile(c) == "xhttp" and ib["streamSettings"].get("security") == "tls"
-                         for c, ib in current)
         reusable_xhttp = {ib["port"] for c, ib in current
                           if profile(c) == "xhttp" and ib.get("listen") == "127.0.0.1"}
-        upgraded = []
         if refresh:
-            require(mode is None and index is None and edit is None and not new_domain,
-                    tr("Invalid selection."))
-            for i, (c, ib) in enumerate(current, 1):
-                if enable_vision(c, ib):
-                    upgraded.append(i)
-            if upgraded:
-                field("Enable XTLS Vision", ", ".join(f"#{i}" for i in upgraded))
-                say("Update the affected client links after the checks pass.")
+            require(mode is None and index is None and edit is None and not new_domain, tr("Invalid selection."))
         if new_domain:
             new_domain = endpoint_host(new_domain)
             retarget(current, domain, new_domain)
@@ -5146,7 +4978,6 @@ def change_protocol(
                 domain,
                 root / "xray",
                 current,
-                isolated=(root / "subscriptions").is_dir() or not was_web,
                 web=need_web,
                 panels=apps.active(root),
                 build_home=not (root / "www").is_dir(),
@@ -5157,8 +4988,6 @@ def change_protocol(
                 if adding_web and not caddy.is_file():
                     fetch_caddy(d)
                     caddy = d / "caddy"
-                if not new_domain:
-                    keep_issuer(d)
                 prepare_caddy(d, caddy)
             rust_files = stage_shadowsocks(d, clients(d))
             if (guard / "enabled").exists():
@@ -5227,8 +5056,8 @@ def change_protocol(
                             and current_file.is_file() and current_file.read_bytes() == expected):
                         paths[current_file] = (new_site[rel], 0o644, None)
         if was_web != need_web and netunit.is_file() and not netunit.is_symlink():
-            if netunit.read_text() == cake_unit(was_web):
-                paths[netunit] = (cake_unit(need_web).encode(), unit_mode, None)
+            if netunit.read_text() == network_unit(was_web):
+                paths[netunit] = (network_unit(need_web).encode(), unit_mode, None)
 
         removed = [web_unit, *web_files] if removing_web else []
         tracked = [*paths, root / "xray.json", *removed, *(root / name for name in rust_files)]
@@ -5285,7 +5114,7 @@ def change_protocol(
                 if system.id == "alpine":
                     old_clients = clients(root)
                     old_openrc = (
-                        "r443web" if legacy_tls else xray_user(old_clients),
+                        xray_user(old_clients),
                         not needs_shadowsocks(old_clients) and has_reality_443(old_clients),
                     )
                     restrict_openrc_binary(root / "xray", user, not rust_files and has_reality_443(clients(d)))
@@ -5356,13 +5185,8 @@ def change_protocol(
             raise
     ok("Changes applied and checked.")
     summary(root, bool(new_domain))
-    if upgraded:
-        ok("XTLS Vision enabled. Refresh subscriptions or reimport the affected links.")
-        if not primary:
-            say("If a primary stores this node, replace its old link with 9 → 9 there.")
 
 
-DEFAULT = {"enc": 2053, "ss2022": 0, "socks5": 0}
 LABELS = {
     "x25519": "VLESS + TCP + REALITY · X25519",
     "mlkem": "VLESS + TCP + REALITY · ML-KEM-768",
@@ -5373,6 +5197,7 @@ LABELS = {
     "socks5": "SOCKS5",
     "xhttp": "VLESS + XHTTP · TLS",
     "enc": "VLESS + ENC",
+    "ws-enc": "VLESS + ENC + WS",
 }
 
 
@@ -5403,7 +5228,7 @@ def facts(d):
         ),
     ]
     if needs_shadowsocks(items) and (d / "ss_runtime.py").is_file():
-        details.append(("Shadowsocks", "shadowsocks-rust " + SS_VERSION))
+        details.append(("Shadowsocks", "shadowsocks-rust " + ss_receipt(d).get("version", "?")))
     if d == root:
         details.extend(
             [
@@ -5422,10 +5247,6 @@ def facts(d):
     table(("Field", "Value"), details)
     if d == root and web_enabled(d):
         show_renewal(d)
-        legacy = {str(c["port"]) for c in items if profile(c) == "xhttp" and c["port"] != 443}
-        if legacy and (d / "Caddyfile").is_file() and not (d / "Caddyfile").is_symlink():
-            if legacy - xhttp_tls_ports((d / "Caddyfile").read_text()):
-                warn("Run r4 refresh to serve renewed certificates on old high-port XHTTP + TLS listeners.")
     elif d == root and projects.standalone():
         show_renewal(projects.base)
     apps.details(d)
@@ -5453,8 +5274,6 @@ def facts(d):
         # Keep long IPv6 endpoints and hop ranges out of the main table.
         extras = []
         for i, c in enumerate(items, 1):
-            if supports_vision(c) and not vision_enabled(c):
-                extras.append((i, "XTLS Vision", "Run r4 refresh to enable Vision"))
             if c.get("r4-source"):
                 extras.append((i, "Allowed source", c["r4-source"]))
             if c.get("ports") and profile(c) == "hy2":
@@ -5560,10 +5379,26 @@ def exit_value(raw):
         raise RuntimeError(tr("Enter a valid SS or SS2022 link without plugins.")) from None
 
 
-def tuning_choice(raw):
-    key = raw.lower()
-    require(key in ("", "n", "y", "1", "2", "0"), tr("Choose 1 or 2, or press Enter to skip."))
-    return {"1": "cake", "2": "fq", "y": "cake"}.get(key)
+def install_tuning_choice():
+    # The wizard is read-only until installation starts. A kernel change
+    # is always a separate, deliberate action after the node is healthy.
+    info = recommend() or {}
+    if not info.get("bbr3") or not info.get("safe") or info.get("managed"):
+        return None
+    allow_fq = fq_memory_ok(info)
+    label = ("BBRv3 and TCP · 1 CAKE / 8 MiB · 2 fq / 32 MiB · Enter to skip" if allow_fq else
+             "BBRv3 and TCP · 1 CAKE / 8 MiB · Enter to skip")
+    if not allow_fq:
+        say("The fq preset requires 512 MiB total and 128 MiB available RAM.")
+
+    def parse(raw):
+        key = raw.lower()
+        if not allow_fq:
+            require(key in ("", "n", "y", "1", "0"), tr("Choose 1 or press Enter to skip."))
+        require(key in ("", "n", "y", "1", "2", "0"), tr("Choose 1 or 2, or press Enter to skip."))
+        return {"1": "cake", "2": "fq", "y": "cake"}.get(key)
+
+    return prompt_value(label, parse)
 
 
 def choose(title, options, sections=None, subtitle="", *, reserved_rows=0):
@@ -5640,11 +5475,12 @@ def select_protocol():
                 "4": "HY2 · UDP, optional port hopping",
                 "5": "SS2022 · Rust · TCP/UDP",
                 "6": "SOCKS5 · TCP, no transport encryption",
+                "7": "VLESS · ENC + WS + Vision",
                 "0": "Back",
             },
         )
         if v not in ("1", "2"):
-            return {"3": "enc", "4": "hy2", "5": "ss2022", "6": "socks5"}.get(v)
+            return {"3": "enc", "4": "hy2", "5": "ss2022", "6": "socks5", "7": "ws-enc"}.get(v)
         auth = choose(
             "ENC authentication",
             {
@@ -5707,12 +5543,7 @@ def wizard():
             options["monitor"] = target
     tuning = None
     if mode != "hy2" and os.environ.get("REALITY443_NO_TUNE") != "1":
-        if sys.platform.startswith("linux"):
-            recommend()
-        tuning = prompt_value(
-            "Tuning after checks · 1 CAKE / 8 MiB · 2 fq / 32 MiB · Enter to skip",
-            tuning_choice,
-        )
+        tuning = install_tuning_choice()
     banner(tr("Setup summary"))
     field(tr("Role"), tr("Primary") if role == "1" else tr("Secondary"), "purple")
     field(tr("Protocol"), LABELS[mode])
@@ -5750,7 +5581,7 @@ def wizard():
         field("Primary Komari", options["monitor"][0])
     field(
         tr("Tuning"),
-        ("BBR + fq / 32 MiB" if tuning == "fq" else "BBR + CAKE / 8 MiB")
+        ("BBRv3 + fq / 32 MiB" if tuning == "fq" else "BBRv3 + CAKE / 8 MiB")
         if tuning
         else tr("Skip"),
     )
@@ -5768,6 +5599,8 @@ def switch():
         )
         if apps.active(root):
             say("Panel services will stop. Their local data is retained.")
+        if choose("Demote and revoke subscription", {"1": "Revoke the subscription and remove all secondary links", "0": "Back"}) != "1":
+            return BACK
         demote(root)
         ok(tr("Now secondary. The old subscription URL has expired."))
     else:
@@ -5828,7 +5661,7 @@ def _peer_rows(peers):
             addr, port, net = endpoint(uri)
             rows.append((n, addr, port, net.upper()))
         except (RuntimeError, ValueError):
-            # Keep older or manually edited invalid links removable by number.
+            # Allow invalid manual entries to be removed by number.
             rows.append((n, tr("Invalid link"), "-", "-"))
     return rows
 
@@ -5987,6 +5820,8 @@ def protocol_options(mode, existing=None):
             tr("HY2 port-hopping range (start-end, - to disable), default {hop}").format(hop=default_hop),
             lambda raw: protocol_hops(raw or default_hop, port, existing),
         )
+    if mode == "ws-enc":
+        say("WebSocket with VLESS Encryption, high TCP port, no TLS")
     if mode == "socks5":
         warn(
             tr(
@@ -6064,8 +5899,6 @@ def set_protocol_relay(index, relay_host="", relay_port=None):
 
 
 def save_client_exports(items):
-    # Read legacy peers before the old links change, so those local links
-    # cannot be mistaken for secondary nodes during migration.
     primary = feed(root)
     peers = peers_of(root) if primary else []
     links = [link_for(c) for c in items]
@@ -6143,8 +5976,9 @@ def protocol_menu():
             ("TCP + REALITY", tr("Vision + ENC + own-site REALITY, auto HTTPS port")),
             ("XHTTP + REALITY", tr("Vision + ENC + XHTTP, auto HTTPS port")),
             ("VLESS + ENC", tr("Vision + X25519, high TCP port, no domain (NAT / IX)")),
+            ("VLESS + ENC + WS", tr("WebSocket with VLESS Encryption, high TCP port, no TLS")),
             ("HY2", tr("QUIC, 60 s UDP idle timeout, high random port + port hopping")),
-            ("SS2022", f"shadowsocks-rust {SS_VERSION} · " + tr("AES-128-GCM, random high TCP and UDP port")),
+            ("SS2022", "shadowsocks-rust · " + tr("AES-128-GCM, random high TCP and UDP port")),
             ("SOCKS5", tr("Random high TCP port, optional source filter")),
         ]:
             field(name, details)
@@ -6667,7 +6501,7 @@ def hy2_hop_ruleset(cs):
     seen = []
     for c in cs or []:
         if profile(c) == "hy2" and c.get("ports"):
-            hop = parse_hop_range(c["ports"], listen_port=c["port"], stored=True)
+            hop = parse_hop_range(c["ports"], listen_port=c["port"])
             if hop:
                 bounds = _hop_bounds(hop)
                 require(
@@ -6771,7 +6605,7 @@ def sync_hy2_hop():
             created = True
             system.reload()
         if not system.enabled("r4-hy2-hop"):
-            sub(system.boot("r4-hy2-hop", True))
+            lifecycle.enable("r4-hy2-hop")
             enabled = True
         nft_apply(data, hf)
     except BaseException:
@@ -6983,29 +6817,20 @@ def ban_status():
         table(("Protection", "State"), [("R4 SSH jail", "Off")])
         return
     try:
-        state = json.loads(path.read_text())
-        if "allowlist" in state:
-            state = _ban_state()
-            require(jail.is_file(), tr(BAN_ERROR))
-            verify_ban(state)
+        state = _ban_state()
+        require(jail.is_file(), tr(BAN_ERROR))
+        verify_ban(state)
         section = state["section"]
-        if section not in ("r4-sshd", "sshd"):
-            raise ValueError
         counts, ips = ban_details(sub(["fail2ban-client", "status", section]))
     except (KeyError, TypeError, OSError, sp.TimeoutExpired, RuntimeError, ValueError):
         table(("Configuration", "Live data"), [("Saved", "Unavailable")])
         warn("Could not read the SSH jail. Check Fail2ban and its service.")
         return
-    managed = "allowlist" in state
     table(
         ("SSH jail", "Status", "Threshold", "Ban time"),
-        [(section, "Active", BAN_WINDOW if managed else "6 failures in 10 min",
-          "Permanent" if managed else "1 hour")],
+        [(section, "Active", BAN_WINDOW, "Permanent")],
     )
-    if managed:
-        show_allowlist(state["allowlist"])
-    else:
-        warn("Use option 3 to upgrade the previous SSH policy.")
+    show_allowlist(state["allowlist"])
     table(
         ("Metric", "Current", "Total"),
         [
@@ -7084,7 +6909,7 @@ def start_guard():
                 atomic(guard / "input.nft", data.encode())
                 text(guard / "enabled", "1")
                 system.reload()
-                sub(system.boot("r4-guard", True))
+                lifecycle.enable("r4-guard")
                 if new != old:
                     atomic(guard / "manual.json", json.dumps(sorted(new)).encode())
             except BaseException:
@@ -7292,16 +7117,6 @@ def protect(allowlist=None):
             ["grep", "-P", "r4"], input=b"r4\n", capture_output=True, timeout=5
         ).returncode:
             system.install("ban")
-    if not system.systemd and not Path("/var/log/messages").exists():
-        if not Path("/dev/log").exists() and system.exists("syslog"):
-            require(rc("syslog", "start") == 0, tr("Enable syslog before continuing."))
-        if Path("/dev/log").is_socket() and shutil.which("logger"):
-            sub(["logger", "-t", "r4", "Checking SSH log availability"])
-            for _ in range(10):
-                if Path("/var/log/messages").exists():
-                    break
-                time.sleep(0.1)
-        require(Path("/var/log/messages").exists(), tr("Enable syslog before continuing."))
     # Configure the distro SSH jail in a reversible drop-in. A second copy
     # would still ban allowlisted users under the distribution's defaults.
     state["section"] = "sshd"
@@ -7311,7 +7126,7 @@ def protect(allowlist=None):
     path = guard / "ban.json"
     was_running = rc("fail2ban", "status", True) == 0
     was_enabled = system.enabled("fail2ban") if previous else state["boot"]
-    with contextlib.ExitStack() as stack:
+    with lifecycle.ssh_logger(state), contextlib.ExitStack() as stack:
         backups = _stage_node_backups([jail, path], stack)
         touched = False
         try:
@@ -7346,7 +7161,7 @@ def protect(allowlist=None):
             sub(["fail2ban-client", "status", "sshd"])
             verify_ban(state)
             if not system.enabled("fail2ban"):
-                sub(system.boot("fail2ban", True))
+                lifecycle.enable("fail2ban")
             database = sub(["fail2ban-client", "get", "dbfile"]).lower()
             if "disabled" in database or ":memory:" in database:
                 warn("Fail2ban persistence is disabled. Bans may be lost on restart.")
@@ -7386,8 +7201,9 @@ def _ban_state():
     state = json.loads(before.read_text())
     require(
         isinstance(state, dict) and isinstance(state.get("running"), bool) and isinstance(state.get("boot"), bool)
-        and state.get("section", "sshd") in ("sshd", "r4-sshd")
-        and isinstance(state.get("allowlist", []), list)
+        and state.get("section") == "sshd"
+        and all(type(state.get(k, False)) is bool for k in ("syslog_started", "syslog_boot"))
+        and isinstance(state.get("allowlist"), list)
         and all(isinstance(s, str) and allow_network(s) == s for s in state.get("allowlist", [])),
         reason,
     )
@@ -7396,7 +7212,7 @@ def _ban_state():
         body = jail.read_bytes()
         require(
             body.startswith(b"# R4 ssh protection\n")
-            and ("jail_sha256" not in state or state["jail_sha256"] == hashlib.sha256(body).hexdigest()),
+            and state.get("jail_sha256") == hashlib.sha256(body).hexdigest(),
             reason,
         )
     return state
@@ -7428,6 +7244,7 @@ def unprotect():
             if jail in backups:
                 os.replace(backups[jail], jail)
             raise
+        lifecycle.restore_logger(state)
         (guard / "ban.json").unlink()
     shield.follow_ssh(state["running"])
     table(
@@ -7522,7 +7339,7 @@ def allowlist_menu():
 def unban_menu():
     state = _ban_state()
     require(state is not None, tr("Use option 3 to set the initial SSH allowlist."))
-    section = state.get("section", "sshd")
+    section = state["section"]
     ips = banned_ips(section)
     if not ips:
         return ok("No active SSH bans.")
@@ -7724,19 +7541,7 @@ def provision_relay():
         relay.parent.chmod(0o755)
     with tempfile.TemporaryDirectory(dir=relay.parent) as tmp:
         d = Path(tmp)
-        download(
-            "https://github.com/zhboner/realm/releases/download/v2.9.6/realm-"
-            + arch
-            + "-unknown-linux-musl.tar.gz",
-            REALM_HASH[arch],
-            d / "realm.tar.gz",
-        )
-        with tarfile.open(d / "realm.tar.gz") as a:
-            member = next(m for m in a if m.isfile() and Path(m.name).name == "realm")
-            with a.extractfile(member) as f, (d / "realm").open("xb") as out:
-                shutil.copyfileobj(f, out)
-        (d / "realm").chmod(0o755)
-        sub([d / "realm", "-v"])
+        releases.install("realm", d)
         sub(system.group("r4relay"))
         made_user = made_dir = made_unit = False
         try:
@@ -7781,6 +7586,8 @@ def _suspend_node():
             text(marker, "")
         sync_firewall()
         yield
+        if feed(root):
+            remove_sub_watcher()
     except BaseException:
         if not stopped:
             marker.unlink(missing_ok=True)
@@ -7845,7 +7652,7 @@ def relay_start(routes):
             break
     else:
         raise RuntimeError(tr("Realm could not bind all ports for ") + missing)
-    sub(system.boot("r4-relay", True))
+    lifecycle.enable("r4-relay")
     (relay / "active").touch(mode=0o600)
     sync_firewall()
 
@@ -7863,7 +7670,6 @@ def enter_relay(routes):
     with phase(2, 3, "Prepare Realm"):
         provision_relay()
     previous = relay_records()
-    primary = node_ready() and feed(root)
     paths = [relay / "routes.json", relay / "realm.json"]
     if (guard / "manual.json").is_file():
         paths.append(guard / "manual.json")
@@ -7879,12 +7685,10 @@ def enter_relay(routes):
                 atomic(paths[1], json.dumps(conf).encode(), 0o640, "r4relay")
                 say(tr("Checking Realm listeners and firewall rules."))
                 relay_start(routes)
-            # Keep tuning and subscriptions intact until Realm has actually
-            # bound every requested listener and installed the new rules.
+            # A relay is a temporary suspension, not a role change. Keep
+            # the private peer list and the exact URL while Caddy is down.
             if was_node:
                 disable_net()
-            if primary:
-                demote(root)
         except BaseException:
             warn(tr("Relay activation failed. Restoring the previous mode."))
             with contextlib.ExitStack() as undo:
@@ -7982,7 +7786,8 @@ def relay_menu():
         if has_node and not active:
             if not stopped:
                 warn(tr("Applying routes stops the node and undoes R4 network tuning."))
-            warn(tr("On a primary, applying routes revokes the subscription and removes all peer links."))
+            if feed(root):
+                say("Primary panels and subscriptions pause during relay mode. The role and links are preserved.")
         pending = routes != original
         if pending:
             say(tr("Pending changes. Choose 3 to apply or 0 to discard."))
@@ -8058,12 +7863,21 @@ def remove_user(name):
         sub(system.remove(name, True))
 
 
+def owned_core_unit(path):
+    if not path.is_file() or path.is_symlink():
+        return False
+    prefix = "# Managed by Reality443\n" if system.systemd else '#!/sbin/openrc-run\ndescription="Reality443 '
+    return path.read_text(errors="replace").startswith(prefix)
+
+
 def _check_uninstall():
     # Validate every installation before stopping even the first service.
     reason = tr("Unrecognized service files. Removal stopped.")
     require(not root.is_symlink() and (not root.exists() or node_ready()), reason)
     projects.uninstall_check()
-    installed_units = [u for u in core_units(root) if system.exists(u)]
+    installed_units = [u for u in core_units(root) if node_ready() and system.exists(u)]
+    if node_ready() and "r443-web" not in installed_units and owned_core_unit(system.path("r443-web")):
+        installed_units.append("r443-web")
     if node_ready():
         for group in ("panels", "monitor"):
             apps.check_ownership(group)
@@ -8071,16 +7885,7 @@ def _check_uninstall():
         require(
             not (root / "domain").is_symlink()
             and "r443-xray" in installed_units
-            and all(
-                system.path(u).is_file() and not system.path(u).is_symlink()
-                and system.path(u).read_text()
-                .startswith(
-                    "# Managed by Reality443\n"
-                    if system.systemd
-                    else '#!/sbin/openrc-run\ndescription="Reality443 '
-                )
-                for u in installed_units
-            ),
+            and all(owned_core_unit(system.path(u)) for u in installed_units),
             reason,
         )
     if os.path.lexists(relay):
@@ -8094,29 +7899,51 @@ def _check_uninstall():
             tr("Unrecognized firewall service. Existing rules were preserved."),
         )
         require(
-            all(p.name in ("managed", "enabled", "input.nft", "ban.json", "manual.json", "website.json", "site-action.py") and p.is_file()
+            all(p.name in ("managed", "enabled", "input.nft", "ban.json", "manual.json", "website.json", "site-action.py") and p.is_file() and not p.is_symlink()
                 for p in guard.iterdir()),
             tr("The security directory is not managed by R4."),
         )
     return installed_units
 
 
-def uninstall():
+def uninstall_warning(folders):
+    if (root / "panels").exists():
+        warn("Uninstalling deletes both panels and their databases. Back up panel data first.")
+    if folders:
+        warn("These managed project folders and all their contents will be permanently deleted.")
+        for path in sorted(folders):
+            field("Folder", path, "amber")
+    warn("Removing credentials, subscriptions, site, certificates, Realm and R4 files. Restoring prior network settings.")
+    warn("Shared packages, system logs and other apps are preserved.")
+
+
+def uninstall(*, approved=None):
     banner(tr("Uninstall R4"))
     with phase(1, 3, "Verify ownership of managed files"):
         installed_units = _check_uninstall()
-    warn(
-        tr(
-            "Removing credentials, subscriptions, site, certificates, Realm and R4 files. Restoring prior network settings."
-        )
-    )
-    warn(tr("Shared packages, system logs and other apps are preserved."))
-    if (root / "panels").exists():
-        warn("Uninstalling deletes both panels and their databases. Back up panel data first.")
+        folders = projects.purge_folders()
+        if approved is not None:
+            require(folders == approved, tr("Projects changed. Reopen the menu and try again."))
+        paths, service_names, users = lifecycle.removal_items(installed_units, folders)
+        unfinished = kernel.interrupted()
+        if unfinished and unfinished["gid"] is not None:
+            users.add(kernel.build_user)
+        kernel_info = kernel.load()
+        if kernel_info:
+            kernel.check_files(kernel_info)
+    if approved is None:
+        uninstall_warning(folders)
+        if folders and choose("Uninstall R4", {"1": "Remove R4 and its data now", "0": "Back"}) != "1":
+            return BACK
     with phase(2, 3, "Stop services and restore network settings"):
+        kernel.discard_work()
+        if kernel.remove() is False:
+            warn("R4 is still installed. Reboot into the distribution kernel and run r4 uninstall again.")
+            raise SystemExit(75)
         if node_ready():
             stop_node()
         clear_hy2_hop()
+        remove_sub_watcher(strict=True)
         if relay.exists():
             forget("r4-relay")
         if guard.exists():
@@ -8128,21 +7955,16 @@ def uninstall():
             (guard / "managed").unlink()
             guard.rmdir()
     with phase(3, 3, "Remove managed files and service accounts"):
-        projects.remove()
+        projects.remove(folders)
         Path("/run/r4-guard-pending").unlink(missing_ok=True)
-        for svc in ("r4-controller", "r4-controller-web", "r4-agent"):
-            uf = system.path(svc)
-            if uf.is_file() and not uf.is_symlink() and "Managed by Reality443" in uf.read_text(errors="replace")[:140]:
-                forget(svc)
-                uf.unlink()
+        if "r4-network" in service_names:
+            forget("r4-network")
+            netunit.unlink()
         if node_ready():
-            if netunit.is_file() and not netunit.is_symlink() and "Managed by Reality443" in netunit.read_text()[:140]:
-                forget("r443-cake")
-                netunit.unlink()
             for u in installed_units:
+                if u not in core_units(root):
+                    forget(u)
                 system.path(u).unlink(missing_ok=True)
-                (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
-                (Path("/run") / (u + ".pid")).unlink(missing_ok=True)
             # A previous transition to IP-only can leave a web log. Never
             # remove an unrelated log, even if it shares the old unit name.
             old_web_log = Path("/var/log/r443-web.log")
@@ -8160,8 +7982,10 @@ def uninstall():
             shutil.rmtree(relay)
             Path("/run/r4-relay.pid").unlink(missing_ok=True)
             remove_user("r4relay")
-        remove_sub_watcher()
+        lifecycle.remove_runtime_files(service_names)
+        lifecycle.remove_startup_links(service_names)
         system.reload()
+        lifecycle.audit_removal(paths, service_names, users)
         alias = Path("/usr/local/bin/r4")
         target = Path("/usr/local/bin/r443")
         managed_target = (
@@ -8176,6 +8000,7 @@ def uninstall():
         ):
             alias.unlink()
         if managed_target:
+            lifecycle.remove_bytecode(target)
             target.unlink()
         boot = Path("/root/r4-install.sh")
         if (
@@ -8210,8 +8035,6 @@ def site_info():
     show_renewal(root)
     if front_active() or (root / ".stopped").exists():
         warn(tr("The website is currently offline."))
-    if feed_dir(root) == root / "www":
-        warn(tr("This directory may contain sub-* files. Replace only the homepage."))
     say(
         tr(
             "Replace index.html or static assets. Allow file reads and directory traversal. No restart needed."
@@ -8300,6 +8123,16 @@ def site_menu():
 def action(name):
     global cmd
     cmd = name
+    if name == "update":
+        return releases.update()
+    if name in ("boot-check", "boot-repair"):
+        return lifecycle.report(name == "boot-repair", strict=True)
+    if name == "boot":
+        if lifecycle.report() or all(system.enabled(unit) for unit in lifecycle.wanted()):
+            return
+        if choose("Repair startup entries", {"1": "Restore missing startup entries", "0": "Back"}) == "1":
+            lifecycle.report(repair=True)
+        return
     if name == "uninstall":
         return uninstall()
     if name == "misc":
@@ -8326,6 +8159,13 @@ def action(name):
     if name == "install":
         return wizard()
     require((root / "domain").is_file(), tr("Install a node first."))
+    if name == "bbr3":
+        return kernel.menu()
+    if name == "network-boot":
+        require(not (root / ".stopped").exists(), tr("The node is stopped. Run r4 repair first."))
+        require(sp.run([sys.executable, "-I", "-c", netcode, "boot"]).returncode == 0,
+                tr("The saved BBRv3 profile could not be applied."))
+        return tcp("boot")
     if name == "panels":
         return apps.menu()
     if name == "links":
@@ -8363,6 +8203,7 @@ def action(name):
         pairs(root)
         gates(domain_of(root))
         if name == "check":
+            lifecycle.report(strict=True)
             if apps.start_agent(verify=True) is not False:
                 ok("All requested checks passed.")
         else:
@@ -8371,7 +8212,7 @@ def action(name):
                 warn("HY2 uses QUIC. TCP settings do not change its congestion control.")
             optimize("fq" if name == "tune-fq" else "cake")
     elif name == "untune":
-        if (root / "cake-before.json").is_file() or Path("/etc/r443-tcp-state.json").is_file():
+        if (root / "network.json").is_file() or (root / "tcp.json").is_file():
             with phase(1, 1, "Restore previous TCP and queue settings"):
                 disable_net()
         else:
@@ -8422,7 +8263,7 @@ def main_choices():
             entries["6"] = ("repair", "Start and verify services" if stopped else "Start services or resume issuance")
             if not stopped:
                 if items:
-                    entries["7"] = ("network", "Network tuning and rollback")
+                    entries["7"] = ("network", "BBRv3 and TCP tuning")
                 entries["8"] = ("stop", "Stop services and undo R4 tuning")
             if primary:
                 entries["9"] = ("peers", "Subscription and secondary links")
@@ -8458,6 +8299,8 @@ def main_choices():
     if "2" not in entries or entries["2"][0] != "help":
         entries["H"] = ("help", "Requirements and commands")
     entries["L"] = ("lang", "Language  ·  EN / ZH / RU")
+    entries["B"] = ("boot", "Check or repair automatic startup")
+    entries["V"] = ("update", "Update the R4 manager")
     entries["U"] = ("uninstall", "Uninstall and restore the network")
     entries["0"] = ("quit", "Exit")
     return entries, sections, subtitle
@@ -8468,18 +8311,19 @@ def network_menu():
     choice = choose(
         "Network tuning",
         {
-            "1": "Preview BBR + CAKE",
-            "2": "Apply BBR + CAKE",
-            "3": "Preview BBR + fq",
-            "4": "Apply BBR + fq",
+            "1": "Preview BBRv3 + CAKE",
+            "2": "Apply BBRv3 + CAKE",
+            "3": "Preview BBRv3 + fq",
+            "4": "Apply BBRv3 + fq",
             "5": "Network and TCP status",
             "6": "Undo R4 tuning",
+            "7": "BBRv3 kernel",
             "0": "Back",
         },
         {"1": "CAKE · 8 MiB", "3": "fq · 32 MiB", "5": "Maintenance"},
     )
     return {"1": "tcp-plan", "2": "tune", "3": "tcp-plan-fq", "4": "tune-fq",
-            "5": "tcp-status", "6": "untune"}.get(choice)
+            "5": "tcp-status", "6": "untune", "7": "bbr3"}.get(choice)
 
 
 BACK = object()
@@ -8526,12 +8370,12 @@ def node_menu(entries, sections, subtitle):
     short = {
         "export": "Local link", "role": "Revoke subscription" if "9" in entries else "Promote to primary",
         "protocol": "Protocols", "check": "Run checks", "diagnose": "Diagnostics", "repair": "Start or repair",
-        "network": "Network tuning", "stop": "Stop node", "peers": "Subscriptions",
+        "network": "BBRv3 / TCP", "stop": "Stop node", "peers": "Subscriptions",
         "panels": "Panels and Agent", "links": "Copy full links", "status": "Node overview",
         "domain": "Change address", "site": "Website", "link-ip": "XHTTP IPv4 test",
         "refresh": "Rebuild and restart", "relay": "Realm relay", "security": "Security",
         "help": "Help", "lang": "Language", "uninstall": "Uninstall", "quit": "Exit",
-        "misc": "Miscellaneous",
+        "misc": "Miscellaneous", "update": "Update R4", "boot": "Auto-start",
     }
     version = "v" + VERSION
     for i, part in enumerate(wrap_cells(subtitle, width - prefix_width - 2)):
@@ -8583,13 +8427,13 @@ def menu():
                 if not name:
                     continue
             elif name == "uninstall":
-                if (root / "panels").exists():
-                    warn("Uninstalling deletes both panels and their databases. Back up panel data first.")
-                if projects.active():
-                    warn("Project hosting will stop. Files under /home will remain.")
-                warn("Removing credentials, subscriptions, site, certificates, Realm and R4 files. Restoring prior network settings.")
+                folders = projects.purge_folders()
+                uninstall_warning(folders)
                 if choose("Uninstall R4", {"1": "Remove R4 and its data now", "0": "Back"}) != "1":
                     continue
+                with locked():
+                    uninstall(approved=folders)
+                return
             result = None
             if name == "help":
                 help_text()
@@ -8600,6 +8444,8 @@ def menu():
             else:
                 with locked():
                     result = action(name)
+            if name == "update" and result is True:
+                os.execv(sys.executable, [sys.executable, "-I", str(releases.manager_path)])
             if result is not BACK:
                 ask(tr("Press Enter for the main menu"))
         except Cancelled:
@@ -8632,6 +8478,9 @@ def help_text():
             ("r4 security", tr("Firewall, Fail2ban and website limits")),
             ("r4 web-guard", "Website traffic protection"),
             ("r4 misc", "Miscellaneous · Caddy projects"),
+            ("r4 boot-check", "Check automatic startup"),
+            ("r4 boot-repair", "Restore missing startup entries"),
+            ("r4 update", "Update the R4 manager"),
             ("r4 uninstall", tr("Uninstall")),
             ("r4 install", tr("Setup wizard")),
             ("r4 panels", "Panels, links and monitoring"),
@@ -8660,9 +8509,10 @@ def help_text():
             ("r4 recommend [Mbps RTT-ms]", tr("Read-only tuning advice")),
             ("r4 tcp-plan", tr("Preview settings")),
             ("r4 tcp-plan-fq", "Preview 32 MiB TCP settings"),
+            ("r4 bbr3", "BBRv3 kernel"),
             ("r4 tcp-status", "Network and TCP status"),
-            ("r4 tune", "BBR + CAKE / 8 MiB"),
-            ("r4 tune-fq", "BBR + fq / 32 MiB"),
+            ("r4 tune", "BBRv3 + CAKE / 8 MiB"),
+            ("r4 tune-fq", "BBRv3 + fq / 32 MiB"),
             ("r4 untune", tr("Undo tuning")),
         ],
     )
@@ -8712,6 +8562,11 @@ def main(args):
         return help_text()
     if name == "recommend":
         return recommend(args[1:])
+    if os.path.lexists(root) and name != "generate":
+        marker = root / "managed"
+        require(not root.is_symlink() and root.is_dir() and not marker.is_symlink()
+                and marker.is_file() and marker.read_bytes() == b"reality443-node-v2\n",
+                tr("This directory does not contain a verified R4 v2 installation. Nothing was changed."))
     if name == "generate" and len(args) == 5:
         domain = host(args[1])
         d = Path(args[2]).resolve()

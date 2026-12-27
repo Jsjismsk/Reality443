@@ -96,9 +96,13 @@ class Renewal(unittest.TestCase):
                 issuer["challenges"]["http"] = {"disabled": True}
             self.assertEqual(m.renewal_hosts(config), set())
 
-    def test_preexisting_implicit_renewal_is_recognized(self):
+    def test_renewal_requires_explicit_automation_for_every_host(self):
         self.source.write_text(self.source.read_text().replace(":8443", ""))
-        self.load(adapted(False))
+        cfg = adapted(False)
+        self.load(cfg)
+        self.assertFalse(m.renewal_status(self.base)[0])
+        cfg["apps"]["tls"]["certificates"] = {"automate": HOSTS}
+        self.load(cfg)
         self.assertEqual(m.renewal_status(self.base), (True, "Enabled · Caddy · 3 domains"))
         m.rc.assert_called_with("r443-web", "status")
         m.show_renewal(self.base, verify=True)
@@ -123,7 +127,9 @@ class Renewal(unittest.TestCase):
         self.assertNotIn("Enabled", self.output.getvalue())
 
     def test_standalone_projects_check_the_matching_caddy_unit(self):
-        self.load(adapted(False))
+        cfg = adapted(False)
+        cfg["apps"]["tls"]["certificates"] = {"automate": HOSTS}
+        self.load(cfg)
         with patch.object(m, "root", self.base / "other"):
             m.show_renewal(self.base, verify=True)
         m.rc.assert_called_with("r4-sites", "status")
@@ -148,15 +154,12 @@ class Renewal(unittest.TestCase):
                                  "notAfter": stamp(expiry)}, "Website")
                 self.assertEqual(alert.called, expected)
 
-    def test_high_xhttp_migration_keeps_uri_and_avoids_in_use_local_ports(self):
+    def test_high_xhttp_rebuild_keeps_uri_and_avoids_in_use_local_ports(self):
         self.mock(m, "check_core")
         self.mock(m, "bind_address", return_value="::")
         self.mock(m, "check_port", side_effect=[RuntimeError("busy"), None])
         domain = HOSTS[0]
         c, inbound = m.make_pair(domain, "xray", "xhttp", port=2083)
-        # Simulate a pre-1.8 TLS listener.
-        inbound.update(listen="::", port=2083)
-        inbound["streamSettings"].update(security="tls", tlsSettings=m.site_tls(domain, "h2"))
         m.atomic(self.base / "client.yaml", json.dumps({"proxies": [c]}).encode())
         m.atomic(self.base / "xray.json", json.dumps({"inbounds": [inbound]}).encode())
         old = m.local_links(self.base)

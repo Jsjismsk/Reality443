@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from src import network as net
 
-SCRIPT = Path(__file__).resolve().parents[1] / "src/tcp-tune.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "src/tcp.py"
 ACTIONS = ("plan", "plan-fq", "apply", "apply-fq", "status", "undo")
 
 
@@ -46,7 +46,7 @@ class TuningFixtures(unittest.TestCase):
 class TcpTuning(TuningFixtures):
     def setUp(self):
         super().setUp()
-        code = SCRIPT.read_text().split("<<'PYTCP'\n", 1)[1].split("\nPYTCP", 1)[0]
+        code = SCRIPT.read_text()
         ns = {"__name__": "test_tcp"}
         exec(compile(code, SCRIPT.name, "exec"), ns)
         ns.update(
@@ -90,7 +90,7 @@ class TcpTuning(TuningFixtures):
         self.assertFalse(self.conf.exists() or self.state.exists())
         for lang in ("en", "zh", "ru"):
             output = subprocess.check_output(
-                ["sh", str(SCRIPT), "help"],
+                [os.sys.executable, "-I", str(SCRIPT), "help"],
                 env=dict(os.environ, R4_LANG=lang),
                 text=True,
             )
@@ -142,18 +142,11 @@ class TcpTuning(TuningFixtures):
         self.assertFalse(self.conf.exists() or self.state.exists())
         self.assertEqual(self.initial, self.read())
 
-    def test_legacy_alpine_drop_in(self):
-        old = {k: self.initial[k] for k in self.ns["BASE"]}
-        after = self.ns["targets"](old, "cake")
-        for k, v in after.items():
-            self.path(k).write_text(v)
-        self.state.write_text(json.dumps({"version": 1, "before": old, "after": after}))
-        self.conf.parent.mkdir()
-        self.conf.write_text(
-            self.ns["config"](old, after).replace("tcp-tune.sh", "tcp-tune-alpine.sh")
-        )
-        self.action("undo")
-        self.assertEqual(self.read(), self.initial)
+    def test_invalid_drop_in_format_never_applied(self):
+        self.state.write_text(json.dumps({"version": 0, "before": {}, "after": {}}))
+        with self.assertRaisesRegex(RuntimeError, "Invalid TCP rollback"):
+            self.action("undo")
+        self.assertEqual(self.initial, self.read())
 
     def test_protect_external_changes(self):
         self.action("apply-fq")
@@ -186,7 +179,8 @@ class QueueTuning(TuningFixtures):
         self.queue = {"kind": "fq_codel", "root": True, "handle": "0:"}
         self.patch(net, "read", side_effect=lambda k: self.live.get(k, ""))
         self.patch(net, "write_sys", side_effect=self.live.__setitem__)
-        self.patch(net, "probe_bbr", return_value=(True, "", ["cubic", "bbr"]))
+        self.patch(net, "probe_bbr", return_value=(True, "3", ["cubic", "bbr"]))
+        self.patch(net, "test_algorithm")
         self.patch(net, "devname", return_value="test0")
         self.patch(net, "running", return_value=True)
         self.patch(net.shutil, "which", return_value="fake")
@@ -218,15 +212,11 @@ class QueueTuning(TuningFixtures):
             self.assertEqual(self.live[net.CC], "cubic")
             self.assertFalse(net.state.exists())
 
-    def test_legacy_cake_record(self):
-        net.state.write_text(
-            json.dumps(dict(dev="test0", q="fq_codel", cc="cubic", default="fq_codel"))
-        )
-        net.main("boot")
-        self.assertEqual(self.queue["kind"], "cake")
-        net.main("undo")
-        self.assertEqual(self.live[net.QD], "fq_codel")
-        self.assertEqual(self.queue["kind"], "fq_codel")
+    def test_missing_algorithm_fails_before_kernel_mutation(self):
+        net.state.write_text(json.dumps(dict(dev="test0", q="fq_codel", cc="cubic", default="fq_codel")))
+        with self.assertRaisesRegex(RuntimeError, "Invalid rollback"):
+            net.main("boot")
+        self.assertEqual(self.live[net.CC], "cubic")
 
     def test_reject_external_and_mixed_profiles(self):
         net.main("apply-fq")
@@ -238,7 +228,7 @@ class QueueTuning(TuningFixtures):
         self.assertEqual(self.queue["kind"], "htb")
         self.assertTrue(net.state.exists())
 
-    def test_old_pfifo_rollback_handle(self):
+    def test_kernel_assigned_pfifo_handle(self):
         self.live[net.QD] = "pfifo_fast"
         self.queue.update(
             kind="pfifo_fast",

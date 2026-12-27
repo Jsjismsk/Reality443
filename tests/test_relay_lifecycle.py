@@ -55,7 +55,7 @@ class Lifecycle(unittest.TestCase):
         self.mock(m, "jail", self.d / "jail.local")
         self.mock(m, "relay", self.d / "relay")
         self.mock(m, "relay_unit", m.system.path("r4-relay"))
-        self.mock(m, "netunit", m.system.path("r443-cake"))
+        self.mock(m, "netunit", m.system.path("r4-network"))
         self.original_firewall = m.sync_firewall
         for key in ("disable_net", "clear_hy2_hop", "sync_hy2_hop", "sync_firewall",
                     "launch", "demote", "feed"):
@@ -134,7 +134,7 @@ class Lifecycle(unittest.TestCase):
         self.node()
         m.feed.return_value = True
         m.enter_relay([route()])
-        m.demote.assert_called_once_with(m.root)
+        m.demote.assert_not_called()
         m.disable_net.assert_called_once_with()
         m.stop_relay()
         self.assertFalse(m.front_active())
@@ -259,6 +259,7 @@ class Lifecycle(unittest.TestCase):
         self.mock(m.time, "sleep")
         probe = self.mock(m, "_missing_realm_listener", side_effect=["TCP 31000", ""])
         m.sub.side_effect = ["42", "42", ""]
+        m.system.enabled.side_effect = [False, True]
         self.original_relay_start([route()])
         self.assertEqual(probe.call_count, 2)
         self.assertTrue(m.front_active())
@@ -318,7 +319,7 @@ class Lifecycle(unittest.TestCase):
         m.security_dir()
         content = b"# R4 ssh protection\n[sshd]\nenabled = true\n"
         m.jail.write_bytes(content)
-        state = dict(running=True, boot=True, installed=True,
+        state = dict(running=True, boot=True, installed=True, section="sshd", allowlist=[],
                      jail_sha256=hashlib.sha256(content).hexdigest())
         (m.guard / "ban.json").write_text(json.dumps(state))
         return content

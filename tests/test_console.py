@@ -109,7 +109,7 @@ class Console(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "blocked"):
             m.optimize("fq")
         self.assertEqual(
-            [c.args[0][-1] for c in run.call_args_list], ["apply-fq", "undo"]
+            [c.args[0][-1] for c in run.call_args_list], ["verify-v3", "apply-fq", "undo"]
         )
 
     def test_test_link_preserves_tls(self):

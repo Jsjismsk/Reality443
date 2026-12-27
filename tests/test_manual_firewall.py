@@ -37,6 +37,7 @@ class ManualFirewall(unittest.TestCase):
         mock(m, "clients", return_value=[])
         mock(m, "relay_records", return_value=[ROUTE])
         mock(m.system, "exists", return_value=False)
+        mock(m.system, "enabled", return_value=False)
         mock(m.system, "boot", return_value=["boot", "r4-guard"])
         mock(m.system, "reload")
         mock(m.shutil, "which", return_value="/usr/sbin/nft")
@@ -52,6 +53,7 @@ class ManualFirewall(unittest.TestCase):
         if args == ["nft", "list", "tables"]:
             return "table inet r4_guard\n" if self.live else ""
         if args == ["boot", "r4-guard"]:
+            m.system.enabled.return_value = True
             return ""
         if args == ["nft", "-c", "-f", "-"]:
             step = "check"

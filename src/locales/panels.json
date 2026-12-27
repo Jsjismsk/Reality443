@@ -51,10 +51,6 @@
     "启动失败 · ",
     "Не удалось запустить "
   ],
-  "Could not verify the official panel release or its SHA-256 digest.": [
-    "无法核验官方发行版或 SHA-256 摘要，已停止安装。",
-    "Не удалось проверить официальный выпуск или SHA-256. Установка остановлена."
-  ],
   "Create a Komari pairing link from a node token": [
     "用节点令牌生成从节点配对链接",
     "Создать ссылку для узла по токену"
@@ -174,10 +170,6 @@
   "Rebuild and restart": [
     "重建并重启",
     "Пересоздать"
-  ],
-  "Release API unavailable. Using the verified build {version}.": [
-    "暂时无法查询最新版，使用已核验的官方版本 {version}。",
-    "Данные о последней версии недоступны. Используется проверенный выпуск {version}."
   ],
   "Revoke subscription": [
     "降级并撤销订阅",

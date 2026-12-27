@@ -85,7 +85,7 @@ class PlatformTests(unittest.TestCase):
                         str(m.system.path("r443-web")),
                         "/etc/systemd/system/r443-web.service",
                     )
-                    self.assertIn("cake.py boot", m.system.oneshot("r443-cake"))
+                    self.assertIn("/usr/local/bin/r443 network-boot", m.system.oneshot("r4-network"))
                     self.assertIn("input.nft", m.system.oneshot("r4-guard"))
                     hop_unit = m.system.oneshot("r4-hy2-hop")
                     self.assertIn("hy2-hop.nft", hop_unit)
@@ -98,7 +98,7 @@ class PlatformTests(unittest.TestCase):
                         need_web=False,
                     )
                     self.assertNotIn("r443-web", u_no_web)
-                    self.assertNotIn("r443-web", m.cake_unit(need_web=False))
+                    self.assertNotIn("r443-web", m.network_unit(need_web=False))
                     self.assertEqual(
                         m.system.service("demo", "status"),
                         ["systemctl", "is-active", "demo.service"],
@@ -132,7 +132,7 @@ class PlatformTests(unittest.TestCase):
             ):
                 d = Path(tmp)
                 (d / "ban.json").write_text(
-                    m.json.dumps({"running": active, "boot": True})
+                    m.json.dumps({"running": active, "boot": True, "section": "sshd", "allowlist": []})
                 )
                 stack.enter_context(patch.object(m, "guard", d))
                 stack.enter_context(patch.object(m, "jail", d / "jail"))
@@ -156,6 +156,7 @@ class WebTests(unittest.TestCase):
         self.mock(m, "root", self.d)
         self.mock(m, "front_active", return_value=False)
         self.mock(m, "verify_feed")
+        (self.d / "managed").write_text("reality443-node-v2\n")
         (self.d / "domain").write_text("site.example.org\n")
         (self.d / "caddy.json").write_text("{}")
         self.web = self.d / "www"

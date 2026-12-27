@@ -147,10 +147,12 @@ class Audit(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 m.parse_exit_ss("ss://" + info + "@example.org:32000")
 
-    def test_legacy_hopping_span_is_readable(self):
+    def test_stored_and_interactive_hopping_share_the_same_limit(self):
         with self.assertRaises(RuntimeError):
             m.parse_hop_range("20000-30000")
-        self.assertEqual(m._hop_bounds("20000-30000"), (20000, 30000))
+        with self.assertRaises(RuntimeError):
+            m._hop_bounds("20000-30000")
+        self.assertEqual(m._hop_bounds("20000-29999"), (20000, 29999))
 
     def test_failed_promotion_revokes_new_url(self):
         self.site()
@@ -174,12 +176,12 @@ class Audit(unittest.TestCase):
 
     def test_recommendations_use_bdp_memory_and_queue(self):
         mib = 1024**2
-        info = dict(safe=True, bbr=True, tcp_rmem=6*mib, tcp_wmem=4*mib,
+        info = dict(safe=True, bbr3="bbr3", tcp_rmem=6*mib, tcp_wmem=4*mib,
                     MemAvailable=128, MemTotal=512, loaded=["cake", "fq"])
         for bdp, expected in ((None, ""), (mib, ""), (8*mib, "cake"),
                               (8*mib+1, "fq"), (32*mib, "fq"), (33*mib, "")):
             self.assertEqual(m.tuning_advice(info, bdp)[0], expected)
-        for limit in [dict(safe=False), dict(bbr=False), dict(loaded=[]), dict(managed=True),
+        for limit in [dict(safe=False), dict(bbr3=""), dict(loaded=[]), dict(managed=True),
                       dict(MemTotal=511), dict(MemAvailable=127)]:
             self.assertEqual(m.tuning_advice({**info, **limit}, 10*mib)[0], "")
         m.sub.return_value = json.dumps(info)

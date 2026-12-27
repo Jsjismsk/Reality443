@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -17,14 +18,18 @@ from pathlib import Path
 CC = "/proc/sys/net/ipv4/tcp_congestion_control"
 QD = "/proc/sys/net/core/default_qdisc"
 # Keep the original file and service names for installed CAKE profiles.
-state = Path("/opt/reality443/cake-before.json")
+state = Path("/opt/reality443/network.json")
 SYSTEMD = Path("/run/systemd/system").is_dir()
 QUEUES = {"cake", "fq", "fq_codel", "pfifo_fast"}
-PROFILES = {"cake": "BBR + CAKE", "fq": "BBR + fq"}
+PROFILES = {"cake": "BBRv3 + CAKE", "fq": "BBRv3 + fq"}
 
 
 # fmt: off
 TEXT = {
+    "BBRv3 not confirmed": ["未确认支持 BBRv3", "Поддержка BBRv3 не подтверждена"],
+    "Active": ["正在使用", "Активен"],
+    "Supported": ["可用", "Доступен"],
+    "BBRv3 could not be verified. No settings changed.": ["无法确认内核支持 BBRv3，已保留原设置。", "Не удалось подтвердить BBRv3. Настройки сохранены."],
     "Cannot identify a single default interface.": ["无法确定唯一的默认出口网卡。", "Не удалось определить единственный основной интерфейс."],
     "Incomplete or customized mq tree. Settings preserved.": ["mq 子队列不完整或包含自定义配置，已保留原设置。", "Неполное или изменённое дерево mq. Настройки сохранены."],
     "All active mq leaves already match. Keeping the queue tree.": ["所有活动子队列均已匹配，保留现有 mq 队列。", "Все активные очереди уже соответствуют профилю. Структура mq сохранена."],
@@ -144,10 +149,36 @@ def write_sys(k, v):
             raise RuntimeError(t("Could not set {}", k))
 
 
+def bbr3_algorithm(version, algorithms):
+    # Google registers bbr3 alongside v1 in newer trees. Older v3 trees
+    # replace bbr, in which case we need the module's actual major version.
+    for name in ("bbr3", "bbrv3"):
+        if name in algorithms:
+            return name
+    if "bbr" in algorithms and re.fullmatch(r"[vV]?3(?:[.-][0-9A-Za-z.-]+)?", version or ""):
+        return "bbr"
+    return ""
+
+
 def probe_bbr():
     algs = read("/proc/sys/net/ipv4/tcp_available_congestion_control").split()
-    modver = read("/sys/module/tcp_bbr/version")
-    return "bbr" in algs, modver, algs
+    key = next((a for a in ("bbr3", "bbrv3") if a in algs), "bbr")
+    modver = read("/sys/module/tcp_" + key + "/version")
+    return key in algs, modver, algs
+
+
+def load_bbr():
+    if shutil.which("modprobe"):
+        for name in ("tcp_bbr3", "tcp_bbr"):
+            run("modprobe", name)
+    return probe_bbr()
+
+
+def test_algorithm(name):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, name.encode())
+        if sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, 32).rstrip(b"\0") != name.encode():
+            raise RuntimeError(t("The requested network settings did not take effect."))
 
 
 def devname():
@@ -243,17 +274,26 @@ def change_boot(enable):
         if (
             not enable
             and run(
-                "systemctl", "is-enabled", "--quiet", "r443-cake.service"
+                "systemctl", "is-enabled", "--quiet", "r4-network.service"
             ).returncode
         ):
             return
-        args = ["systemctl", "enable" if enable else "disable", "r443-cake.service"]
+        args = ["systemctl", "enable" if enable else "disable", "r4-network.service"]
     else:
-        if not enable and not os.path.lexists("/etc/runlevels/default/r443-cake"):
+        if not enable and not os.path.lexists("/etc/runlevels/default/r4-network"):
             return
-        args = ["rc-update", "add" if enable else "del", "r443-cake", "default"]
+        args = ["rc-update", "add" if enable else "del", "r4-network", "default"]
     if run(*args).returncode:
         raise RuntimeError(t("Could not update the tuning service at boot."))
+    if enable:
+        if SYSTEMD:
+            result = run("systemctl", "is-enabled", "r4-network.service")
+            enabled = result.returncode == 0 and result.stdout.strip() == "enabled"
+        else:
+            link = Path("/etc/runlevels/default/r4-network")
+            enabled = link.is_symlink() and link.is_file() and link.resolve() == Path("/etc/init.d/r4-network")
+        if not enabled:
+            raise RuntimeError(t("Could not update the tuning service at boot."))
 
 
 def running(name):
@@ -270,10 +310,11 @@ def load():
     if state.is_symlink() or not state.is_file() or state.stat().st_uid != os.geteuid():
         raise RuntimeError(t("Unsafe rollback file: {}", state))
     saved = json.loads(state.read_text())
-    # The first release stored only dev, q, cc, default and kernel.
-    saved.setdefault("target", "cake")
     if (
-        saved["target"] not in PROFILES
+        not isinstance(saved, dict)
+        or saved.get("algorithm") not in ("bbr", "bbr3", "bbrv3")
+        or saved.get("target") not in PROFILES
+        or "handle" not in saved
         or saved.get("q") not in QUEUES | {"mq"}
         or (saved.get("q") == "mq" and (
             saved.get("handle") != "0:" or saved.get("leaf") not in QUEUES
@@ -309,9 +350,7 @@ def kernel_handle(handle):
 
 
 def plain_pfifo(queue):
-    # 0: is the implicit kernel root. Older R4 versions used "tc qdisc
-    # replace" on undo, which can assign a handle in 8000:..fffe:.
-    # Check the fixed priority layout in either case.
+    # Check the fixed priority layout for both the implicit root and kernel handles.
     handle = queue.get("handle")
     if (
         queue.get("kind") != "pfifo_fast"
@@ -393,7 +432,7 @@ def validate_current(saved, current, *, boot=False, failed_apply=False):
     target = saved["target"]
     queue_ok = current["q"] in (saved["q"], target)
     defaults = {saved["default"], target}
-    algorithms = {saved["cc"], "bbr"}
+    algorithms = {saved["cc"], saved["algorithm"]}
     # Only a verified implicit layout can be re-adopted after a reboot.
     # Never treat a different numbered mq root as ours.
     fresh = (
@@ -480,7 +519,6 @@ def restore(saved, *, failed_apply=False):
         return
     write_sys(QD, saved["default"])
     if current["q"] != saved["q"]:
-        # Older records may have no handle or an auto-numbered pfifo_fast.
         implicit = saved["q"] == saved["default"] and (
             saved.get("handle") == "0:"
             or (saved["q"] == "pfifo_fast" and saved.get("plain_pfifo") is True)
@@ -490,8 +528,8 @@ def restore(saved, *, failed_apply=False):
 
 def tuning_snapshot():
     # Do not load modules, install packages or change the egress queue here.
-    bbr, _, _ = probe_bbr()
-    info = {"bbr": bbr, "queue": "", "safe": False, "loaded": []}
+    _, version, algs = probe_bbr()
+    info = {"bbr3": bbr3_algorithm(version, algs), "cc": read(CC), "queue": "", "safe": False, "loaded": []}
     if state.exists():
         info["managed"] = True
     for target in ("cake", "fq"):
@@ -521,6 +559,15 @@ def tuning_snapshot():
     return info
 
 
+def confirm_bbr3():
+    _, version, algs = load_bbr()
+    algorithm = bbr3_algorithm(version, algs)
+    if not algorithm:
+        raise RuntimeError(t("BBRv3 could not be verified. No settings changed."))
+    test_algorithm(algorithm)
+    return algorithm
+
+
 def tune(action):
     saved = load()
     if action == "boot":
@@ -531,20 +578,9 @@ def tune(action):
         target = "fq" if action == "apply-fq" else "cake"
     if saved and saved["target"] != target:
         raise RuntimeError(t("Run r4 untune before switching queue profiles."))
-    if shutil.which("modprobe"):
-        run("modprobe", "tcp_bbr")
-    ok, version, algs = probe_bbr()
-    if not ok:
-        table(
-            "BBR unavailable",
-            [
-                ("Kernel", os.uname().release),
-                ("Module version", version),
-                ("Available", ", ".join(algs)),
-                ("Action", "Kept current settings and kernel"),
-            ],
-        )
-        return False
+    algorithm = confirm_bbr3()
+    if saved and saved["algorithm"] != algorithm:
+        raise RuntimeError(t("Run r4 untune before switching queue profiles."))
     if not shutil.which("tc"):
         raise RuntimeError(t("Install the tc utility to manage egress queues."))
     if shutil.which("modprobe"):
@@ -552,6 +588,7 @@ def tune(action):
     dev = devname()
     old = snapshot(dev)
     old["target"] = target
+    old["algorithm"] = algorithm
     if not old["cc"] or not old["default"]:
         raise RuntimeError(t("Required kernel network controls are missing."))
     if saved:
@@ -598,7 +635,7 @@ def tune(action):
             saved and old["handle"] == "0:" and saved["q"] != target
         ):
             set_queue(dev, target)
-        write_sys(CC, "bbr")
+        write_sys(CC, algorithm)
         after = snapshot(dev)
         if old["q"] == "mq":
             valid = (
@@ -608,7 +645,7 @@ def tune(action):
             )
         else:
             valid = after["q"] == target
-        if not valid or after["cc"] != "bbr" or after["default"] != target:
+        if not valid or after["cc"] != algorithm or after["default"] != target:
             raise RuntimeError(t("The requested network settings did not take effect."))
         if action != "boot":
             change_boot(True)
@@ -618,7 +655,7 @@ def tune(action):
         except BaseException:
             # If a concurrent edit or a malformed tc response prevents safe
             # queue rollback, still undo our own sysctls and retain state.
-            for key, name, applied in ((QD, "default", target), (CC, "cc", "bbr")):
+            for key, name, applied in ((QD, "default", target), (CC, "cc", algorithm)):
                 if read(key) == applied and old[name] != applied:
                     write_sys(key, old[name])
             raise
@@ -643,6 +680,7 @@ def tune(action):
 def main(action):
     if action == "status":
         _, version, algs = probe_bbr()
+        v3 = bbr3_algorithm(version, algs)
         saved = load()
         ready = False
         interface, queue, handle = "unknown", "tc unavailable", "-"
@@ -659,6 +697,7 @@ def main(action):
             [
                 ("Kernel", os.uname().release),
                 ("BBR module version", version),
+                ("BBRv3", ("Active" if read(CC) == v3 else "Supported") if v3 else "BBRv3 not confirmed"),
                 ("Available", ", ".join(algs)),
                 ("Congestion control", read(CC)),
                 ("Default queue", read(QD)),
@@ -711,6 +750,9 @@ if __name__ == "__main__":
         if len(sys.argv) != 2:
             raise RuntimeError(t("Pass one network action."))
         action = sys.argv[1].lower()
+        if action == "verify-v3":
+            print(confirm_bbr3())
+            sys.exit(0)
         if action == "probe":
             print(json.dumps(tuning_snapshot()))
             sys.exit(0)

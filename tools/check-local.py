@@ -104,7 +104,7 @@ def check_vision(d, program, c, web, cert):
     # Avoid launching two clients when the two exports are identical.
     for proxy in profiles[:1] if profiles[0] == profiles[1] else profiles:
         check_mihomo_request(d, program, proxy, web, cert)
-    if m.profile(c) == "enc":
+    if m.profile(c) in m.ENC_MODES:
         # Negative control: a direct connection would pass this check too.
         # Without the flow the server must reject the old client.
         stale = profiles[0].copy()
@@ -115,7 +115,10 @@ def check_vision(d, program, c, web, cert):
 def check_mihomo_request(d, program, proxy, web, cert, *, reject=False):
     port = loopback_port({web, proxy["port"]})
     login = "test:" + os.urandom(16).hex()
+    api_port = loopback_port({port, web, proxy["port"]})
+    api_secret = os.urandom(24).hex()
     config = {
+        "external-controller": f"{LOCAL}:{api_port}", "secret": api_secret,
         "socks-port": port, "allow-lan": False, "bind-address": LOCAL,
         "authentication": [login], "log-level": "error", "mode": "rule",
         "proxies": [dict(proxy, name="Verify", server=LOCAL)], "rules": ["MATCH,Verify"],
@@ -123,6 +126,23 @@ def check_mihomo_request(d, program, proxy, web, cert, *, reject=False):
     cfg = d / "vision.yaml"
     cfg.write_text(json.dumps(config))
     with running([program, "-d", d, "-f", cfg], port):
+        # The SOCKS listener can be accepting connections while the provider
+        # is still starting. Confirm that the actual test proxy is registered.
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            control = http.client.HTTPConnection(LOCAL, api_port, timeout=1)
+            try:
+                control.request("GET", "/proxies/Verify", headers={"Authorization": "Bearer " + api_secret})
+                response = control.getresponse()
+                if response.status == 200 and json.loads(response.read())["name"] == "Verify":
+                    break
+            except (OSError, http.client.HTTPException):
+                pass
+            finally:
+                control.close()
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("Mihomo did not make the test node available")
         result = subprocess.run([
             "curl", "--disable", "-fsS", "--noproxy", "", "--max-time", "10",
             "--socks5", f"{LOCAL}:{port}", "--proxy-user", login,
@@ -145,7 +165,7 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
     os.environ.update(SSL_CERT_FILE=str(cert), XDG_DATA_HOME=str(d), XDG_CONFIG_HOME=str(d))
     (d / "xray").symlink_to(xray)
     used = set()
-    web, plain, legacy = [loopback_port(used) for _ in range(3)]
+    web, plain, http_backend = [loopback_port(used) for _ in range(3)]
     alternate, alternate_backend = loopback_port(used), loopback_port(used)
     items = []
     for mode in m.LABELS:
@@ -159,6 +179,7 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
     landing = m.link_for(ss).replace("@" + HOST + ":", "@" + LOCAL + ":")
     items.append(m.make_pair(HOST, xray, "socks5", port=loopback_port(used), exit_ss=landing))
     if ssserver:
+        items.append(m.make_pair(HOST, xray, "ws-enc", port=loopback_port(used), exit_ss=landing))
         items.append(m.make_pair(HOST, xray, "ss2022", port=loopback_port(used, udp=True), exit_ss=landing))
     m.render(d, HOST, xray, items)
     assert landing not in (d / "client.txt").read_text()
@@ -166,7 +187,7 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
     # Only substitute loopback test addresses, the temp root and an offline
     # certificate. Keep the generated routing, headers and TLS settings.
     cfg = json.loads((d / "caddy.json").read_text().replace("/opt/reality443", str(d))
-                     .replace("127.0.0.1:18443", f"{LOCAL}:{legacy}")
+                     .replace("127.0.0.1:18443", f"{LOCAL}:{http_backend}")
                      .replace("127.0.0.1:18444", f"{LOCAL}:{alternate_backend}"))
     assert cfg["apps"]["tls"]["certificates"]["automate"] == [HOST]
     cfg["apps"]["tls"] = {"certificates": {"load_files": [
@@ -195,7 +216,7 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
         if ib["port"] == 443:
             ib["port"] = client["port"] = public
         if ib["port"] == 18443:
-            ib["port"], client["port"] = legacy, web
+            ib["port"], client["port"] = http_backend, web
         elif ib["port"] == 18444:
             ib["port"] = alternate_backend
         stream = ib["streamSettings"]
@@ -253,7 +274,7 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
                     tls["certificates"] = [{"certificateFile": str(cert), "usage": "verify"}]
                 with patch.object(m, "outbound", return_value=outbound), patch.object(m, "say"):
                     m.verify_proxy(c, [(LOCAL, web, HOST, "/", 200)])
-                if mihomo and mode in m.VISION_MODES:
+                if mihomo and m.profile(c) in m.VISION_MODES:
                     check_vision(d, mihomo, c, web, cert)
                     print("Mihomo Vision", mode, "OK")
                 if c["type"] == "ss" and c.get("r4-exit-ss"):
