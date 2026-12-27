@@ -139,6 +139,25 @@ class LocalMonitor(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             m.apps.load(self.root, "monitor")
 
+    def test_interrupted_download_is_retryable_before_enrollment(self):
+        self.mock(m.apps, "check_available")
+        self.mock(m, "ask", return_value="5")
+        m.download.side_effect = panels.urllib.error.URLError("private network details")
+        with self.assertRaisesRegex(RuntimeError, "GitHub.*P → 5") as error:
+            m.apps.menu()
+        self.assertNotIn("private network details", str(error.exception))
+        self.output.truncate(0)
+        self.output.seek(0)
+        m.apps.auto_monitor()
+        self.assertIn("GitHub", self.output.getvalue())
+        self.assertEqual(self.output.getvalue().count("P → 5"), 1)
+        self.assertNotIn("private network details", self.output.getvalue())
+        m.apps.local_target.assert_not_called()
+        self.assertFalse((self.root / "monitor").exists())
+        m.download.side_effect = RuntimeError("Package checksum mismatch")
+        with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+            m.apps.monitor_primary()
+
     def test_old_primary_menu_adds_private_identity_once(self):
         config = self.panels
         config["komari"].pop("self_id")

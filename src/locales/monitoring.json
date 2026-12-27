@@ -11,6 +11,7 @@
   "This host is reporting to its local Komari panel.": ["主节点已连接本机 Komari，正在上报监控数据。", "Основной узел передаёт данные в локальную панель Komari."],
   "Connecting this host to Komari over loopback. New local entries are hidden from guests.": ["通过本机回环地址接入 Komari。新建的主节点默认对访客隐藏，请登录后查看。", "Подключение к Komari через локальный интерфейс. Новый узел по умолчанию скрыт от гостей."],
   "Local monitoring is incomplete. Use P → 5 to retry without reinstalling.": ["本机监控尚未就绪。请用 P → 5 重试，无需重装主节点。", "Локальный мониторинг не настроен. Повторите через P → 5 без переустановки узла."],
+  "Komari Agent download failed. Check GitHub access, then retry with P → 5.": ["Komari 探针下载失败。请检查服务器能否访问 GitHub，恢复后按 P → 5 重试，无需重装主节点。", "Не удалось скачать Komari Agent. Проверьте доступ сервера к GitHub и повторите через P → 5. Переустановка узла не требуется."],
   "Could not register the local client. Check Komari's database and any conflicting name.": ["本机探针注册失败，请检查 Komari 数据库及是否已有同名节点。", "Не удалось зарегистрировать узел. Проверьте базу Komari и возможный конфликт имён."],
   "An independent Komari Agent is active or enabled. No second agent was installed.": ["已有独立安装的 Komari Agent 正在运行或已设为开机启动，已保留，未重复安装。", "Сторонний агент Komari запущен или добавлен в автозагрузку. Второй агент не установлен."],
   "A remote agent is already configured. Its settings were preserved.": ["已配置连接远端面板的探针，保留原设置，未覆盖。", "Сохранены настройки существующего агента для удалённой панели."],

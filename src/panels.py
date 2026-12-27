@@ -52,6 +52,10 @@ MONITOR_INVALID = "Enter the HTTPS Komari address or a complete R4 pairing link.
 TOKEN_INVALID = "Use the node token from Komari, not the administrator password."
 
 
+class LocalAgentDownloadError(RuntimeError):
+    """A recoverable download failure before local enrollment."""
+
+
 class PanelServices:
     """Use the same distro adapter, lock and ownership checks as the node."""
 
@@ -156,7 +160,14 @@ class PanelServices:
             version, digest, link = self.release(key)
             label = m.tr(PANEL_LABEL[key])
             m.say(m.tr("Downloading and checking {app} {version}.").format(app=label, version=version))
-            m.download(link, digest, dest / "program")
+            try:
+                m.download(link, digest, dest / "program")
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+                if not local:
+                    raise
+                raise LocalAgentDownloadError(m.tr(
+                    "Komari Agent download failed. Check GitHub access, then retry with P → 5."
+                )) from None
             (dest / "program").chmod(0o755)
             info = config[key] = {"version": version, "sha256": digest}
             if group == "panels":
@@ -640,6 +651,8 @@ umask 077
         try:
             if self.active(self.m.root):
                 self.monitor_primary()
+        except LocalAgentDownloadError as exc:
+            self.m.warn(str(exc))
         except (OSError, RuntimeError, ValueError, KeyError, self.m.sp.SubprocessError) as exc:
             self.m.warn(self.m.human_error(exc))
             self.m.warn("Local monitoring is incomplete. Use P → 5 to retry without reinstalling.")
