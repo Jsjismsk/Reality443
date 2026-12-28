@@ -167,6 +167,28 @@ class SSHProtection(unittest.TestCase):
         m.unprotect()
         self.assertFalse(self.boot or self.running or m.jail.exists() or self.state.exists())
 
+    def test_firewall_port_sync_updates_only_the_managed_ssh_ports(self):
+        self.bans["sshd"] = ["198.51.100.4"]
+        m.protect(["192.0.2.5"])
+        before = m.jail.read_text()
+        with m.ssh_policy_update({32000, 2200}):
+            self.assertEqual(self.current["sshd"]["port"], "2200,32000")
+        self.assertEqual(m.jail.read_text(), before.replace("port = 22,2200", "port = 2200,32000"))
+        self.assertEqual(m._ban_state()["allowlist"], ["192.0.2.5"])
+        self.assertEqual(self.bans["sshd"], ["198.51.100.4"])
+        self.assertFalse(self.unbanned)
+
+    def test_firewall_failure_restores_the_ssh_jail_and_its_digest(self):
+        m.protect(["192.0.2.5"])
+        before = (m.jail.read_bytes(), self.state.read_bytes())
+        for fail in (["-t"], ["reload"], None):
+            self.fail = fail
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                with m.ssh_policy_update({2233}):
+                    raise RuntimeError("injected nft failure")
+            self.assertEqual(before, (m.jail.read_bytes(), self.state.read_bytes()))
+            self.assertEqual(self.current["sshd"]["port"], "22,2200")
+
     def test_update_extends_inherited_list_and_unbans_only_matching_addresses(self):
         self.boot = self.running = self.installed = True
         self.inherited["sshd"] = ["203.0.113.14"]
@@ -184,8 +206,9 @@ class SSHProtection(unittest.TestCase):
     def test_alpine_uses_syslog_and_existing_secondary_jail(self):
         self.patch(m.system, "systemd", False)
         self.patch(m.system, "id", "alpine")
+        self.patch(m, "log_receiver", return_value=True)
         original = Path.exists
-        self.patch(Path, "exists", lambda p: p == Path("/var/log/messages") or original(p))
+        self.patch(Path, "exists", lambda p: p in (Path("/var/log/messages"), Path("/dev/log")) or original(p))
         self.running = self.installed = True
         self.inherited["sshd-ddos"] = ["203.0.113.1"]
         self.bans["sshd-ddos"] = ["192.0.2.8", "203.0.113.8"]
@@ -208,6 +231,38 @@ class SSHProtection(unittest.TestCase):
                          [*self.inherited["sshd"], *m.BAN_LOCAL, "192.0.2.33"])
         self.assertEqual(m._ban_state()["allowlist"], ["192.0.2.33"])
         self.assertEqual(sum(c.args[0][-1] == "-t" for c in m.sub.call_args_list), 2)
+
+    def test_stale_syslog_socket_is_started_and_restored_without_changing_original_boot_policy(self):
+        self.patch(m.system, "systemd", False)
+        self.patch(m.system, "exists", return_value=True)
+        self.patch(m.system, "enabled", return_value=False)
+        self.patch(m, "log_receiver", side_effect=[False, True, True])
+        exists = Path.exists
+        self.patch(Path, "exists", lambda p: str(p) in ("/dev/log", "/var/log/messages") or
+                   (False if str(p) == "/etc/runlevels/boot/syslog" else exists(p)))
+        state = {}
+        with patch.object(m, "rc", side_effect=[3, 0, 0, 0]) as service, \
+                patch.object(m, "sub") as command:
+            m.prepare_ssh_log(state)
+            self.assertEqual(state, {"syslog_started": True, "syslog_enabled": True})
+            m.system.enabled.return_value = True
+            m.restore_ssh_log(state)
+        self.assertEqual([call.args for call in service.call_args_list],
+                         [("syslog", op) for op in ("status", "start", "status", "stop")])
+        self.assertEqual([call.args[0] for call in command.call_args_list],
+                         [m.system.boot("syslog", enabled) for enabled in (True, False)])
+
+    def test_live_log_receiver_does_not_start_a_second_service(self):
+        self.patch(m.system, "systemd", False)
+        self.patch(m, "log_receiver", return_value=True)
+        exists = Path.exists
+        self.patch(Path, "exists", lambda p: p == Path("/var/log/messages") or exists(p))
+        state = {}
+        m.prepare_ssh_log(state)
+        m.restore_ssh_log(state)
+        self.assertEqual(state, {})
+        m.sub.assert_not_called()
+        m.rc.assert_not_called()
 
     def test_nested_allowlist_rejects_unsafe_tokens_and_rolls_back(self):
         m.protect([])

@@ -35,6 +35,7 @@ body = (
     + (src / "terminal.py").read_text()
     + "\n"
     + website + "\n"
+    + (src / "ports.py").read_text() + "\n"
     + (src / "reality.py").read_text() + "\n"
     + (src / "siteguard.py").read_text() + "\n"
     + (src / "projects.py").read_text() + "\n"

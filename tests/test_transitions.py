@@ -278,7 +278,7 @@ class Transitions(unittest.TestCase):
         m.promote(self.d)
         m.security_dir()
         m.edit_manual_ports({("TCP", 31001), ("UDP", 32001)})
-        (m.guard / "enabled").touch()
+        (m.guard / "enabled").write_text("1")
         m.guard_unit.write_text(m.GUARD_INIT)
         m.sync_firewall.side_effect = self.real_sync
         before = self.snapshot()
@@ -301,7 +301,7 @@ class Transitions(unittest.TestCase):
     def test_invalid_firewall_is_caught_before_any_service_stops(self):
         self.setup_node(False)
         m.security_dir()
-        (m.guard / "enabled").touch()
+        (m.guard / "enabled").write_text("1")
         m.guard_unit.write_text(m.GUARD_INIT)
         before = self.snapshot()
 
@@ -319,7 +319,7 @@ class Transitions(unittest.TestCase):
     def test_ip_to_hy2_permits_acme_before_xray_preflight(self):
         self.setup_node(False)
         m.guard.mkdir()
-        (m.guard / "enabled").touch()
+        (m.guard / "enabled").write_text("1")
         (m.guard / "managed").write_text("r4")
         m.guard_unit.write_text(m.GUARD_INIT)
 
@@ -363,7 +363,7 @@ class Transitions(unittest.TestCase):
     def test_acme_failure_preserves_live_ip_only_service_and_orders(self):
         self.setup_node(False)
         m.guard.mkdir()
-        (m.guard / "enabled").touch()
+        (m.guard / "enabled").write_text("1")
         (m.guard / "managed").write_text("r4")
         m.guard_unit.write_text(m.GUARD_INIT)
         before = self.snapshot()

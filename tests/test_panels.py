@@ -260,6 +260,8 @@ class Panels(unittest.TestCase):
         self.mock(m.apps, "release", return_value=("1.7.0", hashlib.sha256(b"fixture").hexdigest(), "url"))
         self.mock(m, "feed", return_value=None)
         self.mock(m.system, "enabled", return_value=True)
+        self.mock(m.system, "reload")
+        self.mock(m.apps, "motd", self.base / "motd")
         self.mock(m, "must_stop", return_value=True)
         self.mock(m.grp, "getgrnam", return_value=type("Group", (), {"gr_gid": os.getgid()}))
         self.mock(m, "restore_services")
@@ -269,26 +271,35 @@ class Panels(unittest.TestCase):
         m.text(m.system.path("r4-komari-agent"), m.apps.unit("komari-agent", data["komari-agent"]))
         return self.node / "monitor/komari-agent/config.json"
 
-    def test_explicit_agent_permission_reuses_token_and_allows_only_the_managed_account(self):
+    def test_explicit_agent_permission_selects_root_and_restores_restricted_unit_on_revocation(self):
         path = self.agent_fixture()
         old = json.loads(path.read_bytes())
         self.assertTrue(old["disable_web_ssh"])
         with patch.object(m, "ask", return_value="2"):
             m.apps.set_control()
         self.assertEqual(json.loads(path.read_bytes()), dict(old, disable_web_ssh=False))
-        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         info = m.apps.load(self.node, "monitor")["komari-agent"]
-        self.assertTrue(info["control"])
+        self.assertEqual(info["access"], "root")
         m.apps.check_binary("monitor", "komari-agent", info)
         unit = m.apps.unit("komari-agent", info)
-        for item in ("NoNewPrivileges=yes", "User=r443mon", "CapabilityBoundingSet=\n"):
+        for item in ("User=root", "Group=root", "monitor.py --root-agent", "KillMode=control-group",
+                     "komari-agent/admin"):
             self.assertIn(item, unit)
+        for item in ("CapabilityBoundingSet=", "ProtectSystem=strict", "ProtectHome=yes", "r443mon"):
+            self.assertNotIn(item, unit)
+        self.assertEqual(m.system.path("r4-komari-agent").read_text(), unit)
         self.assertNotIn(TOKEN, self.out.getvalue() + json.dumps(info) + unit)
         m.apps.start_agent.assert_called_once_with(verify=True)
         with patch.object(m, "ask", return_value="1"):
             m.apps.set_control()
         self.assertEqual(json.loads(path.read_bytes()), old)
-        self.assertNotIn("control", m.apps.load(self.node, "monitor")["komari-agent"])
+        self.assertEqual(m.apps.load(self.node, "monitor")["komari-agent"]["access"], "monitor")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        unit = m.system.path("r4-komari-agent").read_text()
+        self.assertIn("User=r443mon", unit)
+        self.assertNotIn("--root-agent", unit)
+        self.assertEqual(m.system.reload.call_count, 2)
 
     def test_agent_permission_failure_does_not_silently_grant_access(self):
         path = self.agent_fixture()
@@ -297,7 +308,8 @@ class Panels(unittest.TestCase):
         with patch.object(m, "ask", return_value="2"), self.assertRaisesRegex(RuntimeError, "offline"):
             m.apps.set_control()
         self.assertEqual(old, path.read_bytes())
-        self.assertNotIn("control", m.apps.load(self.node, "monitor")["komari-agent"])
+        self.assertEqual(m.apps.load(self.node, "monitor")["komari-agent"]["access"], "monitor")
+        self.assertIn("User=r443mon", m.system.path("r4-komari-agent").read_text())
         m.restore_services.assert_called_once()
 
     def test_agent_offline_during_revocation_does_not_restore_remote_access(self):
@@ -307,7 +319,8 @@ class Panels(unittest.TestCase):
             m.apps.set_control()
         self.assertTrue(json.loads(path.read_bytes())["disable_web_ssh"])
         info = m.apps.load(self.node, "monitor")["komari-agent"]
-        self.assertNotIn("control", info)
+        self.assertEqual(info["access"], "monitor")
+        self.assertIn("User=r443mon", m.system.path("r4-komari-agent").read_text())
         m.apps.check_binary("monitor", "komari-agent", info)
         m.restore_services.assert_not_called()
 
@@ -316,7 +329,7 @@ class Panels(unittest.TestCase):
         file = self.node / "monitor/managed.json"
         info = json.loads(file.read_bytes())
         for val in (1, "on", [], None):
-            info["komari-agent"]["control"] = val
+            info["komari-agent"]["access"] = val
             file.write_text(json.dumps(info))
             with self.assertRaises(RuntimeError):
                 m.apps.load(self.node, "monitor")
@@ -326,3 +339,81 @@ class Panels(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             m.apps.connect(("https://status.example.org", TOKEN), control=True)
         self.assertTrue(json.loads(path.read_bytes())["disable_web_ssh"])
+
+    def test_root_units_use_an_isolated_directory_and_an_explicit_launcher_mode(self):
+        self.agent_fixture(control=True)
+        info = m.apps.load(self.node, "monitor")["komari-agent"]
+        admin = m.apps.agent_work(info)
+        self.assertEqual(admin.name, "admin")
+        self.assertEqual(admin.stat().st_mode & 0o777, 0o700)
+        with patch.object(m, "system", m.Linux("alpine")):
+            unit = m.apps.unit("komari-agent", info)
+            self.assertIn('command_user="root:root"', unit)
+            self.assertIn('directory="' + str(admin) + '"', unit)
+            self.assertIn("monitor.py --root-agent", unit)
+            self.assertNotIn(TOKEN, unit)
+            with self.assertRaises(RuntimeError):
+                m.apps.unit("komari-agent", dict(info, local=True))
+        admin.rmdir()
+        admin.symlink_to(self.base, target_is_directory=True)
+        with self.assertRaises(RuntimeError):
+            m.apps.check_ownership("monitor")
+
+    def test_wrong_privilege_and_readable_admin_credentials_never_pass(self):
+        path = self.agent_fixture(control=True)
+        info = m.apps.load(self.node, "monitor")["komari-agent"]
+        path.chmod(0o640)
+        with self.assertRaises(RuntimeError):
+            m.apps.check_binary("monitor", "komari-agent", info)
+        path.chmod(0o600)
+        with self.assertRaises(RuntimeError):
+            m.apps.check_binary("monitor", "komari-agent", dict(info, access="monitor"))
+        self.assertNotIn(TOKEN, self.out.getvalue())
+
+    def test_remote_control_cancel_leaves_role_and_unit_intact(self):
+        path = self.agent_fixture()
+        original = path.read_bytes()
+        with patch.object(m, "ask", return_value="0"):
+            self.assertIs(m.apps.set_control(), m.BACK)
+        self.assertEqual(path.read_bytes(), original)
+        m.apps.start_agent.assert_not_called()
+        m.system.reload.assert_not_called()
+
+    def test_recover_only_this_agent_warning_after_an_abrupt_exit(self):
+        self.agent_fixture(control=True)
+        info = m.apps.load(self.node, "monitor")["komari-agent"]
+        message = m.apps.motd
+        note = (b"[Komari] Remote control is enabled on this device\n"
+                b"\x1b[33mstatus.example.org\x1b[0m warning as \x1b[33mroot\x1b[0m.\n"
+                b"Uninstall Komari Agent: https://komari-document.pages.dev/en/faq/uninstall\n")
+        for before in (None, b"", b"local", b"local\n", b"local\n\n"):
+            message.unlink(missing_ok=True)
+            if before is not None:
+                message.write_bytes(before)
+            m.apps.remember_notice(info)
+            sep = b"" if not before else b"\n" * max(0, 2 - (len(before) - len(before.rstrip(b"\n"))))
+            message.write_bytes((before or b"") + sep + note)
+            m.apps.restore_notice()
+            self.assertEqual(message.read_bytes() if message.exists() else None, before)
+            self.assertFalse(m.apps.notice_record.exists())
+        m.apps.remember_notice(info)
+        message.write_bytes(b"local\n\n" + note + b"added later\n")
+        m.apps.restore_notice()
+        self.assertEqual(message.read_bytes(), b"local\n\nadded later\n")
+        m.apps.remember_notice(info)
+        foreign = note.replace(b"status.example.org", b"another.example.org")
+        message.write_bytes(foreign)
+        with self.assertRaises(RuntimeError):
+            m.apps.restore_notice()
+        self.assertEqual(message.read_bytes(), foreign)
+
+    def test_disconnect_rewrites_the_service_and_revokes_root(self):
+        path = self.agent_fixture(control=True)
+        self.mock(m, "forget")
+        m.apps.disconnect()
+        self.assertFalse(path.exists())
+        self.assertTrue((self.node / "monitor/paused").exists())
+        metadata = m.apps.check_ownership("monitor")["komari-agent"]
+        self.assertEqual(metadata["access"], "monitor")
+        self.assertIn("User=r443mon", m.system.path("r4-komari-agent").read_text())
+        m.system.reload.assert_called_once()

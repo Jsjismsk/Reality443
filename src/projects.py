@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -40,6 +41,37 @@ class CaddyProjects:
     @property
     def registry(self):
         return self.base / "sites.json"
+
+    @property
+    def ledger(self):
+        return self.base / "created.json"
+
+    def created(self):
+        """Keep ownership of detached static folders until full removal."""
+        if not os.path.lexists(self.ledger):
+            return {}
+        self.require(not self.base.is_symlink() and self.ledger.is_file() and not self.ledger.is_symlink()
+                     and self.ledger.stat().st_uid == os.geteuid() and not self.ledger.stat().st_mode & 0o077
+                     and self.ledger.stat().st_nlink == 1)
+        entries = json.loads(self.ledger.read_bytes())
+        self.require(isinstance(entries, dict))
+        for name, row in entries.items():
+            self.folder(name)
+            self.require(isinstance(row, dict) and type(row.get("inode")) is int
+                         and isinstance(row.get("marker"), str) and re.fullmatch("[a-f0-9]{48}", row["marker"]))
+        return entries
+
+    def purge_folders(self):
+        data = self.load()
+        entries = self.created()
+        self.require(all(item["value"] in entries for item in data["projects"] if item["kind"] == "static"))
+        paths = []
+        for name, row in entries.items():
+            path = self.folder(name)
+            if os.path.lexists(path):
+                self.check_folder(path, row, removal=True)
+                paths.append(path)
+        return sorted(paths)
 
     def require(self, ok, message=PROJECT_ERROR):
         self.m.require(ok, self.m.tr(message))
@@ -173,15 +205,20 @@ a{{display:inline-block;color:inherit;text-underline-offset:5px;margin-top:20px}
 <p>{text}</p>{action}</main></body></html>
 """
 
-    def check_folder(self, path):
+    def check_folder(self, path, row=None, *, removal=False):
         self.require(not self.home.is_symlink() and self.home.is_dir() and not path.is_symlink()
                      and path.is_dir() and path.stat().st_uid == os.geteuid()
                      and not path.stat().st_mode & 0o022, PATH_ERROR)
         marker = path / ".r4-static"
-        self.require(not marker.is_symlink() and marker.is_file() and marker.stat().st_uid == os.geteuid()
-                     and marker.read_text() == "managed static website\n",
+        if row is None:
+            row = self.created().get(path.name)
+        self.require(row and path.stat().st_ino == row["inode"]
+                     and not marker.is_symlink() and marker.is_file() and marker.stat().st_uid == os.geteuid()
+                     and marker.stat().st_nlink == 1 and not marker.stat().st_mode & 0o077
+                     and marker.read_text() == row["marker"] + "\n",
                      "The directory already exists and is not a managed R4 website.")
-        self.require(all(not (path / f).is_symlink() for f in ("index.html", "404.html")), PATH_ERROR)
+        if not removal:
+            self.require(all(not (path / f).is_symlink() for f in ("index.html", "404.html")), PATH_ERROR)
 
     @contextlib.contextmanager
     def webroot(self, item, old=None):
@@ -194,18 +231,25 @@ a{{display:inline-block;color:inherit;text-underline-offset:5px;margin-top:20px}
             self.home.mkdir(mode=0o755)
             self.home.chmod(0o755)
         files = {
-            ".r4-static": "managed static website\n",
             "index.html": self.initial(item["domain"], False),
             "404.html": self.initial(item["domain"], True),
         }
-        created, written = False, {}
+        created, written, saved = False, {}, None
         try:
             if os.path.lexists(path):
                 self.check_folder(path)
             else:
+                self.prepare_base()
+                registry = self.created()
+                self.require(path.name not in registry, "The tracked website directory disappeared. Check its location.")
                 path.mkdir(mode=0o755)
                 created = True
                 path.chmod(0o755)
+                marker = secrets.token_hex(24)
+                files = {".r4-static": marker + "\n", **files}
+                saved = self.ledger.read_bytes() if self.ledger.exists() else b""
+                registry[path.name] = {"inode": path.stat().st_ino, "marker": marker}
+                self.m.atomic(self.ledger, (json.dumps(registry, indent=2) + "\n").encode())
             for name, body in files.items():
                 file = path / name
                 if not os.path.lexists(file):
@@ -227,6 +271,11 @@ a{{display:inline-block;color:inherit;text-underline-offset:5px;margin-top:20px}
             if created:
                 with contextlib.suppress(OSError):
                     path.rmdir()
+                if not path.exists() and saved is not None:
+                    if saved:
+                        self.m.atomic(self.ledger, saved)
+                    else:
+                        self.ledger.unlink(missing_ok=True)
             raise
 
     def routes(self, body):
@@ -469,7 +518,7 @@ depend() {{
                         for file in files[1:3]:
                             m.atomic(file, (d / file.name).read_bytes(), 0o640, user)
                 with m.phase(2, 3, "Apply Caddy routes and synchronize the firewall"):
-                    if standalone:
+                    if standalone or (m.guard / "enabled").exists():
                         firewall = True
                         m.sync_firewall()
                     touched = True
@@ -585,8 +634,8 @@ depend() {{
     def uninstall_check(self):
         if not os.path.lexists(self.base):
             return
-        self.load()
-        self.require(all(p.name in ("managed", "sites.json", "state", "caddy", "Caddyfile", "caddy.json")
+        self.purge_folders()
+        self.require(all(p.name in ("managed", "sites.json", "state", "caddy", "Caddyfile", "caddy.json", "created.json")
                          and not p.is_symlink() for p in self.base.iterdir()))
         if os.path.lexists(self.m.system.path(SITES_UNIT)):
             self.check_unit(True)
@@ -596,12 +645,18 @@ depend() {{
             return
         m = self.m
         self.uninstall_check()
+        folders = self.purge_folders()
+        m.check_mounts([self.base, *folders])
         if os.path.lexists(m.system.path(SITES_UNIT)):
             m.forget(SITES_UNIT)
             m.system.path(SITES_UNIT).unlink()
+            Path("/run", SITES_UNIT + ".pid").unlink(missing_ok=True)
             m.remove_user(SITES_USER)
+        for path in folders:
+            self.check_folder(path, removal=True)
+            shutil.rmtree(path)
         shutil.rmtree(self.base)
-        m.ok("R4 project hosting removed. Website folders under /home were kept.")
+        m.ok("R4 project hosting and its tracked static folders were removed.")
 
     def listing(self, kind):
         m = self.m
@@ -658,7 +713,7 @@ depend() {{
             m.field("Domain", old["domain"])
             if kind == "static":
                 m.field("Folder", self.folder(old["value"]))
-                m.say("The folder and its files will be kept.")
+                m.say("Removing the route keeps the folder until a full R4 uninstall.")
             if m.choose("Remove this route?", {"1": "Remove route", "0": "Back"}) != "1":
                 return m.BACK
             updated.remove(old)

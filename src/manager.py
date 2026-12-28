@@ -32,6 +32,7 @@ if __package__:
     from .reality import RealityTargets
     from .siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from .projects import CaddyProjects, SITES_MARKER, SITES_UNIT
+    from .ports import detect_ssh_ports, can_manage_nftables
     from .panels import PANEL_MARKER, PANEL_USER, PanelServices
     from .website import create_gallery, site_brand, site_documents
     from .terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
@@ -40,12 +41,13 @@ else:
     from reality import RealityTargets
     from siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from projects import CaddyProjects, SITES_MARKER, SITES_UNIT
+    from ports import detect_ssh_ports, can_manage_nftables
     from panels import PANEL_MARKER, PANEL_USER, PanelServices
     from website import create_gallery, site_brand, site_documents
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 apps = PanelServices(sys.modules[__name__])
 targets = RealityTargets(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
@@ -61,6 +63,9 @@ XRAY_LOG = Path("/var/log/r443-xray.log")
 
 
 LANG_FILE = Path("/etc/r4-language")
+NODE_MARKER = "Reality443 managed node\n"
+MOUNTINFO = Path("/proc/self/mountinfo")
+_removing = False
 LANGUAGES = {
     "en": "English",
     "zh": "\u7b80\u4f53\u4e2d\u6587",
@@ -1618,6 +1623,7 @@ def generate(
         web=web,
         panels=panels,
     )
+    text(d / "managed", NODE_MARKER)
 
 
 def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_home=True,
@@ -3258,6 +3264,11 @@ def resume_node():
                 sync_before_launch()
             with phase(3, 3, "Start services and test the node"):
                 launch()
+                if (root / "monitor").is_dir() and not (root / "monitor/paused").exists():
+                    try:
+                        apps.start_agent(verify=True)
+                    except (OSError, RuntimeError, sp.SubprocessError):
+                        warn("The node is running. Komari is reconnecting. Verify it with r4 check.")
     except BaseException:
         if was_stopped:
             warn("Startup failed. Returning to the stopped state.")
@@ -4471,7 +4482,7 @@ def ensure_sub_watcher(d):
         )
 
 
-def remove_sub_watcher():
+def remove_sub_watcher(*, strict=False):
     if not system.systemd:
         return
     svc_file = Path("/etc/systemd/system/r443-sub.service")
@@ -4489,6 +4500,8 @@ def remove_sub_watcher():
         if removed:
             system.reload()
     except (OSError, RuntimeError, sp.TimeoutExpired):
+        if strict:
+            raise
         # Feed revocation always takes precedence over watcher cleanup.
         warn(tr("Check the r443-sub.path and r443-sub.service units."))
 
@@ -4725,11 +4738,16 @@ def demote(d):
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         old = Path(tmp) / "previous"
         os.replace(primary, old)
+        update_rules = d == root and (guard / "enabled").exists() and (d / "panels").exists()
         try:
             with apps.detach(d):
+                if update_rules:
+                    sync_firewall()
                 pf.unlink(missing_ok=True)
         except BaseException:
             os.replace(old, primary)
+            if update_rules:
+                sync_firewall()
             raise
     if d == root:
         remove_sub_watcher()
@@ -5265,8 +5283,9 @@ def change_protocol(
                 # Reject a bad rule or an unowned firewall before stopping
                 # services, touching certificates or modifying node files.
                 require_guard()
-                proposed = ruleset(ssh_ports(), clients(d), web=need_web or projects.standalone(),
-                                   manual=manual_ports())
+                pending = clients(d), None, need_web or projects.standalone()
+                proposed = ruleset(guard_ssh(), *pending, manual=manual_ports(), scoped=scoped_guard(),
+                                   private=private_ports(pending, d))
                 sub(["nft", "-c", "-f", "-"], proposed.encode())
             issue = need_web and (bool(new_domain) or adding_web)
             if not issue:
@@ -5358,7 +5377,7 @@ def change_protocol(
                     if adding_web and (guard / "enabled").exists():
                         # Only HTTP-01 needs an extra port before the switch.
                         temporary_rules = True
-                        nft_apply(desired_rules({*ssh_ports(), 80}))
+                        nft_apply(desired_rules({*guard_ssh(), 80}))
                     # Keep saved orders even when a download fails. An IP-only
                     # node has no old certificate and its Xray may still be live.
                     services_changed = was_web
@@ -5861,7 +5880,7 @@ def wizard():
         say("Each panel will get its own random entry link after installation.")
     elif options.get("monitor"):
         field("Primary Komari", options["monitor"][0])
-        field("Komari remote control", "Enabled as r443mon" if options["monitor_control"] else "Disabled")
+        field("Komari remote control", "Enabled as root" if options["monitor_control"] else "Disabled")
     field(
         tr("Tuning"),
         ("BBR + fq / 32 MiB" if tuning == "fq" else "BBR + CAKE / 8 MiB")
@@ -5874,6 +5893,7 @@ def wizard():
 
 
 def switch():
+    apps.require_independent_session()
     if feed(root):
         warn(
             tr(
@@ -5910,18 +5930,17 @@ def switch():
             apps.check_domains(dom, {k: row["domain"] for k, row in prior_panels.items()})
         if want_site:
             change_protocol(None, None, new_domain=dom, force_web=True)
-        promote(root)
-        try:
-            verify_feed(root)
-            if apps.active(root):
-                change_protocol(None, None, force_web=True)
-            else:
-                apps.configure_primary(proposed)
-        except BaseException:
-            demote(root)
-            raise
-        if (root / "monitor").exists() and not (root / "monitor/paused").exists():
-            apps.disconnect()
+        with apps.pause_for_promotion():
+            promote(root)
+            try:
+                verify_feed(root)
+                if apps.active(root):
+                    change_protocol(None, None, force_web=True)
+                else:
+                    apps.configure_primary(proposed)
+            except BaseException:
+                demote(root)
+                raise
         ok(tr("This node is now primary."))
         apps.auto_monitor()
 
@@ -6062,10 +6081,17 @@ def locked():
             _lock_depth -= 1
         return
     with open(LOCK_FILE, "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError(tr("Another R4 command is running. Try again later."))
+        # A terminal-initiated removal hands the lock to an independent
+        # process. All ordinary interactive operations remain nonblocking.
+        deadline = time.monotonic() + (10 if os.environ.get("R4_UNINSTALL_SCOPE") else 0)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(tr("Another R4 command is running. Try again later."))
+                time.sleep(0.1)
         _lock_depth += 1
         try:
             yield
@@ -6479,20 +6505,8 @@ def forget(name):
 
 
 def ssh_ports():
-    ports = set()
-    conn = os.environ.get("SSH_CONNECTION", "").split()
-    if len(conn) == 4 and conn[3].isdigit():
-        ports.add(int(conn[3]))
-    if shutil.which("sshd"):
-        r = sp.run(["sshd", "-T"], capture_output=True, text=True, timeout=10)
-        if r.returncode == 0:
-            # ListenAddress can set a different port on each address.
-            listeners = re.findall(r"^listenaddress \S+:(\d+)$", r.stdout, re.M)
-            ports.update(map(int, listeners or re.findall(r"^port (\d+)$", r.stdout, re.M)))
-    require(
-        ports and all(0 < p < 65536 for p in ports),
-        "SSH ports could not be verified. The firewall is unchanged.",
-    )
+    ports = detect_ssh_ports(system.systemd)
+    require(ports, tr("SSH ports could not be verified. The firewall is unchanged."))
     return ports
 
 
@@ -6571,7 +6585,48 @@ def manual_ports():
     return {tuple(row) for row in raw}
 
 
-def ruleset(ssh, cs, forward=None, web=None, manual=()):
+def private_ports(inputs, base=None):
+    """Only local R4 backends, never the address of an egress or relay destination."""
+    cs, _, web = inputs
+    private = {}
+    if not web:
+        return private
+    if cs is not None and has_reality_443(cs):
+        private[8443] = "Caddy"
+    if cs is not None and node_ready() and not (root / ".stopped").exists():
+        for key, info in apps.active(root).items():
+            private[info["port"]] = key
+        path = (base or root) / "xray.json"
+        if path.is_file() and not path.is_symlink():
+            for ib in json.loads(path.read_bytes())["inbounds"]:
+                if ib.get("listen") == "127.0.0.1" and type(ib.get("port")) is int:
+                    private[ib["port"]] = "Xray"
+    for project in projects.active():
+        if project["kind"] == "proxy":
+            url = urllib.parse.urlsplit(project["value"])
+            if url.hostname in ("127.0.0.1", "::1"):
+                private[url.port] = "Caddy"
+    return private
+
+
+def scoped_guard():
+    mode = guard / "enabled"
+    return (not guard.is_symlink() and not mode.is_symlink() and mode.is_file()
+            and mode.stat().st_size < 16 and mode.read_text().strip() == "auto")
+
+
+def guard_ssh():
+    # In scoped mode unrelated inbound services keep the host's policy.
+    # A strict default-drop policy must positively identify an SSH port.
+    return detect_ssh_ports(system.systemd) if scoped_guard() else ssh_ports()
+
+
+def manual_exceptions(entries, ssh, inputs):
+    entries = independent_ports(entries, *port_plan(ssh, *inputs))
+    return entries - {("TCP", p) for p in private_ports(inputs)}
+
+
+def ruleset(ssh, cs, forward=None, web=None, manual=(), *, scoped=False, private=()):
     owned, hops = port_plan(ssh, cs, forward, web)
     allow, tcp, udp = [], set(), set()
     for (proto, port), (_, source) in owned.items():
@@ -6579,8 +6634,11 @@ def ruleset(ssh, cs, forward=None, web=None, manual=()):
             allow.append((port, source))
         else:
             (tcp if proto == "TCP" else udp).add(port)
+    private = {p for p in private if ("TCP", p) not in owned}
     for proto, port in independent_ports(manual, owned, hops):
         require(proto in ("TCP", "UDP"), tr("Invalid selection."))
+        if proto == "TCP" and port in private:
+            continue
         (tcp if proto == "TCP" else udp).add(port)
 
     def numbers(ports):
@@ -6597,7 +6655,7 @@ def ruleset(ssh, cs, forward=None, web=None, manual=()):
         "table inet r4_guard {",
         *sets,
         " chain input {",
-        "  type filter hook input priority 0; policy drop;",
+        "  type filter hook input priority 0; policy " + ("accept" if scoped else "drop") + ";",
         '  iifname "lo" accept',
         "  ct state established,related accept",
         "  meta l4proto { icmp, ipv6-icmp } accept",
@@ -6616,11 +6674,19 @@ def ruleset(ssh, cs, forward=None, web=None, manual=()):
             + ("ip6" if net.version == 6 else "ip")
             + f" saddr {net} tcp dport {numbers([port])} accept"
         )
+    if scoped:
+        # Matching sources have already been accepted. A policy of accept
+        # otherwise makes source-limited SOCKS listeners globally reachable.
+        limited = private | {port for port, _ in allow}
+        if limited:
+            lines.append("  tcp dport { " + numbers(limited) + " } drop")
     return "\n".join(lines + [" }", "}", ""])
 
 
 def desired_rules(ssh=None):
-    return ruleset(ssh_ports() if ssh is None else ssh, *current_inputs(), manual=manual_ports())
+    inputs = current_inputs()
+    return ruleset(guard_ssh() if ssh is None else ssh, *inputs, manual=manual_ports(),
+                   scoped=scoped_guard(), private=private_ports(inputs))
 
 
 def nft_apply(data, save=None):
@@ -6649,9 +6715,46 @@ def _nft_apply(data, live, save):
 def require_guard():
     security_dir()
     require(
-        managed_nft_unit(guard_unit, GUARD_INIT),
+        managed_nft_unit(guard_unit, GUARD_INIT) and (guard / "enabled").is_file()
+        and (guard / "enabled").read_text().strip() in ("auto", "1"),
         tr("Unrecognized firewall service. Existing rules were preserved."),
     )
+
+
+@contextlib.contextmanager
+def ssh_policy_update(ports):
+    """Move the managed SSH jail with the firewall, preserving bans and exemptions."""
+    state = _ban_state() if ports and (guard / "ban.json").is_file() else None
+    if not state:
+        yield
+        return
+    require(jail.is_file() and "jail_sha256" in state, tr(BAN_ERROR))
+    original = jail.read_bytes()
+    line = b"port = " + ",".join(map(str, sorted(ports))).encode()
+    body, count = re.subn(rb"(?m)^port = [0-9,]+$", line, original)
+    require(count == 1, tr(BAN_ERROR))
+    if body == original:
+        yield
+        return
+    path = guard / "ban.json"
+    running = rc("fail2ban", "status") == 0
+    with contextlib.ExitStack() as stack:
+        backups = _stage_node_backups([path, jail], stack)
+        try:
+            atomic(jail, body)
+            sub(["fail2ban-client", "-t"])
+            state["jail_sha256"] = hashlib.sha256(body).hexdigest()
+            atomic(path, (json.dumps(state) + "\n").encode())
+            if running:
+                sub(["fail2ban-client", "reload"])
+                verify_ban(state)
+            yield
+        except BaseException:
+            for file, previous in backups.items():
+                os.replace(previous, file)
+            if running:
+                sub(["fail2ban-client", "reload"])
+            raise
 
 
 def save_firewall(ssh, inputs, old, new):
@@ -6663,7 +6766,9 @@ def save_firewall(ssh, inputs, old, new):
             atomic(path, (json.dumps(sorted(new)) + "\n").encode())
         try:
             if enabled:
-                nft_apply(ruleset(ssh, *inputs, manual=new), guard / "input.nft")
+                with ssh_policy_update(ssh):
+                    nft_apply(ruleset(ssh, *inputs, manual=new, scoped=scoped_guard(),
+                                      private=private_ports(inputs)), guard / "input.nft")
         except BaseException:
             if old != new:
                 if path in backups:
@@ -6673,16 +6778,27 @@ def save_firewall(ssh, inputs, old, new):
             raise
 
 
-def sync_firewall():
-    old = manual_ports()
-    if not old and not (guard / "enabled").exists():
+def sync_firewall(*, boot=False):
+    if _removing:
         return
-    if (guard / "enabled").exists():
+    old = manual_ports()
+    enabled = (guard / "enabled").exists()
+    if enabled:
         require_guard()
-    inputs, ssh = current_inputs(), ssh_ports()
+    inputs = current_inputs()
+    if not enabled and not boot and not (guard / "disabled").exists() and (
+            inputs[0] is not None or inputs[1] is not None):
+        if not can_manage_nftables():
+            warn("Kernel firewall access is unavailable. Check the host firewall and security group.")
+        else:
+            install_guard(scoped=True)
+            return
+    if not enabled and not old:
+        return
+    ssh = guard_ssh()
     # Once a service takes over a manual port, removing that service must
     # close the port instead of bringing back the old unrestricted rule.
-    new = independent_ports(old, *port_plan(ssh, *inputs))
+    new = manual_exceptions(old, ssh, inputs)
     save_firewall(ssh, inputs, old, new)
     if new != old:
         say("Matching manual ports are now managed by their services.")
@@ -6697,7 +6813,7 @@ def edit_manual_ports(entries, remove=False):
     require(entries and all(proto in ("TCP", "UDP") and type(port) is int and 1 <= port <= 65535
                             for proto, port in entries), tr("Port numbers must be between 1 and 65535."))
     old = manual_ports()
-    inputs, ssh = current_inputs(), ssh_ports()
+    inputs, ssh = current_inputs(), guard_ssh()
     plan = port_plan(ssh, *inputs)
     require(independent_ports(entries, *plan) == entries,
             tr("An automatic port cannot be edited here. Change the service instead."))
@@ -6705,6 +6821,9 @@ def edit_manual_ports(entries, remove=False):
         for info in apps.load(root, "panels").values():
             require(("TCP", info["port"]) not in entries,
                     tr("Panel listeners are local only. Use the HTTPS address."))
+    if not remove:
+        require(not entries.intersection(("TCP", p) for p in private_ports(inputs)),
+                tr("Internal listeners cannot be opened by a manual firewall rule."))
     if not remove and node_ready() and (root / ".stopped").exists():
         # Do not reopen stopped listeners or create an exception that will
         # disappear if a subsequent attempt to start the node fails.
@@ -6773,11 +6892,11 @@ GUARD_INIT = """#!/sbin/openrc-run
 # R4 firewall
 depend() {
     need localmount
-    after nftables
-    before r443-web r443-xray r4-relay
+    after nftables sshd dropbear syslog
+    before r443-web r443-xray r4-relay r4-sites fail2ban
 }
 start() {
-    nft -f /etc/r4-security/input.nft
+    /usr/local/bin/r443 firewall-boot
 }
 stop() {
     nft delete table inet r4_guard 2>/dev/null || return 0
@@ -6846,7 +6965,8 @@ def hy2_hop_ruleset(cs):
 
 
 def managed_nft_unit(path, expected):
-    if path.is_symlink() or not path.is_file():
+    if (path.is_symlink() or not path.is_file() or path.stat().st_uid != os.geteuid()
+            or path.stat().st_mode & 0o022):
         return False
     # Accommodate old systemd versions generated before or after usr-merge.
     def normalize(body):
@@ -7001,6 +7121,8 @@ def inbound_rows(data, ssh):
             continue
         if "udp sport 67 udp dport 68" in line or "udp sport 547 udp dport 546" in line:
             continue
+        if re.fullmatch(r"tcp dport (?:\{ [\d, ]+ \}|\d+) drop", line):
+            continue
         match = re.fullmatch(
             r"(?:(?:ip6|ip) saddr ([0-9a-fA-F:./]+) )?(tcp|udp) dport (?:\{ ([\d, ]+) \}|(\d+)) accept",
             line,
@@ -7028,8 +7150,9 @@ def show_inbound(data, ssh, *, live=False):
     try:
         owned, hops = port_plan(ssh, *current_inputs())
         manual = manual_ports()
+        private = private_ports(current_inputs())
     except (OSError, ValueError, KeyError, RuntimeError, TypeError):
-        owned, hops, manual, unknown = {}, [], set(), True
+        owned, hops, manual, private, unknown = {}, [], set(), {}, True
     result = []
     for purpose, proto, port, source in rows:
         key = proto, port
@@ -7047,6 +7170,10 @@ def show_inbound(data, ssh, *, live=False):
         table(("Service", "Protocol", "Port", "Allowed source"), result)
     else:
         warn("No R4 service ports could be identified.")
+    internal = [(name, "TCP", port, "Loopback only") for port, name in sorted(private.items())
+                if ("TCP", port) not in owned]
+    if internal:
+        table(("Service", "Protocol", "Port", "Allowed source"), internal)
     if hops:
         # Advertise the configured external range separately from the
         # listener. Never infer a working redirect from an input rule.
@@ -7083,6 +7210,8 @@ def firewall_status():
             table(("Service", "Protocol", "Port"), [("Manual", *row) for row in sorted(manual)])
             say("Manual rules saved. Enable the firewall with option 2 to apply them.")
         return
+    if scoped_guard():
+        say("Automatic mode manages R4 ports and preserves other inbound services. Option 2 enables strict filtering.")
     try:
         data = sub(["nft", "-n", "list", "table", "inet", "r4_guard"])
         policy = re.search(r"\bpolicy\s+(drop|accept)\b", data)
@@ -7194,47 +7323,70 @@ def security_dir():
         and not guard.stat().st_mode & 0o022
         and marker.is_file() and not marker.is_symlink()
         and marker.read_text() == "r4"
-        and all(not (guard / f).is_symlink() for f in ("enabled", "input.nft", "ban.json", "manual.json", "website.json", "site-action.py")),
+        and all(not (guard / f).is_symlink() for f in ("enabled", "disabled", "input.nft", "ban.json", "manual.json", "website.json", "site-action.py")),
         "The security directory is not managed by R4.",
     )
 
 
 def start_guard():
     with locked():
-        # Take the snapshot under the same lock as the rule installation.
-        with phase(1, 2, "Check SSH access and generate firewall rules"):
-            security_dir()
-            require(
-                not (guard / "enabled").exists() and not (guard / "input.nft").exists(),
-                "The R4 firewall is already enabled.",
-            )
+        install_guard(scoped=False)
+
+
+def install_guard(*, scoped):
+    # Called with the R4 lock held, before exposing new public listeners.
+    with phase(1, 2, "Check SSH access and generate firewall rules"):
+        security_dir()
+        switching = (guard / "enabled").exists() and scoped != scoped_guard()
+        if switching:
+            require_guard()
+        else:
+            require(not (guard / "enabled").exists() and not (guard / "input.nft").exists(),
+                    "The R4 firewall is already enabled.")
             require(not system.exists("r4-guard"), "A service with this name already exists.")
-            ssh = ssh_ports()
-            inputs = current_inputs()
-            old = manual_ports()
-            new = independent_ports(old, *port_plan(ssh, *inputs))
-            data = ruleset(ssh, *inputs, manual=new)
+        ssh = detect_ssh_ports(system.systemd) if scoped else ssh_ports()
+        inputs = current_inputs()
+        old = manual_ports()
+        new = manual_exceptions(old, ssh, inputs)
+        data = ruleset(ssh, *inputs, manual=new, scoped=scoped, private=private_ports(inputs))
+    if not scoped:
         banner("Firewall preview")
         show_inbound(data, ssh)
         warn(
             "Other new inbound traffic will be dropped. Existing connections, loopback, ICMP and DHCP remain allowed."
         )
-        with phase(2, 2, "Apply and save the firewall rules"):
-            if not shutil.which("nft"):
-                system.install("guard")
+    elif ssh:
+        field("SSH · TCP", ", ".join(map(str, sorted(ssh))))
+    with phase(2, 2, "Apply and save the firewall rules"):
+        if not shutil.which("nft") or not shutil.which("ss"):
+            system.install("guard")
+            ssh = detect_ssh_ports(system.systemd) if scoped else ssh_ports()
+            new = manual_exceptions(old, ssh, inputs)
+            data = ruleset(ssh, *inputs, manual=new, scoped=scoped, private=private_ports(inputs))
+        if switching:
+            previous_mode = (guard / "enabled").read_bytes()
+            atomic(guard / "enabled", b"auto" if scoped else b"1")
+            try:
+                save_firewall(ssh, inputs, old, new)
+            except BaseException:
+                atomic(guard / "enabled", previous_mode)
+                raise
+        else:
             require(
                 "table inet r4_guard" not in sub(["nft", "list", "tables"]).splitlines(),
                 "An existing R4 table was found. No changes made.",
             )
             text(guard_unit, GUARD_INIT, 0o644 if system.systemd else 0o755)
             try:
-                nft_apply(data)
-                atomic(guard / "input.nft", data.encode())
-                text(guard / "enabled", "1")
-                system.reload()
-                sub(system.boot("r4-guard", True))
-                if new != old:
-                    atomic(guard / "manual.json", json.dumps(sorted(new)).encode())
+                with ssh_policy_update(ssh):
+                    nft_apply(data)
+                    atomic(guard / "input.nft", data.encode())
+                    text(guard / "enabled", "auto" if scoped else "1")
+                    system.reload()
+                    sub(system.boot("r4-guard", True))
+                    if new != old:
+                        atomic(guard / "manual.json", json.dumps(sorted(new)).encode())
+                    (guard / "disabled").unlink(missing_ok=True)
             except BaseException:
                 clear_guard()
                 raise
@@ -7242,6 +7394,8 @@ def start_guard():
         ("Firewall", "State", "On boot"),
         [("R4 inbound filter", "Active", "Enabled")],
     )
+    if scoped:
+        say("Automatic mode manages R4 ports and preserves other inbound services. Option 2 enables strict filtering.")
     ok("Firewall enabled. Rules will follow future protocol and mode changes.")
 
 
@@ -7413,6 +7567,51 @@ def verify_ban(state):
                         for net in networks) for s in state["allowlist"]), fail)
 
 
+def log_receiver():
+    # BusyBox syslogd can leave the socket inode behind on shutdown.
+    # A pathname alone does not establish that a logger is running.
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
+            probe.connect("/dev/log")
+        return True
+    except OSError:
+        return False
+
+
+def prepare_ssh_log(state):
+    if system.systemd:
+        return
+    if not log_receiver() and system.exists("syslog"):
+        if rc("syslog", "status") != 0:
+            require(rc("syslog", "start") == 0, tr("Enable syslog before continuing."))
+            state["syslog_started"] = True
+        if not system.enabled("syslog") and not Path("/etc/runlevels/boot/syslog").exists():
+            sub(system.boot("syslog", True))
+            state["syslog_enabled"] = True
+        for _ in range(20):
+            if log_receiver():
+                break
+            time.sleep(0.1)
+        require(log_receiver(), tr("Enable syslog before continuing."))
+    if not Path("/var/log/messages").exists() and Path("/dev/log").is_socket() and shutil.which("logger"):
+        sub(["logger", "-t", "r4", "Checking SSH log availability"])
+        for _ in range(10):
+            if Path("/var/log/messages").exists():
+                break
+            time.sleep(0.1)
+    require(Path("/var/log/messages").exists(), tr("Enable syslog before continuing."))
+
+
+def restore_ssh_log(state, previous=None):
+    previous = previous or {}
+    if system.systemd:
+        return
+    if state.get("syslog_enabled") and not previous.get("syslog_enabled") and system.enabled("syslog"):
+        sub(system.boot("syslog", False))
+    if state.get("syslog_started") and not previous.get("syslog_started") and rc("syslog", "status") == 0:
+        require(rc("syslog", "stop") == 0, tr("Could not stop ") + "syslog")
+
+
 def protect(allowlist=None):
     security_dir()
     previous = _ban_state()
@@ -7440,16 +7639,6 @@ def protect(allowlist=None):
             ["grep", "-P", "r4"], input=b"r4\n", capture_output=True, timeout=5
         ).returncode:
             system.install("ban")
-    if not system.systemd and not Path("/var/log/messages").exists():
-        if not Path("/dev/log").exists() and system.exists("syslog"):
-            require(rc("syslog", "start") == 0, tr("Enable syslog before continuing."))
-        if Path("/dev/log").is_socket() and shutil.which("logger"):
-            sub(["logger", "-t", "r4", "Checking SSH log availability"])
-            for _ in range(10):
-                if Path("/var/log/messages").exists():
-                    break
-                time.sleep(0.1)
-        require(Path("/var/log/messages").exists(), tr("Enable syslog before continuing."))
     # Configure the distro SSH jail in a reversible drop-in. A second copy
     # would still ban allowlisted users under the distribution's defaults.
     state["section"] = "sshd"
@@ -7463,6 +7652,7 @@ def protect(allowlist=None):
         backups = _stage_node_backups([jail, path], stack)
         touched = False
         try:
+            prepare_ssh_log(state)
             # known/ignoreip is undefined on some releases. Probe the merged
             # settings without our addresses before extending existing lists.
             state["ddos"] = False
@@ -7512,6 +7702,7 @@ def protect(allowlist=None):
                         sub(["fail2ban-client", "reload"])
                 elif rc("fail2ban", "status", True) == 0:
                     require(rc("fail2ban", "stop") == 0, tr("Could not stop Fail2ban."))
+            restore_ssh_log(state, previous)
             raise
     ok("SSH login protection is active.")
     shield.follow_ssh(True)
@@ -7534,6 +7725,7 @@ def _ban_state():
     state = json.loads(before.read_text())
     require(
         isinstance(state, dict) and isinstance(state.get("running"), bool) and isinstance(state.get("boot"), bool)
+        and all(type(state.get(k, False)) is bool for k in ("syslog_started", "syslog_enabled"))
         and state.get("section", "sshd") in ("sshd", "r4-sshd")
         and isinstance(state.get("allowlist", []), list)
         and all(isinstance(s, str) and allow_network(s) == s for s in state.get("allowlist", [])),
@@ -7572,6 +7764,7 @@ def unprotect():
                 require(rc("fail2ban", "start") == 0, "Could not start Fail2ban.")
             elif running:
                 require(rc("fail2ban", "stop") == 0, "Could not stop Fail2ban.")
+            restore_ssh_log(state)
         except BaseException:
             if jail in backups:
                 os.replace(backups[jail], jail)
@@ -7691,7 +7884,7 @@ def security_menu():
         "Security",
         {
             "1": "Firewall, SSH and website status",
-            "2": "Enable the IPv4 / IPv6 firewall immediately",
+            "2": "Enable strict filtering · block other inbound ports",
             "3": "Enable or update permanent SSH bans",
             "4": "Remove the R4 firewall",
             "5": "Restore previous Fail2ban settings",
@@ -7700,6 +7893,7 @@ def security_menu():
             "8": "SSH allowlist",
             "9": "Unban one SSH address",
             "W": "Website traffic protection",
+            **({"A": "Use automatic port management"} if not scoped_guard() else {}),
             **({"R": "Resync active service ports"} if (guard / "enabled").exists() else {}),
             "0": "Back",
         },
@@ -7714,11 +7908,16 @@ def security_menu():
         return shield.menu()
     elif v == "2":
         start_guard()
+    elif v == "A":
+        with locked():
+            install_guard(scoped=True)
     elif v == "3":
         protection_menu()
     elif v == "4":
         with locked():
             clear_guard()
+            security_dir()
+            atomic(guard / "disabled", b"1")
     elif v == "5":
         if (guard / "ban.json").exists():
             warn("Restoring settings keeps ban history. Use option 9 first to unban an address.")
@@ -7847,7 +8046,9 @@ def _check_relay_destinations(routes):
 def _require_relay():
     require(
         relay.is_dir() and not relay.is_symlink()
+        and relay.stat().st_uid == os.geteuid() and not relay.stat().st_mode & 0o022
         and relay_unit.is_file() and not relay_unit.is_symlink()
+        and relay_unit.stat().st_uid == os.geteuid() and not relay_unit.stat().st_mode & 0o022
         and relay_unit.read_text() == RELAY_INIT
         and (relay / "realm").is_file() and not (relay / "realm").is_symlink()
         and not (relay / "active").is_symlink(),
@@ -7915,6 +8116,8 @@ def provision_relay():
 
 @contextlib.contextmanager
 def _suspend_node():
+    if not _removing:
+        apps.require_independent_session()
     marker = root / ".stopped"
     require(not marker.is_symlink(), tr("Unrecognized service files. Removal stopped."))
     stopped = marker.exists()
@@ -8200,10 +8403,43 @@ def relay_menu():
 
 
 def remove_user(name):
-    if any(u.pw_name == name for u in pwd.getpwall()):
+    users = [u for u in pwd.getpwall() if u.pw_name == name]
+    groups = [g for g in grp.getgrall() if g.gr_name == name]
+    require(name in {"r443web", "r443x", "r4relay", "r4sites", *PANEL_USER.values()}
+            and all(user.pw_uid != 0 for user in users) and all(group.gr_gid != 0 for group in groups),
+            tr("Unexpected service account. Removal stopped."))
+    if users:
         sub(system.remove(name))
     if any(g.gr_name == name for g in grp.getgrall()):
         sub(system.remove(name, True))
+    require(not any(u.pw_name == name for u in pwd.getpwall())
+            and not any(g.gr_name == name for g in grp.getgrall()),
+            tr("A managed service account is still present. Check the account database."))
+
+
+def check_mounts(folders):
+    """Never descend into mounted volumes, including same-device bind mounts."""
+    if not folders:
+        return
+    listing = MOUNTINFO
+    if not listing.exists() and not sys.platform.startswith("linux"):
+        return
+    roots = {str(folder.resolve()) for folder in folders}
+    for line in listing.read_text(errors="surrogateescape").splitlines():
+        point = re.sub(r"\\([0-7]{3})", lambda v: chr(int(v[1], 8)), line.split()[4])
+        require(not any(point == p or point.startswith(p + "/") for p in roots),
+                tr("Unmount volumes inside R4-managed directories before uninstalling."))
+
+
+def removal_warning(folders):
+    if (root / "panels").exists():
+        warn("Uninstalling deletes both panels and their databases. Back up panel data first.")
+    if folders:
+        warn("Uninstalling deletes the following R4-created websites, including uploaded files and detached projects.")
+        for folder in folders:
+            field("Folder", folder)
+    warn("Removing credentials, subscriptions, site, certificates, Realm and R4 files. Restoring prior network settings.")
+    warn("Shared packages, system logs and other apps are preserved.")
 
 
 def _check_uninstall():
@@ -8211,16 +8447,27 @@ def _check_uninstall():
     reason = tr("Unrecognized service files. Removal stopped.")
     require(not root.is_symlink() and (not root.exists() or node_ready()), reason)
     projects.uninstall_check()
+    check_mounts([root, relay, guard, projects.base, *projects.purge_folders()])
     installed_units = [u for u in core_units(root) if system.exists(u)]
     if node_ready():
+        marker = root / "managed"
+        require(root.is_dir() and root.stat().st_uid == os.geteuid() and not root.stat().st_mode & 0o022
+                and marker.is_file() and not marker.is_symlink() and marker.stat().st_nlink == 1
+                and marker.stat().st_uid == os.geteuid() and not marker.stat().st_mode & 0o077
+                and marker.read_text() == NODE_MARKER, reason)
         for group in ("panels", "monitor"):
             apps.check_ownership(group)
-    if node_ready():
+        if os.path.lexists(apps.notice_record):
+            apps.read_notice()
+        if os.path.lexists(netunit):
+            require(not netunit.is_symlink() and netunit.is_file()
+                    and netunit.read_text() in (cake_unit(True), cake_unit(False)), reason)
         require(
             not (root / "domain").is_symlink()
             and "r443-xray" in installed_units
             and all(
                 system.path(u).is_file() and not system.path(u).is_symlink()
+                and system.path(u).stat().st_uid == os.geteuid() and not system.path(u).stat().st_mode & 0o022
                 and system.path(u).read_text()
                 .startswith(
                     "# Managed by Reality443\n"
@@ -8242,28 +8489,142 @@ def _check_uninstall():
             tr("Unrecognized firewall service. Existing rules were preserved."),
         )
         require(
-            all(p.name in ("managed", "enabled", "input.nft", "ban.json", "manual.json", "website.json", "site-action.py") and p.is_file()
+            all(p.name in ("managed", "enabled", "disabled", "input.nft", "ban.json", "manual.json", "website.json", "site-action.py")
+                and p.is_file() and not p.is_symlink()
                 for p in guard.iterdir()),
             tr("The security directory is not managed by R4."),
         )
     return installed_units
 
 
-def uninstall():
+def removal_inventory(installed_units, folders):
+    """Record what must disappear before removing the management command."""
+    services = set(installed_units)
+    paths = {root, guard, relay, projects.base, *folders}
+    tables = set()
+    if node_ready():
+        for group in ("panels", "monitor"):
+            services.update("r4-" + name for name in apps.load(root, group))
+        paths.update(Path("/var/log") / (name + ".log") for name in installed_units)
+        if netunit.exists():
+            services.add("r443-cake")
+        state = Path("/etc/r443-tcp-state.json")
+        if state.is_file():
+            paths.update((state, Path("/etc/sysctl.d/99-r443-tcp.conf")))
+        if (root / "hy2-hop.nft").exists() or system.path("r4-hy2-hop").exists():
+            services.add("r4-hy2-hop")
+            tables.add("r4_hy2_hop")
+        if shield.enabled():
+            services.add(SITEGUARD_UNIT)
+            if shield.load()["linked"]:
+                paths.update(shield.jail_paths)
+    if relay.exists():
+        services.add("r4-relay")
+    if projects.base.exists() and system.path(SITES_UNIT).exists():
+        services.add(SITES_UNIT)
+    if (guard / "ban.json").exists():
+        paths.add(jail)
+    if guard.exists() and (guard_unit.exists() or (guard / "input.nft").exists()):
+        services.add("r4-guard")
+        tables.add("r4_guard")
+    if tables:
+        require(shutil.which("nft"), tr("Install nftables to verify removal of the managed rules."))
+        sub(["nft", "list", "tables"])
+    for unit in services:
+        path = system.path(unit)
+        paths.add(path)
+        if system.systemd:
+            paths.add(path.parent / "multi-user.target.wants" / path.name)
+        else:
+            paths.add(Path("/etc/runlevels/default") / unit)
+            paths.add(Path("/run") / (unit + ".pid"))
+    return paths, tables
+
+
+def verify_removal(paths, tables):
+    remaining = [str(p) for p in paths if os.path.lexists(p)]
+    if tables:
+        active = set(sub(["nft", "list", "tables"]).splitlines())
+        remaining.extend(name for name in tables if "table inet " + name in active)
+    if remaining:
+        for item in sorted(remaining):
+            field("Still present", item, "red")
+        raise RuntimeError(tr("Managed files remain. Review the removal result."))
+
+
+def removal_scope(inventory):
+    # Bind a requested removal to this exact installation, including the
+    # identity of every project folder. No credentials are put in arguments.
+    paths, tables = inventory
+    entries = []
+    for path in sorted(set(paths) | {root / "managed", projects.ledger, root / "monitor/managed.json"}):
+        if os.path.lexists(path):
+            st = path.lstat()
+            entries.append([str(path), st.st_dev, st.st_ino])
+    return hashlib.sha256(json.dumps([entries, sorted(tables)]).encode()).hexdigest()
+
+
+def handoff_uninstall(scope):
+    target = Path("/usr/local/bin/r443")
+    require(target.is_file() and not target.is_symlink() and target.stat().st_uid == 0
+            and not target.stat().st_mode & 0o022 and target == Path(__file__).resolve(),
+            tr("Use the installed r4 command to uninstall from Komari."))
+    warn("Uninstall will close this Komari terminal. The system will finish the verified removal independently.")
+    if system.systemd:
+        require(shutil.which("systemd-run"), tr("Use an independent SSH session or the server console."))
+        sub(["systemd-run", "--quiet", "--collect", "--service-type=exec",
+             "--unit=r4-uninstall-" + str(os.getpid()), "--setenv=R4_UNINSTALL_SCOPE=" + scope,
+             str(target), "uninstall"])
+    else:
+        # A new session survives the closing PTY. Use a clean environment
+        # and only the fixed local uninstaller, with no shell interpolation.
+        sp.Popen([str(target), "uninstall"], env={"PATH": os.environ["PATH"], "HOME": "/root",
+                 "R4_UNINSTALL_SCOPE": scope}, start_new_session=True, close_fds=True,
+                 stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    ok("Uninstall handed off. Verify the result from the server console.")
+
+
+def uninstall(*, approved=None):
+    global _removing
     banner(tr("Uninstall R4"))
-    with phase(1, 3, "Verify ownership of managed files"):
+    with phase(1, 4, "Verify ownership of managed files"):
         installed_units = _check_uninstall()
-    warn(
-        tr(
-            "Removing credentials, subscriptions, site, certificates, Realm and R4 files. Restoring prior network settings."
-        )
-    )
-    warn(tr("Shared packages, system logs and other apps are preserved."))
-    if (root / "panels").exists():
-        warn("Uninstalling deletes both panels and their databases. Back up panel data first.")
-    with phase(2, 3, "Stop services and restore network settings"):
+        folders = projects.purge_folders()
+        inventory = removal_inventory(installed_units, folders)
+        delegated = os.environ.get("R4_UNINSTALL_SCOPE", "")
+        if delegated:
+            require(secrets.compare_digest(delegated, removal_scope(inventory)),
+                    tr("The installation changed after confirmation. Removal stopped."))
+        elif approved is not None:
+            require(approved == folders, tr("Projects changed. Reopen the menu and try again."))
+        else:
+            removal_warning(folders)
+    if not delegated and apps.own_terminal():
+        handoff_uninstall(removal_scope(inventory))
+        raise SystemExit(0)
+    _removing = True
+    try:
+        _remove_installation(installed_units, inventory)
+    except Exception:
+        if delegated:
+            removal_event("Independent R4 removal failed. Check the server console and R4 files.")
+        raise
+    finally:
+        _removing = False
+
+
+def removal_event(message):
+    if shutil.which("logger"):
+        with contextlib.suppress(OSError, sp.TimeoutExpired):
+            sp.run(["logger", "-t", "r443", message], capture_output=True, timeout=5)
+
+
+def _remove_installation(installed_units, inventory):
+    with phase(2, 4, "Stop services and restore network settings"):
+        remove_sub_watcher(strict=True)
         if node_ready():
             stop_node()
+            apps.restore_notice()
         clear_hy2_hop()
         if relay.exists():
             forget("r4-relay")
@@ -8273,16 +8634,11 @@ def uninstall():
             unprotect()
             clear_guard()
             (guard / "manual.json").unlink(missing_ok=True)
+            (guard / "disabled").unlink(missing_ok=True)
             (guard / "managed").unlink()
             guard.rmdir()
-    with phase(3, 3, "Remove managed files and service accounts"):
+    with phase(3, 4, "Remove managed files and service accounts"):
         projects.remove()
-        Path("/run/r4-guard-pending").unlink(missing_ok=True)
-        for svc in ("r4-controller", "r4-controller-web", "r4-agent"):
-            uf = system.path(svc)
-            if uf.is_file() and not uf.is_symlink() and "Managed by Reality443" in uf.read_text(errors="replace")[:140]:
-                forget(svc)
-                uf.unlink()
         if node_ready():
             if netunit.is_file() and not netunit.is_symlink() and "Managed by Reality443" in netunit.read_text()[:140]:
                 forget("r443-cake")
@@ -8300,16 +8656,19 @@ def uninstall():
                             and old_web_log.stat().st_uid == pwd.getpwnam("r443web").pw_uid):
                         old_web_log.unlink()
             apps.remove_units()
+            check_mounts([root])
             shutil.rmtree(root)
             for user in ("r443x", "r443web"):
                 remove_user(user)
         if relay.exists():
             relay_unit.unlink()
+            check_mounts([relay])
             shutil.rmtree(relay)
             Path("/run/r4-relay.pid").unlink(missing_ok=True)
             remove_user("r4relay")
-        remove_sub_watcher()
         system.reload()
+    with phase(4, 4, "Verify service files, startup links and firewall cleanup"):
+        verify_removal(*inventory)
         alias = Path("/usr/local/bin/r4")
         target = Path("/usr/local/bin/r443")
         managed_target = (
@@ -8340,6 +8699,8 @@ def uninstall():
         ):
             LANG_FILE.unlink()
         Path("/run/r443.lock").unlink(missing_ok=True)
+    if os.environ.get("R4_UNINSTALL_SCOPE"):
+        removal_event("Independent R4 removal completed.")
     ok(tr("R4 removed."))
     raise SystemExit(0)
 
@@ -8454,6 +8815,9 @@ def action(name):
     cmd = name
     if name == "uninstall":
         return uninstall()
+    if name == "firewall-boot":
+        require_guard()
+        return sync_firewall(boot=True)
     if name == "misc":
         return projects.menu()
     if name == "security":
@@ -8735,13 +9099,13 @@ def menu():
                 if not name:
                     continue
             elif name == "uninstall":
-                if (root / "panels").exists():
-                    warn("Uninstalling deletes both panels and their databases. Back up panel data first.")
-                if projects.active():
-                    warn("Project hosting will stop. Files under /home will remain.")
-                warn("Removing credentials, subscriptions, site, certificates, Realm and R4 files. Restoring prior network settings.")
+                folders = projects.purge_folders()
+                removal_warning(folders)
                 if choose("Uninstall R4", {"1": "Remove R4 and its data now", "0": "Back"}) != "1":
                     continue
+                with locked():
+                    uninstall(approved=folders)
+                return
             result = None
             if name == "help":
                 help_text()

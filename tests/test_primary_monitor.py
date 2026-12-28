@@ -96,6 +96,8 @@ class LocalMonitor(unittest.TestCase):
         self.mock(m, "front_active", return_value=False)
         self.mock(m, "rc", return_value=0)
         self.mock(m, "system", m.Linux("debian"))
+        self.mock(m.system, "reload")
+        self.mock(m.system, "path", side_effect=lambda name: self.root / (name + ".service"))
         self.mock(m.system, "exists", return_value=False)
         self.mock(m, "clients", return_value=[])
         self.mock(m.projects, "active", return_value=[])

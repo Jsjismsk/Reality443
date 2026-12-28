@@ -2,6 +2,7 @@
 
 import contextlib
 import ctypes
+import hashlib
 import http.client
 import json
 import os
@@ -35,12 +36,62 @@ def local_ready(port):
         conn.close()
 
 
+def root_allowed(base, settings):
+    """Verify the independent service, permission record and binary at every boot."""
+    record = base.parent / "managed.json"
+    node = base.parent.parent
+    # Root access is tied to an active secondary. A role switch or a
+    # partially completed disconnect must also block an automatic restart.
+    if (os.path.lexists(node / ".stopped") or os.path.lexists(node.parent / "r4-relay/active")
+            or any((node / "subscriptions").glob("sub-*"))):
+        return False
+    for folder in (base.parent.parent, base.parent, base, base / "admin"):
+        st = folder.lstat()
+        if not folder.is_dir() or folder.is_symlink() or st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+    if (base / "admin").stat().st_mode & 0o077 or os.path.lexists(base.parent / "paused"):
+        return False
+    for item in (node / "managed", record, base / "config.json", base / "program", base / "monitor.py"):
+        st = item.lstat()
+        if not item.is_file() or item.is_symlink() or st.st_nlink != 1 or st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+        if item.suffix == ".json" and st.st_mode & 0o077:
+            return False
+    if (node / "managed").read_bytes() != b"Reality443 managed node\n":
+        return False
+    info = json.loads(record.read_bytes())["komari-agent"]
+    if (info.get("access") != "root" or info.get("local") or info["endpoint"] != settings["endpoint"]
+            or settings.get("disable_web_ssh") is not False or settings.get("ignore_unsafe_cert") is not False
+            or settings.get("disable_auto_update") is not True or not settings.get("token")):
+        return False
+    url = urllib.parse.urlsplit(settings["endpoint"])
+    if url.scheme != "https" or not url.hostname or url.username is not None or url.path or url.query or url.fragment:
+        return False
+    digest = hashlib.sha256()
+    with (base / "program").open("rb") as binary:
+        for chunk in iter(lambda: binary.read(262144), b""):
+            digest.update(chunk)
+    return digest.hexdigest() == info["sha256"]
+
+
 def run():
-    if os.geteuid() == 0:
+    privileged = sys.argv[1:] == ["--root-agent"]
+    if (sys.argv[1:] and not privileged) or (os.geteuid() == 0) != privileged:
         return 1
     os.umask(0o077)
-    base = Path(__file__).resolve().parent
-    state = base / "work" / "connection"
+    base = Path(__file__).absolute().parent
+    settings = json.loads((base / "config.json").read_bytes())
+    if privileged:
+        if os.getegid() != 0 or not root_allowed(base, settings):
+            return 1
+    elif settings.get("disable_web_ssh") is not True:
+        return 1
+    work = base / ("admin" if privileged else "work")
+    state = work / "connection"
+    tempdir = work / "tmp"
+    tempdir.mkdir(mode=0o700, exist_ok=True)
+    if tempdir.is_symlink() or tempdir.stat().st_uid != os.geteuid() or tempdir.stat().st_mode & 0o077:
+        return 1
     parent = os.getpid()
     prctl = ctypes.CDLL(None).prctl
 
@@ -55,7 +106,7 @@ def run():
             output.write(value)
         os.replace(temp, state)
 
-    endpoint = urllib.parse.urlsplit(json.loads((base / "config.json").read_text())["endpoint"])
+    endpoint = urllib.parse.urlsplit(settings["endpoint"])
     if endpoint.scheme == "http":
         if endpoint.hostname != "127.0.0.1" or not endpoint.port:
             return 1
@@ -63,13 +114,14 @@ def run():
         while not local_ready(endpoint.port):
             time.sleep(2)
     write("connecting")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_")}
+    env.update(HOME=pwd.getpwuid(0).pw_dir if privileged else str(work), TMPDIR=str(tempdir))
+    if privileged:
+        env["R4_KOMARI_SESSION"] = "1"
     process = subprocess.Popen(
         [base / "program", "--config", base / "config.json"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        # OpenRC sets HOME from passwd when switching users. Restore the
-        # service workspace so Komari can find an interactive shell without
-        # enabling password logins or changing the account's nologin shell.
-        env=dict(os.environ, HOME=str(base / "work")),
+        cwd=work, env=env,
         preexec_fn=guard,
     )
 

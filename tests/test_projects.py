@@ -133,7 +133,7 @@ class Projects(unittest.TestCase):
         self.add()
         self.assertEqual((home / "index.html").read_text(), "personal")
         self.sites.remove()
-        self.assertEqual((home / "index.html").read_text(), "personal")
+        self.assertFalse(home.exists())
         self.assertFalse(self.sites.base.exists())
 
     def test_reverse_proxy_edit_and_saved_endpoint(self):
@@ -148,6 +148,45 @@ class Projects(unittest.TestCase):
         self.assertNotIn("https://app.example.org", text)
         self.assertEqual(text.count("reverse_proxy "), 1)
         self.assertFalse(self.sites.home.exists())
+
+    def test_uninstall_removes_detached_roots_without_following_links(self):
+        path = self.add()
+        other = self.sites.home / "unrelated"
+        other.mkdir()
+        original = other / "unrelated.txt"
+        original.write_text("untouched")
+        (path / "external-link").symlink_to(other, target_is_directory=True)
+        (path / "uploaded").write_text("custom data")
+        self.run_menu("1", "4", "1", "1")
+        self.assertEqual(self.sites.purge_folders(), [path])
+        self.assertFalse(self.sites.active())
+        self.sites.remove()
+        self.assertEqual(original.read_text(), "untouched")
+        self.assertFalse(path.exists() or self.sites.base.exists())
+
+    def test_recreated_or_forged_website_folders_are_never_removed(self):
+        path = self.add()
+        original = path.with_name("moved")
+        path.rename(original)
+        path.mkdir()
+        marker = path / ".r4-static"
+        marker.write_bytes((original / ".r4-static").read_bytes())
+        marker.chmod(0o600)
+        (path / "unrelated").write_text("keep")
+        with self.assertRaises(RuntimeError):
+            self.sites.remove()
+        self.assertTrue((path / "unrelated").exists())
+        self.assertTrue((original / "index.html").exists())
+        self.assertTrue(self.sites.base.exists())
+
+    def test_uninstall_stops_before_traversing_a_mount(self):
+        folder = self.add()
+        mountinfo = self.base / "mounts"
+        mountinfo.write_text("10 9 8:1 / " + str(folder.resolve() / "mount") + " rw - ext4 /dev/a rw\n")
+        with patch.object(m, "MOUNTINFO", mountinfo), self.assertRaisesRegex(RuntimeError, "Unmount"):
+            self.sites.remove()
+        self.assertIn("r4-sites", self.running)
+        self.assertTrue(folder.is_dir())
 
     def test_shared_real_listener_reuses_caddy_without_replacing_website(self):
         self.web_node()

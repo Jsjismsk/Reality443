@@ -142,7 +142,7 @@ class Linux:
             pkgs = {
                 "caps": ["libcap-setcap"],
                 "tc": ["iproute2-tc"],
-                "guard": ["nftables"],
+                "guard": ["nftables", "iproute2-ss"],
                 # Fail2ban's nftables action uses grep -P when removing a
                 # jail. BusyBox grep cannot safely clean up shared tables.
                 "ban": ["fail2ban", "fail2ban-openrc", "nftables", "grep"],
@@ -157,7 +157,7 @@ class Linux:
             pkgs = {
                 "caps": ["libcap2-bin"],
                 "tc": ["iproute2"],
-                "guard": ["nftables"],
+                "guard": ["nftables", "iproute2"],
                 "ban": ["fail2ban", "python3-systemd", "nftables"],
             }[feature]
             return [
@@ -283,8 +283,10 @@ WantedBy=multi-user.target
             order = f"After=network-online.target systemd-sysctl.service {deps}\nRequires={deps}"
             commands = "ExecStart=/usr/bin/python3 -I /opt/reality443/cake.py boot"
         elif name == "r4-guard":
-            order = "After=nftables.service firewalld.service\nBefore=r443-web.service r443-xray.service r4-relay.service"
-            commands = f"ExecStart={nft} -f /etc/r4-security/input.nft\nExecStop=-{nft} delete table inet r4_guard"
+            order = ("After=nftables.service firewalld.service ssh.socket sshd.socket ssh.service sshd.service dropbear.service\n"
+                     "Before=r443-web.service r443-xray.service r4-relay.service r4-sites.service fail2ban.service")
+            commands = ("ExecStart=/usr/local/bin/r443 firewall-boot\n"
+                        f"ExecStop=-{nft} delete table inet r4_guard")
         elif name == "r4-hy2-hop":
             order = "After=nftables.service firewalld.service r4-guard.service\nBefore=r443-xray.service"
             commands = f"ExecStart={nft} -f /opt/reality443/hy2-hop.nft\nExecStop=-{nft} delete table inet r4_hy2_hop"

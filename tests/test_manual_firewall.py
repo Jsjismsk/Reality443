@@ -255,6 +255,38 @@ class ManualFirewall(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(m.manual_ports(), {("TCP", 31000)})
 
+    def test_scoped_setup_strict_switch_and_rule_rollback(self):
+        self.node(SS, SOCKS, HY2)
+        with patch.object(m, "can_manage_nftables", return_value=True), \
+                patch.object(m, "detect_ssh_ports", return_value={SSH}):
+            m.sync_firewall()
+            self.assertTrue(m.scoped_guard())
+            self.assertIn("policy accept;", self.live)
+            self.assertIn("tcp dport { 31000 } drop", self.live)
+            self.assertIn(("TCP", SSH, "Any"), self.rows())
+            before = self.snapshot()
+            self.fail_step = "apply"
+            with self.assertRaises(RuntimeError):
+                m.start_guard()
+            self.assertEqual(before, self.snapshot())
+            m.start_guard()
+            self.assertFalse(m.scoped_guard())
+            self.assertIn("policy drop;", self.live)
+            m.install_guard(scoped=True)
+            self.assertTrue(m.scoped_guard())
+            self.assertIn("policy accept;", self.live)
+
+    def test_ssh_detection_failure_preserves_scoped_firewall(self):
+        self.node(SS)
+        with patch.object(m, "can_manage_nftables", return_value=True), \
+                patch.object(m, "detect_ssh_ports", return_value=set()):
+            m.sync_firewall()
+        before = self.snapshot()
+        with patch.object(m, "ssh_ports", side_effect=RuntimeError("SSH ports")), self.assertRaises(RuntimeError):
+            m.start_guard()
+        self.assertEqual(before, self.snapshot())
+        self.assertIn("policy accept;", self.live)
+
     def test_status_identifies_shared_443_protocols_and_manual_ports(self):
         self.node(REALITY, SS, CHAIN, HY2, SOCKS, web=True)
         m.edit_manual_ports({("TCP", 8099)})

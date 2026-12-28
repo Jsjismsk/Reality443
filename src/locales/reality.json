@@ -40,13 +40,9 @@
   "REALITY website updated. Credentials are unchanged. Refresh the subscription or reimport the link.": ["已更新 REALITY 目标，节点密钥未变。请刷新订阅或重新导入链接。", "Сайт REALITY обновлён. Ключи сохранены. Обновите подписку или импортируйте ссылку заново."],
   "Komari terminal route updated. Panel links and browser passes are unchanged.": ["已更新 Komari 终端路由，原有面板链接和浏览器通行凭据保持不变。", "Маршрут терминала Komari обновлён. Ссылки панелей и пропуска браузера сохранены."],
   "The Agent connects over HTTPS and WebSocket. Choose its permissions after pairing.": ["探针通过 HTTPS 与 WebSocket 连接，填写配对信息后可选择权限。", "Агент использует HTTPS и WebSocket. Выберите права после ввода данных."],
-  "Remote control lets this panel open a terminal, run commands and access files as r443mon. Only authorize a trusted panel.": ["远程控制允许该面板以 r443mon 身份打开终端、执行命令和访问文件。请只授权给可信面板。", "Панель сможет открывать терминал, выполнять команды и обращаться к файлам с правами r443mon. Разрешайте это только доверенной панели."],
   "Komari Agent permissions": ["Komari 探针权限", "Права агента Komari"],
   "Monitoring only": ["仅监控", "Только мониторинг"],
-  "Monitoring and remote control as r443mon": ["监控与远程控制 · r443mon 用户", "Мониторинг и управление от имени r443mon"],
   "Remote control remains disabled. Check monitoring with r4 check.": ["远程控制保持关闭。请用 r4 check 检查监控连接。", "Удалённое управление отключено. Проверьте мониторинг командой r4 check."],
   "Komari remote control": ["Komari 远程控制", "Удалённое управление Komari"],
-  "Enabled as r443mon": ["已启用 · r443mon 用户", "Включено для r443mon"],
-  "On an older primary, update R4 and use P → 6 before opening the terminal.": ["旧版主节点需先更新 R4，再按 P → 6 更新终端路由。", "На старом основном узле обновите R4 и выберите P → 6 перед открытием терминала."],
   "Refresh Komari terminal route without changing links": ["更新 Komari 终端路由 · 保留链接", "Обновить маршрут терминала Komari без смены ссылок"]
 }

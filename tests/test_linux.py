@@ -86,7 +86,7 @@ class PlatformTests(unittest.TestCase):
                         "/etc/systemd/system/r443-web.service",
                     )
                     self.assertIn("cake.py boot", m.system.oneshot("r443-cake"))
-                    self.assertIn("input.nft", m.system.oneshot("r4-guard"))
+                    self.assertIn("/usr/local/bin/r443 firewall-boot", m.system.oneshot("r4-guard"))
                     hop_unit = m.system.oneshot("r4-hy2-hop")
                     self.assertIn("hy2-hop.nft", hop_unit)
                     self.assertIn("r4_hy2_hop", hop_unit)

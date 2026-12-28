@@ -1,12 +1,12 @@
-# R4 · Reality443 v1.9.0
+# R4 · Reality443 v1.10.0
 
-**New in v1.9.0** · Choose a local site, an external REALITY target or an HTTPS redirect on 443. Enable Komari remote control per secondary. Existing users can keep their node keys, subscriptions and panel links.
+**v1.10.0 · Fresh installations** · Remote control on a secondary runs as root when explicitly enabled. Automatic port management follows active services and detects SSH listeners. Full removal includes R4-created website directories.
 
 Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains and automatically enroll their own Komari Agent. Secondary nodes can report to the primary through an authenticated agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[Download v1.9.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.9.0/Reality443-v1.9.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.9.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.9.0)
+[Download v1.10.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.10.0/Reality443-v1.10.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.10.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.10.0)
 
-[中文安装、升级和参数选择指南](docs/guide-zh.md)
+[中文安装、权限和参数选择指南](docs/guide-zh.md)
 
 ## Install
 
@@ -20,7 +20,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.9.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.10.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -29,9 +29,9 @@ The installer checks the manager's SHA-256 digest, installs it at `/usr/local/bi
 - To install the manager without entering the menu, run `sh /root/r4-install.sh --menu-only` after downloading the installer.
 - To use the manager bundled in the release ZIP, extract it and run `sh install.sh --local` from the extracted directory. Use `sh install.sh --local --menu-only` for a noninteractive manager update. Dependencies and service binaries still require network access.
 
-### Upgrade an existing node
+### Install and verify
 
-Run the installer above with `--menu-only` to update the manager. Check `r4 version`. The new menu and most fixes are available immediately. Use **`r4 refresh`** only when you want to rebuild managed Xray and Caddy files and restart services on a running node. A short connection interruption is expected. Back up any manual changes to generated files first. Refresh keeps node credentials, the website, existing overrides and the subscription URL. It reuses installed Xray and Caddy binaries. Rebuilding a configuration that uses SS may download the pinned Rust tools. Use `r4 repair` to resume an interrupted initial certificate request. Never uninstall just to upgrade.
+Run `r4 install` on a clean host. Check the manager with `r4 version`, view configuration with `r4 status`, and test live services with `r4 check`. On this installation, `r4 refresh` rebuilds managed files and briefly restarts services. Back up any manual edits first. Use `r4 repair` after an interrupted certificate request.
 
 ## Language
 
@@ -69,13 +69,13 @@ The panel services are `r4-mmw` and `r4-komari`. Their working directories are `
 
 On a new primary, promotion or first panel installation, R4 sets up `r4-komari-agent` automatically. The agent connects to the local Komari listener on `127.0.0.1`. Complete the normal Komari administrator setup in the browser, then sign in to see the new **R4 Primary** entry. It is hidden from guests by default. Reporting starts once Komari leaves its setup screen.
 
-On existing primaries, update the manager and choose **P → 5** or `r4 panels` → **5** to install or repair local monitoring. Use **P → 3** first if panels are missing. `r4 status` shows the agent state. `r4 check` verifies connectivity. The installer preserves an independently running or boot-enabled `komari-agent`. No new public port is required.
+On the primary, choose **P → 5** or `r4 panels` → **5** to install or repair local monitoring. Use **P → 3** first if panels are missing. `r4 status` shows the agent state. `r4 check` verifies connectivity. The installer preserves an independently running or boot-enabled `komari-agent`. No new public port is required.
 
 R4 registers one record in the managed panel's local SQLite `clients` table as the Komari service user, reusing the UUID in the private panel manifest. It leaves administrator accounts and global discovery settings alone. Remote controls and automatic agent upgrades are disabled. Demoting a primary pauses the local agent and retains its record for a later promotion.
 
 ### Private panel links
 
-New panels receive independent HTTPS links with `/p/` followed by 48 random hexadecimal characters. Copy the full links from the interactive address box or **P** in a private terminal. **Upgrading the manager preserves existing public panel routes.** Choose **P → 4 → 3** to enable private links on both existing panels. Choose **1** or **2** in the same submenu to enable or rotate just one link. No node refresh is needed.
+New panels receive independent HTTPS links with `/p/` followed by 48 random hexadecimal characters. Copy the full links from the interactive address box or **P** in a private terminal. Use **P → 4** on the primary to rotate an entry when needed.
 
 In a fresh browser session the bare hostname returns 404. A valid link sets a host-only Secure, HttpOnly cookie and redirects to the application root. The browser retains the pass for up to eight hours. Each application still requires its own setup and login. Use an independent browser session to check anonymous access, or run `r4 check`. Treat both the link and cookie as sensitive. Rotating a link invalidates its previous URL and browser pass while preserving application accounts, agent tokens and subscriptions.
 
@@ -89,14 +89,14 @@ For VLESS + ENC, SS2022 or SOCKS5, a secondary can use an IP and a high port wit
 
 1. Add a server in Komari and copy that server’s **Agent token**. Use a separate token for each host.
 2. During `r4 install` on the secondary, enter the HTTPS panel URL and the token. Alternatively, run `r4 pair` on the primary, paste that node token and copy the resulting private pairing link into the first prompt. Enter on a blank field skips monitoring.
-3. R4 starts `r4-komari-agent` as a separate unprivileged user, checks the authenticated WebSocket connection and enables it at boot. The agent initiates the connection, so the secondary needs no extra inbound port. Choose monitoring only or explicitly grant remote control. Automatic Agent upgrades stay disabled. See the [Agent settings](https://github.com/komari-monitor/komari-agent/blob/1.7.0/readme.md).
+3. Choose **1** for monitoring only or **2** to grant the panel full root control of this secondary. R4 checks the authenticated WebSocket connection and enables the Agent at boot. The Agent initiates the connection, so it needs no inbound port. Automatic Agent updates remain disabled.
 4. Use **P → 2** to retry or change the connection, **P → 3** to disconnect and erase the local token, and `r4 check` to verify the connection. Revoke unused tokens in Komari. The pairing link contains that node’s token and remains sensitive until revoked.
 
 ### Komari terminal access
 
-On an existing v1 installation, update the manager on both hosts. On the **primary**, choose **P → 6** once to reload the private panel routes. It preserves entry links, browser passes and subscriptions. On each **secondary**, choose **P → 4 → 2** to authorize the current panel. **P → 4 → 1** revokes remote control and keeps monitoring. Re-pairing requires a fresh choice.
+On the secondary, **P → 4 → 2** starts the Agent as root. **P → 4 → 1** revokes root access and restarts monitoring as `r443mon`. Switching to primary stops the secondary's remote Agent before publishing the subscription. A primary's own Agent always runs as the monitoring user. On the primary, **P → 6** can refresh the terminal route while retaining the private links.
 
-The [Komari Agent permission](https://github.com/komari-monitor/komari-agent/blob/1.7.0/cmd/flags/flag.go) covers the web terminal, commands and access to files under the unprivileged `r443mon` account. The primary's own Agent remains monitoring-only. A green monitoring connection verifies reporting. Test the terminal through the full private panel URL while signed in as an authorized administrator. The [Agent terminal callback](https://github.com/komari-monitor/komari/blob/1.7.0/web/router/router.go) needs a WebSocket upgrade, a node token and a session ID. Browser admin routes still require the private entry and Komari authentication.
+**Grant this only to a trusted panel.** The [official Agent permission](https://github.com/komari-monitor/komari-agent/blob/1.7.0/cmd/flags/flag.go) gives the controller a shell, commands and file access with the service user's privileges. With remote control enabled these are full system administrator privileges. Protect the Komari administrator account with two-factor authentication. In the browser terminal, `id -u` should print `0`. The root Agent uses a private workspace and checks the authorization, TLS settings and binary digest at startup. Komari displays an access warning at login while control is enabled. Keep your own SSH session available for recovery.
 
 Monitoring exchanges machine and performance data with the designated dashboard. R4 does not give it local proxy credentials. Miaomiaowu, Komari and the built-in R4 subscription maintain independent data. To import protocols, use **C** in a private terminal.
 
@@ -133,7 +133,7 @@ A browser needs a valid TLS handshake with the entry domain before it can receiv
 
 New, added or replaced VLESS profiles use `flow: xtls-rprx-vision` automatically for all five supported combinations in the table above. R4 uses the same flow in Xray, local checks, client links and Mihomo exports. The legacy XHTTP + TLS profile lacks VLESS Encryption and retains its original settings. See [Xray's flow requirements](https://xtls.github.io/en/config/outbounds/vless.html) and [Mihomo VLESS settings](https://wiki.metacubex.one/config/proxies/vless/).
 
-An installer-only update preserves the active configuration. On an existing running node, run `r4 refresh` to enable Vision on eligible local listeners. This briefly restarts services and preserves the UUIDs, keys, ports, paths, relay and exit settings. Check the affected numbers in the output. Refresh client subscriptions or reimport links afterwards. If a primary stores an upgraded secondary's old URI, use **9 → 9** on the primary to replace that entry. R4 preserves imported peers and manual YAML. Use **9 → Y** for Miaomiaowu imports with XHTTP options.
+After changing a listener, refresh the subscription or reimport the affected link. A secondary's updated URI can be replaced on the primary with **9 → 9**. Use **9 → Y** for Miaomiaowu imports with XHTTP options.
 
 ### Edit an existing protocol
 
@@ -200,7 +200,7 @@ For initial issuance and domain changes, R4 verifies the release helper's SHA-25
 
 Use `r4 status`, `r4 web` or `r4 check` to see the live renewal status. R4 compares the saved configuration and Caddy's autosave, checks ACME coverage and reports the number of managed names. HTTPS checks warn about certificates in the final 10% of their lifetime with at most seven days remaining. Standalone projects have their own HTTPS check in **M**.
 
-Existing managed sites keep their automatic renewal after a manager-only update. Run `r4 refresh` once for old high-port XHTTP + TLS listeners to serve the renewed certificate from Caddy's live cache on the same public port. The original link stays valid. HY2 uses [Xray's certificate hot reload](https://xtls.github.io/en/config/transports/tls.html) at its default interval.
+HY2 reloads its certificate from disk. Caddy manages renewal for HTTPS sites.
 
 | Condition | Next step |
 |---|---|
@@ -215,7 +215,6 @@ Preserve `/opt/reality443/state` during recovery. Uninstalling removes the keys,
 ## Website
 
 For a local site, R4 checks the HTTP redirect, TLS 1.3, certificate, HTTP/2 and the homepage or selected 302 destination. For an external target it verifies both the TLS fallback and authenticated proxy traffic. The generated Caddy config routes subscriptions separately, disables caching of successful downloads and rejects plaintext requests for subscription paths. Avoid symlinks in the public tree. Verify DNS, public HTTPS and client connectivity from another network. Local checks cannot guarantee external reachability or indistinguishability.
-
 
 Run **`r4 web`** to see the site's HTTPS URL, document root, index file and Caddy configuration paths.
 
@@ -251,9 +250,9 @@ Only unmodified bundled pages follow a domain change. Keep `www/field/` for the 
 
 Use **M** or `r4 misc`, even before you install a node. Choose **1** for static sites or **2** for reverse proxies. Each list supports creation, editing, activation, deactivation, removal and HTTPS checks.
 
-- **Static websites** use a new folder under `/home`. Accept the domain as the default folder name or enter a single folder name. R4 creates `index.html` and `404.html` and serves missing paths with status 404. Keep public assets readable and directories traversable. Avoid symlinks. Removing a route preserves that folder. A previously managed folder can be reattached by its original name.
+- **Static websites** use a new folder under `/home`. Accept the domain as the default folder name or enter a single folder name. R4 creates `index.html` and `404.html` and serves missing paths with status 404. Keep public assets readable and directories traversable. Avoid symlinks. Removing a route retains the folder until full uninstall. A previously managed folder can be reattached by its original name.
 - **Reverse proxies** accept a port such as `3000`, an address such as `127.0.0.1:3000` or an HTTP/HTTPS origin. Point the domain to this host first. A bare port selects a loopback upstream. An unavailable application can return 502 even when HTTPS is working. Check the upstream separately.
-- **Hosting** uses the node's Caddy service when a web node exists. Otherwise R4 provisions `r4-sites` and saves project records in `/opt/r4-sites/sites.json`. When you later add a web node, R4 transfers the routes and reuses available certificates. Projects hosted by the node stop with the node. Uninstalling removes the managed hosting configuration and keeps the static files under `/home`.
+- **Hosting** uses the node's Caddy service when a web node exists. Otherwise R4 provisions `r4-sites` and saves project records in `/opt/r4-sites/sites.json`. When you later add a web node, R4 transfers the routes and reuses available certificates. Projects hosted by the node stop with the node.
 
 R4 validates staged files before asking Caddy to load the configuration, verifies HTTPS, and restores the previous routes on failure. A shared Caddy reload can briefly interrupt WebSocket connections. Agents reconnect automatically. See [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https) and [configuration reloads](https://caddyserver.com/docs/command-line#signals).
 
@@ -265,25 +264,28 @@ Switching to relay mode stops the node services and reverses node tuning. A succ
 
 ## Firewall, website limits and SSH protection
 
-Open **F** or run `r4 security`. The firewall and Fail2ban can be enabled independently. Keep an SSH session open while testing a new connection. Leave a working console or recovery path available.
+Open **F** or run `r4 security`. When the host allows nftables management, installing a node, standalone site or relay activates **automatic mode**. R4 limits its private backends and applies source filters, while preserving unrelated inbound services. The optional **strict mode** drops other incoming connections. Keep a working SSH session and a recovery console available before switching to strict mode.
 
 | Option | Action |
 |---|---|
 | **1** | Show live rules, service names, allowed sources, HY2 redirects, SSH bans and counters. |
-| **2** | Enable the R4 IPv4/IPv6 input firewall immediately. New inbound traffic is dropped except for listed services, manual rules, loopback, established or related connections, ICMP and DHCP. |
-| **3** | Enable or update the SSH password policy and set trusted addresses. Updating the manager alone leaves the old policy in place. |
-| **4** | Disable the R4 firewall. Manual entries stay saved for the next activation. |
+| **2** | Enable strict filtering for IPv4 and IPv6. Allow SSH, active public services, manual exceptions, loopback, established or related connections, ICMP and DHCP. Drop other new ingress. |
+| **3** | Enable SSH password protection and configure trusted addresses. |
+| **4** | Disable the R4 filter and stop automatic activation. Manual entries stay recorded. |
 | **5** | Restore the previous Fail2ban configuration and service state. Existing ban history can remain. Use **9** first to lift a specific ban. |
 | **6** | Add TCP, UDP or both for all sources. Enter one port, a comma-separated list or a range, such as `8080,9000-9010`. Each batch accepts up to 256 distinct port numbers. |
 | **7** | Remove only numbered manual rules. TCP and UDP are separate entries. |
 | **8** | Add the current SSH source, individual IPv4/IPv6 addresses or CIDR networks to the SSH allowlist, or remove an entry. |
 | **9** | Lift a single SSH ban without granting an exemption. |
 | **W** | Manage website traffic budgets, temporary bans and optional firewall enforcement. |
-| **R** | Resync active ports and HY2 redirects when the firewall is enabled. |
+| **A** | Activate automatic port management or return from strict mode. |
+| **R** | Rescan SSH ports, synchronize service rules and HY2 redirects, and update the R4 SSH jail if enabled. |
 
-**Before enabling the firewall**, use **6** for any unrelated services you need to keep reachable. Changes are saved while the firewall is off and take effect immediately while it is on. Check cloud security groups, UFW, firewalld and NAT separately.
+Before enabling strict filtering, use **6** for any additional services that must remain reachable. SSH discovery uses the current SSH session, listening OpenSSH or Dropbear processes, active systemd SSH sockets and the effective OpenSSH configuration as a fallback. No fixed port 22 is added. If the SSH ports cannot be verified, strict mode refuses to replace the rules. Boot and **F → R** both rescan the ports. After changing SSH, run **F → R** while the original session is still open, verify a new login, then resync from the new session to retire the old port.
 
-R4 derives automatic rules from detected SSH ports, local listeners, HTTP/HTTPS and active Realm routes. It keeps the source restriction on SOCKS5. A shared port lists all owners and stays open until the last service releases it. A protocol taking over a manual port also takes ownership of the rule. Removing or moving that protocol closes the old port unless another service still needs it. Only the matching transport is affected. HY2 hopping ranges are redirected before input filtering, so R4 protects the range and allows the destination listener. Front-end addresses and remote exits do not create local exceptions.
+HTTP-01 and HTTPS use TCP 80 and 443 while a website is active. An IP-only secondary opens only its listener ports. Direct SS2022 uses TCP and UDP, chained SS uses TCP only, HY2 uses UDP, and Realm follows each route's transport. HY2 hopping is redirected before input filtering. Caddy loopback backends, panel ports and internal Xray listeners are not public exceptions. Front-end addresses, remote exits and Komari outbound connections add no inbound ports.
+
+R4 manages its own nftables tables. Check provider security groups, NAT and independent firewalls separately. Containers need network administration capability. The manager reports when it cannot program the host firewall.
 
 ### Rolling website traffic limits
 
@@ -314,7 +316,6 @@ R4 sets `findtime = 600`, `maxretry = 6` and `bantime = -1`. Restart persistence
 
 `r4 recommend` inspects BBR, the default egress queue, available memory and TCP ceilings without installing packages or changing settings. Provide measured Mbps and round-trip time in ms for sizing. For example, `r4 recommend 1000 100` gives 11.92 MiB in flight (Mbps × ms × 125 bytes). This is a sizing estimate, not a throughput prediction. R4 suggests a preview only if the current limits fall short and the host meets the preset checks. No measurements, uncertain queue support or custom shaping favor keeping the current configuration.
 
-
 Open the network menu with **7** and review the proposed changes before applying a profile. Tuning affects the host's network stack and uses the installed kernel. Use `r4 untune` before switching profiles.
 
 | Profile | Buffer ceilings | Requirements |
@@ -344,7 +345,7 @@ After updating the manager with `--menu-only`, use `r4 tcp-status` to review the
 
 Recognized implicit schedulers are `fq`, `fq_codel`, `pfifo_fast` and `cake`. On an algorithm change R4 records its mq root handle and verifies it before removal. Undo briefly sets the default to the original leaf scheduler while the kernel recreates the implicit root, then restores the original system default. R4 can reapply the saved profile after boot with a changed number of active TX queues. It leaves separate ingress and clsact rules in place. The kernel documents how [default_qdisc applies to multiqueue devices](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc).
 
-Legacy `pfifo_fast` roots with a kernel-assigned handle from an older R4 rollback are recognized only with a matching default and standard priority layout.
+A kernel-assigned `pfifo_fast` handle is accepted only for the standard priority map. Custom and mixed queues stay protected.
 
 ## Maintenance
 
@@ -361,7 +362,15 @@ Legacy `pfifo_fast` roots with a kernel-assigned handle from an older R4 rollbac
 
 **Privacy.** Public IP detection uses local routing only. Enter the external address yourself behind NAT. Installation contacts the selected package repositories, GitHub and, for web nodes, the certificate authority. Health checks make HTTPS requests through the node to Cloudflare or Google, which can observe the egress IP. A configured front-end relay must be tested separately. Status output and system logs may include endpoint addresses. Never post raw logs, exported links or private files.
 
-Back up panel databases, custom pages and credentials before uninstalling. The **U** menu opens a separate removal screen. The explicit `r4 uninstall` command starts removal immediately. Removal includes managed panels, panel databases, local Agent credentials, service accounts, certificates, subscriptions, node settings, relay rules, HY2 port-hopping rules and manager commands. Shared system packages, system logs and separately downloaded archives remain.
+### Full removal
+
+**Back up your site uploads, certificates, panel databases and credentials outside R4 directories first.** Menu **U** lists affected static folders before confirmation. `r4 uninstall` starts removal directly.
+
+Use an independent SSH session or console to change the active Agent, stop a node or change its role. A full uninstall initiated through the Komari terminal runs in a separate one-time process. It checks the approved removal scope again and continues when the Agent disconnects. Verify completion from the server console.
+
+R4 removes its accounts, units, startup links, service data, subscriptions, credentials, Caddy projects, private certificates, monitoring files and nftables rules. It restores the recorded TCP, queue, Fail2ban and logging-service settings it changed. All R4-created static folders under `/home` are deleted, including uploads and sites with previously detached routes. Ownership records, directory identity and private markers are checked. A replaced directory or nested mount stops removal for inspection.
+
+Independent applications, reverse-proxy backends, shared system packages, system audit logs and separately saved backups remain outside R4's scope. Revoke entries on an external Komari panel separately.
 
 ## Development
 
