@@ -374,7 +374,7 @@ class Panels(unittest.TestCase):
         path = self.agent_fixture()
         original = path.read_bytes()
         with patch.object(m, "ask", return_value="0"):
-            self.assertIs(m.apps.set_control(), m.BACK)
+            self.assertIsNone(m.apps.set_control())
         self.assertEqual(path.read_bytes(), original)
         m.apps.start_agent.assert_not_called()
         m.system.reload.assert_not_called()

@@ -1,15 +1,13 @@
 import contextlib
 import io
-import json
 import os
-import re
 import string
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from src import manager as m
@@ -65,7 +63,7 @@ class Console(unittest.TestCase):
             self.assertIn(label, output)
             self.assertIn("r4 lang", output)
             self.assertNotIn("\033", output)
-            self.assertIn("r4 tune-fq", output)
+            self.assertIn("r4 tune --auto", output)
             self.assertNotIn("confirm", output.lower())
 
     def test_menu_state(self):
@@ -90,27 +88,20 @@ class Console(unittest.TestCase):
                 self.assertEqual(fields(k), fields(text), k)
         self.assertGreater(len(m.LOCALES), 350)
 
-    def test_fq_integration(self):
-        self.mock(m, "netfiles")
-        self.mock(m.shutil, "which", return_value="/sbin/tc")
-        tcp = self.mock(m, "tcp")
-        run = self.mock(m.sp, "run", return_value=Mock(returncode=0))
-        m.optimize("fq")
-        self.assertEqual(
-            [a.args[0] for a in tcp.call_args_list], ["plan-fq", "apply-fq"]
-        )
-        self.assertEqual(run.call_args.args[0][-1], "apply-fq")
+    def test_auto_entry_and_opt_out(self):
+        instance = self.mock(m, "tuner").return_value
+        with patch.dict(os.environ, REALITY443_NO_TUNE="0"):
+            m.optimize()
+            instance.run.assert_called_once_with(["--auto"])
+        with patch.dict(os.environ, REALITY443_NO_TUNE="1"):
+            m.optimize()
+            self.assertEqual(instance.run.call_count,1)
 
-    def test_rollback_on_tcp_error(self):
-        self.mock(m, "netfiles")
-        self.mock(m.shutil, "which", return_value="/sbin/tc")
-        self.mock(m, "tcp", side_effect=[None, RuntimeError("blocked")])
-        run = self.mock(m.sp, "run", return_value=Mock(returncode=0))
-        with self.assertRaisesRegex(RuntimeError, "blocked"):
-            m.optimize("fq")
-        self.assertEqual(
-            [c.args[0][-1] for c in run.call_args_list], ["apply-fq", "undo"]
-        )
+    def test_auto_error_does_not_tear_down_the_running_node(self):
+        self.mock(m, "tuner").return_value.run.return_value=False
+        with patch.dict(os.environ, REALITY443_NO_TUNE="0"):
+            m.optimize()
+        self.assertIn("Optional tuning failed",self.output.getvalue())
 
     def test_test_link_preserves_tls(self):
         m.generate(self.temp, "node.example.org", "xray", "xhttp")

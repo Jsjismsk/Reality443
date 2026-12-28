@@ -274,15 +274,7 @@ WantedBy=multi-user.target
         nft = "/usr/sbin/nft"
         if not Path(nft).exists() and Path("/sbin/nft").exists():
             nft = "/sbin/nft"
-        if name == "r443-cake":
-            deps = (
-                "r443-web.service r443-xray.service"
-                if need_web
-                else "r443-xray.service"
-            )
-            order = f"After=network-online.target systemd-sysctl.service {deps}\nRequires={deps}"
-            commands = "ExecStart=/usr/bin/python3 -I /opt/reality443/cake.py boot"
-        elif name == "r4-guard":
+        if name == "r4-guard":
             order = ("After=nftables.service firewalld.service ssh.socket sshd.socket ssh.service sshd.service dropbear.service\n"
                      "Before=r443-web.service r443-xray.service r4-relay.service r4-sites.service fail2ban.service")
             commands = ("ExecStart=/usr/local/bin/r443 firewall-boot\n"

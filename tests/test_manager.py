@@ -326,6 +326,7 @@ class Profiles(unittest.TestCase):
                 "18443",
                 "ss://2022-blake3-aes-128-gcm:YWJjZGVmZ2hpamtsbW5vcA%3D%3D@203.0.113.9:35000",
                 "",  # no monitoring
+                "",  # optional tuning also applies to UDP nodes
             ],
         )
         with contextlib.redirect_stdout(io.StringIO()):
@@ -396,8 +397,7 @@ class Profiles(unittest.TestCase):
     def test_pack(self):
         sha = hashlib.sha256((BASE / "r443").read_bytes()).hexdigest()
         self.assertIn(sha, (BASE / "install.sh").read_text())
-        for f in ["install.sh", "src/tcp-tune.sh"]:
-            subprocess.check_call(["sh", "-n", str(BASE / f)])
+        subprocess.check_call(["sh", "-n", str(BASE / "install.sh")])
         self.assertEqual(
             subprocess.check_output(
                 ["sh", str(BASE / "install.sh"), "--version"], text=True
@@ -531,7 +531,6 @@ class Profiles(unittest.TestCase):
         self.mock(m, "root", node)
         self.mock(m, "relay", location("/opt/r4-relay"))
         self.mock(m, "guard", location("/etc/r4-security"))
-        self.mock(m, "netunit", location("/etc/init.d/r443-cake"))
         self.mock(m, "Path", side_effect=location)
         self.mock(
             m.system, "path", side_effect=lambda name: location("/etc/init.d", name)
@@ -986,7 +985,6 @@ rules:
         (out / "caddy").touch()
         self.mock(m, "XRAY_LOG", out / "log").touch()
         self.mock(m, "XRAY_UNIT", out / "unit").touch()
-        self.mock(m, "netunit", out / "queue")
         self.mock(m, "prepare_caddy", side_effect=lambda d, b: (d / "caddy.json").write_text("{}"))
         self.mock(m.shutil, "chown")
         self.mock(m, "reload_node")
@@ -1353,13 +1351,13 @@ rules:
             "x25519", None, new_domain="vless.example.org", port=443
         )
 
-        # 5. action("check") and action("tune-fq") work on IP-only nodes without requiring a domain.
+        # 5. action("check") and automatic tuning work on IP-only nodes without requiring a domain.
         gates_mock = self.mock(m, "gates")
-        opt_mock = self.mock(m, "optimize")
+        opt_mock = self.mock(m, "tuner")
         m.action("check")
         gates_mock.assert_called_with("203.0.113.10")
-        m.action("tune-fq")
-        opt_mock.assert_called_once_with("fq")
+        m.main(["tune", "--plan"])
+        opt_mock.return_value.run.assert_called_once_with(["--plan"], boot=False)
 
 
 

@@ -55,7 +55,6 @@ class Lifecycle(unittest.TestCase):
         self.mock(m, "jail", self.d / "jail.local")
         self.mock(m, "relay", self.d / "relay")
         self.mock(m, "relay_unit", m.system.path("r4-relay"))
-        self.mock(m, "netunit", m.system.path("r443-cake"))
         self.original_firewall = m.sync_firewall
         for key in ("disable_net", "clear_hy2_hop", "sync_hy2_hop", "sync_firewall",
                     "launch", "demote", "feed"):
@@ -155,8 +154,8 @@ class Lifecycle(unittest.TestCase):
     def test_cancelled_wizard_restores_standalone_relay(self):
         m.enter_relay([route()])
         self.mock(m, "wizard", return_value=None)
-        with self.assertRaisesRegex(RuntimeError, "Setup cancelled"):
-            m.return_node()
+        m.return_node()
+        m.disable_net.assert_not_called()
         self.assertEqual(self.running, {"r4-relay"})
         self.assertTrue(m.front_active())
 

@@ -36,7 +36,6 @@ class Workflow(unittest.TestCase):
         self.mock(m, "guard", self.temp / "guard")
         self.mock(m, "XRAY_UNIT", self.temp / "unit")
         self.mock(m, "XRAY_LOG", self.temp / "log")
-        self.mock(m, "netunit", self.temp / "queue")
         self.mock(m, "locked", side_effect=contextlib.nullcontext)
         self.mock(m.platform, "machine", return_value="aarch64")
         self.mock(m, "ss_binary_ok", return_value=True)  # No release downloads in unit fixtures.
@@ -77,6 +76,65 @@ class Workflow(unittest.TestCase):
         m.menu()
         self.assertEqual(ask.call_count, 3)
         self.assertNotIn("Press Enter", str(ask.call_args_list))
+
+    def test_finished_failed_and_cancelled_actions_return_without_consuming_a_key(self):
+        self.node()
+        self.mock(m, "action", side_effect=[None, RuntimeError("try again"), m.Cancelled()])
+        self.mock(m, "summary")
+        self.mock(m, "help_text")
+        keys = ["3", "3", "3", "s", "h", "0"]
+        read = self.mock(m, "ask", side_effect=keys)
+        m.menu()
+        self.assertEqual(read.call_count, len(keys))
+        m.summary.assert_called_once()
+        m.help_text.assert_called_once()
+        self.assertIn("try again", self.out.getvalue())
+        self.assertEqual({a.args[0] for a in read.call_args_list}, {m.tr("Select")})
+
+    def test_network_actions_and_back_never_prompt_for_enter(self):
+        self.node()
+        tuning = self.mock(m, "tuner").return_value
+        for lang in ("en", "zh", "ru"):
+            m.language = lang
+            for index, option in enumerate((None, "--plan", "--auto", "--status", "--verify", "--rollback", "--observe")):
+                with self.subTest(lang=lang, option=option), patch.object(
+                    m, "ask", side_effect=["7", str(index), "0"]
+                ) as read:
+                    tuning.reset_mock()
+                    m.menu()
+                    self.assertEqual(read.call_count, 3)
+                    self.assertEqual({a.args[0] for a in read.call_args_list}, {m.tr("Select")})
+                    if option:
+                        args = [option] + (["--sample-seconds", "30"] if index == 6 else [])
+                        tuning.run.assert_called_once_with(args)
+                    else:
+                        tuning.run.assert_not_called()
+
+    def test_nested_install_back_returns_to_main_without_resuming_setup(self):
+        self.mock(m, "install")
+        self.mock(m, "help_text")
+        for choices in (["1", "0"], ["1", "1", "0"], ["1", "1", "1", "0"],
+                        ["1", "1", "1", "1", "0"]):
+            m.help_text.reset_mock()
+            with patch.object(m, "ask", side_effect=[*choices, "2", "0"]) as read:
+                m.menu()
+                self.assertEqual(read.call_count, len(choices)+2)
+                m.help_text.assert_called_once_with()
+                m.install.assert_not_called()
+
+    def test_control_back_aborts_wizard_before_install(self):
+        self.mock(m, "install")
+        self.mock(m, "select_protocol", return_value="socks5")
+        self.mock(m, "protocol_options", return_value={})
+        self.mock(m, "detect_public_ip", return_value="192.0.2.1")
+        self.mock(m, "prompt_value", return_value="192.0.2.1")
+        self.mock(m.apps, "prompt_agent", return_value=("https://example.org", "placeholder"))
+        self.mock(m.apps, "prompt_control", return_value=None)
+        read = self.mock(m, "ask", side_effect=["1", "2", "0"])
+        m.menu()
+        self.assertEqual(read.call_count, 3)
+        m.apps.prompt_control.assert_called_once()
+        m.install.assert_not_called()
 
     def test_uninstall_menu_can_be_left_without_changes(self):
         remove = self.mock(m, "uninstall")
@@ -193,7 +251,7 @@ class Workflow(unittest.TestCase):
         marker.touch()
         self.mock(m, "sync_before_launch", side_effect=marker.unlink)
         self.mock(m, "launch", side_effect=RuntimeError("failed"))
-        self.mock(m, "stop_node", side_effect=marker.touch)
+        self.mock(m, "stop_node", side_effect=lambda *, keep_tuning: marker.touch())
         with self.assertRaisesRegex(RuntimeError, "failed"):
             m.action("node")
         self.assertTrue(marker.exists())

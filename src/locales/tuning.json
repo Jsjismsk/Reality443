@@ -1,0 +1,46 @@
+{
+  "Choose 1 to tune or Enter to skip.": [
+    "输入 1 自动调优，或按回车跳过。",
+    "Введите 1 для настройки или Enter для пропуска."
+  ],
+  "Automatic network tuning after checks · 1 enable / Enter skip": [
+    "检查通过后自动调优 · 1 启用 / 回车跳过",
+    "Автонастройка после проверок · 1 да / Enter пропустить"
+  ],
+  "Automatic after checks": [
+    "自检通过后自动调优",
+    "Автоматически после проверок"
+  ],
+  "Preview the network plan": [
+    "预览调优方案",
+    "План настройки"
+  ],
+  "Apply safe changes automatically": [
+    "一键自动调优",
+    "Автонастройка"
+  ],
+  "Values, evidence and sources": [
+    "查看参数、依据与来源",
+    "Значения, причины и источники"
+  ],
+  "Verify limits and boot settings": [
+    "复核运行值与启动配置",
+    "Проверка лимитов и автозагрузки"
+  ],
+  "Undo the latest network change": [
+    "撤销上次调优",
+    "Отмена последнего изменения"
+  ],
+  "Capacity and memory": [
+    "容量与内存",
+    "Ресурсы и память"
+  ],
+  "Passive sampling. Existing routes, shaping and forwarding are preserved.": [
+    "仅被动采样，保留已有路由、流量整形与转发策略。",
+    "Пассивная выборка с сохранением маршрутов, очередей и пересылки."
+  ],
+  "Save a 30-second passive sample": [
+    "保存 30 秒被动采样",
+    "Запись измерений за 30 секунд"
+  ]
+}

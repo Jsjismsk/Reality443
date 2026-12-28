@@ -1,10 +1,10 @@
-# R4 · Reality443 v1.10.0
+# R4 · Reality443 v1.11.0
 
-**v1.10.0 · Fresh installations** · Remote control on a secondary runs as root when explicitly enabled. Automatic port management follows active services and detects SSH listeners. Full removal includes R4-created website directories.
+**v1.11.0 · Fresh installations** · R4 now calculates a host-specific network plan. Start with `r4 tune` for a read-only preview or `r4 tune --auto` for one verified pass. Menu **7** includes capacity, TCP and UDP diagnostics, boot checks and rollback. Choose **0** in a submenu to return directly to the main menu.
 
 Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains and automatically enroll their own Komari Agent. Secondary nodes can report to the primary through an authenticated agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[Download v1.10.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.10.0/Reality443-v1.10.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.10.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.10.0)
+[Download v1.11.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.11.0/Reality443-v1.11.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.11.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.11.0)
 
 [中文安装、权限和参数选择指南](docs/guide-zh.md)
 
@@ -14,13 +14,13 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 
 | Distribution | Packages | Services | If curl is missing |
 |---|---|---|---|
-| Alpine Linux 3.24 | apk | OpenRC | `apk add --no-cache ca-certificates curl` |
+| Alpine Linux 3.24 / 3.25 | apk | OpenRC | `apk add --no-cache ca-certificates curl` |
 | Debian 12 or 13 | APT | systemd | `apt-get update && apt-get install -y ca-certificates curl` |
 
 Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.10.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.11.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -312,40 +312,24 @@ Check the detected source before pressing **Enter** in **3**. This trusts the so
 
 R4 sets `findtime = 600`, `maxretry = 6` and `bantime = -1`. Restart persistence depends on a working [Fail2ban database](https://manpages.debian.org/trixie/fail2ban/jail.conf.5.en.html). R4 warns if it is disabled or memory-only. Store the local settings and any terminal output containing addresses privately.
 
-## Optional TCP tuning
+## Automatic network tuning
 
-`r4 recommend` inspects BBR, the default egress queue, available memory and TCP ceilings without installing packages or changing settings. Provide measured Mbps and round-trip time in ms for sizing. For example, `r4 recommend 1000 100` gives 11.92 MiB in flight (Mbps × ms × 125 bytes). This is a sizing estimate, not a throughput prediction. R4 suggests a preview only if the current limits fall short and the host meets the preset checks. No measurements, uncertain queue support or custom shaping favor keeping the current configuration.
+Use **7 → 1** to preview or **7 → 2** to apply once. The setup wizard offers the same automatic pass after service checks. Press Enter to skip it. R4 reads the running services, socket limits, routing, queue tree, kernel counters, memory pressure and configuration sources before selecting any changes. It targets Debian with systemd and Alpine Linux with OpenRC. It never replaces the kernel, starts a benchmark, rebuilds the live qdisc tree or turns on forwarding.
 
-Open the network menu with **7** and review the proposed changes before applying a profile. Tuning affects the host's network stack and uses the installed kernel. Use `r4 untune` before switching profiles.
-
-| Profile | Buffer ceilings | Requirements |
-|---|---|---|
-| BBR + CAKE | Raises TCP receive and send ceilings to at least 8 MiB. | Kernel BBR and CAKE support and a compatible network queue. |
-| BBR + fq | Raises TCP and core receive and send ceilings to at least 32 MiB and enables TCP SACK. | Kernel BBR and fq support, at least 512 MiB total and 128 MiB available memory. |
-
-| Inspect or apply | Command |
+| Command | Result |
 |---|---|
-| Show current values | `r4 tcp-status` |
-| Preview CAKE or fq | `r4 tcp-plan` or `r4 tcp-plan-fq` |
-| Apply CAKE or fq after service checks | `r4 tune` or `r4 tune-fq` |
-| Restore the previous settings | `r4 untune` |
+| `r4 tune` or `r4 tune --plan` | Read-only proposal. Use `--details` for every decision. |
+| `r4 tune --auto` | Apply supported changes once. Save the change ID. |
+| `r4 tune --status` | Show observations, sources, limits and decisions. |
+| `r4 tune --verify --json` | Compare live state, service limits and boot settings. |
+| `r4 tune --observe --sample-seconds 30` | Save a bounded local sample without applying changes. |
+| `r4 tune --rollback` or `r4 tune --rollback ID` | Revert the latest or a specific independent change. |
 
-R4 keeps its TCP changes in a separate sysctl drop-in. It leaves IP forwarding, loopback routing, file limits and ECN untouched. Both profiles enable receive autotuning, window scaling and TCP MTU probing. Higher existing ceilings are preserved. These values limit buffer growth and do not reserve that memory up front. TCP congestion control does not govern Hysteria 2's QUIC transport.
+For a measured path, try `r4 tune --bandwidth-mbps 1000 --rtt-ms 160 --flows 4`. This is still a preview. The 20,000,000 bytes in flight across that link work out to 5,000,000 bytes per flow. R4 shares a single memory budget across connection tracking, descriptor limits, queues and buffers. It keeps existing higher limits, initial buffer values, custom traffic control and external configuration. Each machine can yield a different plan.
 
-### Single and multiqueue interfaces
+The manager stores private state in `/etc/r4-tuning/`. The `r4-tune` boot service rechecks saved changes after normal system initialization. A service limit marked `PENDING_RESTART` takes effect on a subsequent service start. R4 does not restart the proxy to apply it. In restricted containers, use the plan for diagnosis and manage host settings on the host. If rollback would reduce connection tracking below current use, let occupancy drop first.
 
-After updating the manager with `--menu-only`, use `r4 tcp-status` to review the current interface, congestion control, system default and saved R4 profile. A running node can apply this update without `r4 refresh`. R4 considers the lowest-metric default IPv4 route, falling back to IPv6 when needed. Equal-cost routes on different interfaces stop automatic selection.
-
-| Current layout | How R4 handles it |
-|---|---|
-| `mq · fq × 2` with BBR and default `fq` | `r4 tcp-plan-fq` previews the 32 MiB preset. `r4 tune-fq` keeps the matching queue tree, checks TCP limits and saves the R4 profile. Undo retains the original BBR and fq. |
-| Uniform implicit `mq` leaves | R4 checks the parent IDs, algorithms, options and active TX count when sysfs is accessible. Switching algorithms rebuilds the mq tree and verifies every active leaf. This can briefly interrupt traffic. Each queue runs its own scheduler. |
-| Single implicit root | R4 saves the interface queue and system default independently, including when the interface acquired `pfifo_fast 0:` before the system loaded a different default. |
-| Mixed, nested, offloaded or manually numbered mq queues | R4 skips these layouts. Do not remove a live queue to pass the check. |
-
-Recognized implicit schedulers are `fq`, `fq_codel`, `pfifo_fast` and `cake`. On an algorithm change R4 records its mq root handle and verifies it before removal. Undo briefly sets the default to the original leaf scheduler while the kernel recreates the implicit root, then restores the original system default. R4 can reapply the saved profile after boot with a changed number of active TX queues. It leaves separate ingress and clsact rules in place. The kernel documents how [default_qdisc applies to multiqueue devices](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc).
-
-A kernel-assigned `pfifo_fast` handle is accepted only for the standard priority map. Custom and mixed queues stay protected.
+[中文参数决策表、算例与验收记录](docs/tuning-zh.md)
 
 ## Maintenance
 
@@ -354,10 +338,10 @@ A kernel-assigned `pfifo_fast` handle is accepted only for the standard priority
 | `r4 status` | List enabled protocols and services. |
 | `r4 check` | Check the site, each local proxy, landing exits and any active subscription. |
 | `r4 refresh` | Rebuild managed configurations and restart with rollback on failed checks. |
-| `r4 recommend [Mbps RTT-ms]` | Inspect the host and estimate a buffer preset without applying it. |
+| `r4 tune --help` | Review passive sampling, optional measurements and exclusions. |
 | `r4 diagnose` | Review DNS, certificate and service diagnostics. |
 | `r4 repair` | Start and check the existing node or resume initial issuance. |
-| `r4 stop` | Stop the node and undo its tuning, or stop Realm and retain the routes. |
+| `r4 stop` | Stop the active node or Realm and undo R4 tuning. Saved routes remain available. |
 | `r4 uninstall` | Remove the installation and revert R4-managed network changes. |
 
 **Privacy.** Public IP detection uses local routing only. Enter the external address yourself behind NAT. Installation contacts the selected package repositories, GitHub and, for web nodes, the certificate authority. Health checks make HTTPS requests through the node to Cloudflare or Google, which can observe the egress IP. A configured front-end relay must be tested separately. Status output and system logs may include endpoint addresses. Never post raw logs, exported links or private files.

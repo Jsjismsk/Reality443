@@ -29,6 +29,7 @@ from pathlib import Path
 
 if __package__:
     from .linux import Linux
+    from .network import NetworkTuning
     from .reality import RealityTargets
     from .siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from .projects import CaddyProjects, SITES_MARKER, SITES_UNIT
@@ -38,6 +39,7 @@ if __package__:
     from .terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 else:
     from linux import Linux
+    from network import NetworkTuning
     from reality import RealityTargets
     from siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from projects import CaddyProjects, SITES_MARKER, SITES_UNIT
@@ -47,7 +49,7 @@ else:
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 apps = PanelServices(sys.modules[__name__])
 targets = RealityTargets(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
@@ -2846,224 +2848,20 @@ def verify_proxy(cfg, targets=HTTPS_CHECKS):
             proc.wait()
 
 
-tcp_script = Path(__file__).with_name("tcp-tune.sh").read_text()
-
-
-def tcp(action):
-    result = sp.run(["/bin/sh", "-c", tcp_script, "tcp-tune.sh", action])
-    require(result.returncode == 0, tr("TCP tuning failed. Check the messages above."))
+def tuner():
+    return NetworkTuning(sys.modules[__name__])
 
 
 def disable_net():
-    if Path("/etc/r443-tcp-state.json").is_file():
-        tcp("undo")
-    if (root / "cake-before.json").is_file():
-        require(netprogram.is_file(), tr("Network rollback tool missing"))
-        if rc("r443-cake", "status", True) == 0:
-            require(
-                rc("r443-cake", "stop") == 0, tr("Could not stop the tuning service.")
-            )
-        require(
-            sp.run(["python3", "-I", "-c", netcode, "undo"]).returncode == 0,
-            tr("Check queue and BBR rollback status."),
-        )
+    tuner().undo_all()
 
 
-netunit = system.path("r443-cake")
-netprogram = root / "cake.py"
-netcode = Path(__file__).with_name("network.py").read_text()
-def cake_unit(need_web=True):
-    if system.systemd:
-        return system.oneshot("r443-cake", need_web=need_web)
-    dep = "need r443-web r443-xray" if need_web else "need r443-xray"
-    return f"""#!/sbin/openrc-run
-# Managed by Reality443 Alpine v3
-description="Apply the saved BBR and queue settings after Reality443 services"
-depend() {{
-    {dep}
-    after networking sysctl
-}}
-start() {{
-    /usr/bin/python3 /opt/reality443/cake.py boot
-}}
-stop() {{
-    return 0
-}}
-"""
-
-
-unitcode = cake_unit(True)
-
-
-def managed(path, data, mode):
-    if os.path.lexists(path):
-        require(
-            not path.is_symlink() and path.is_file() and path.stat().st_uid == 0,
-            tr("Refusing to replace an unknown file · ") + str(path),
-        )
-        if path.read_text() == data:
-            return
-        require(
-            "Managed by Reality443" in path.read_text()[:140],
-            tr("Refusing to replace a file outside R4 management · ") + str(path),
-        )
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
-        f.write(data)
-        f.flush()
-        os.fchmod(f.fileno(), mode)
-    os.replace(f.name, path)
-
-
-def netfiles():
-    managed(netprogram, netcode, 0o700)
-    need_web = web_enabled(root) if node_ready() else True
-    body = cake_unit(need_web) if not need_web else unitcode
-    managed(netunit, body, 0o644 if system.systemd else 0o755)
-    system.reload()
-
-
-def fq_memory_ok(info):
-    return info.get("MemTotal", 0) >= 512 and info.get("MemAvailable", 0) >= 128
-
-
-def tuning_advice(info, bdp=None):
-    if info.get("managed"):
-        return "", tr("A profile is already active. Review r4 tcp-status before changing it.")
-    if not info.get("bbr"):
-        return "", tr("BBR is not currently available. Keep system settings.")
-    if not info.get("safe"):
-        return "", tr("Cannot verify a standard queue layout. Keep current shaping and check tc.")
-    if bdp is None:
-        return "", tr("No measured bandwidth and RTT. Keep defaults or run r4 recommend Mbps RTT-ms.")
-    ceiling = min(info.get("tcp_rmem", 0), info.get("tcp_wmem", 0))
-    if not ceiling:
-        return "", tr("TCP buffer limits could not be read.")
-    if bdp <= ceiling:
-        return "", tr("Both TCP ceilings already cover one bandwidth-delay product.")
-    if bdp > 32 * 1024**2:
-        return "", tr("The measured path exceeds both presets. Review the link manually.")
-    profile = "cake" if bdp <= 8 * 1024**2 else "fq"
-    if (
-        profile == "cake" and info.get("leaf") == "fq" and fq_memory_ok(info)
-        and info.get("default") == "fq"
-    ):
-        return "fq", tr("The fq preset covers this path and keeps the existing mq leaves.")
-    if profile == "fq" and not fq_memory_ok(info):
-        return "", tr("The fq preset requires 512 MiB total and 128 MiB available RAM.")
-    if profile not in info.get("loaded", []):
-        return "", tr("Required queue support is unverified. No kernel module was loaded.")
-    return profile, tr("Smallest preset covering one bandwidth-delay product. Preview before applying.")
-
-
-def network_probe():
-    try:
-        return json.loads(sub([sys.executable, "-I", "-c", netcode, "probe"]))
-    except (OSError, RuntimeError, ValueError, sp.TimeoutExpired):
-        return {}
-
-
-def show_queue_plan(profile):
-    info = network_probe()
-    if not info.get("queue"):
-        warn(tr("Cannot verify a standard queue layout. Keep current shaping and check tc."))
-        return
-    field("Interface queue", info["queue"])
-    if info.get("managed"):
-        say(tr("A profile is already active. Review r4 tcp-status before changing it."))
-    elif not info["safe"]:
-        warn(tr("Cannot verify a standard queue layout. Keep current shaping and check tc."))
-    elif info.get("leaf") == profile:
-        say(tr("All active mq leaves already match. Keeping the queue tree."))
-    elif info.get("leaf"):
-        field("Target queue", f'mq · {profile} × {info["count"]}')
-    else:
-        field("Target queue", profile)
-
-
-def recommend(args=()):
-    require(
-        not args or (len(args) == 2 and all(
-            re.fullmatch(r"[0-9]{1,9}(?:[.][0-9]{1,6})?", v) and float(v) > 0 for v in args
-        )),
-        tr("Usage: r4 recommend [Mbps RTT-ms]"),
-    )
-    # Mbps * ms * 1,000 / 8 = bytes in flight for one RTT.
-    bdp = float(args[0]) * float(args[1]) * 125 if args else None
-    if node_ready() and os.geteuid() == 0 and set(modes(root)) == {"hy2"}:
-        say(tr("HY2 uses QUIC. TCP settings do not change its congestion control."))
-        return
-    info = network_probe()
-    if not info:
-        warn(tr("TCP buffer limits could not be read."))
-        return
-    profile, reason = tuning_advice(info, bdp)
-    field("BBR", "Available" if info.get("bbr") else "Unavailable")
-    field("Interface queue", info.get("queue") or "Unknown")
-    if info.get("default"):
-        field("Default queue", info["default"])
-    if info.get("cc"):
-        field("Congestion control", info["cc"])
-    if (
-        info.get("safe") and not info.get("managed")
-        and (info.get("leaf") == "cake" or (info.get("leaf") == "fq" and fq_memory_ok(info)))
-        and (not profile or profile == info["leaf"])
-    ):
-        say(tr("Use {command} to keep the existing mq leaves.").format(
-            command="r4 tune-fq" if info["leaf"] == "fq" else "r4 tune"
-        ))
-    if (
-        info.get("safe") and not info.get("managed")
-        and info.get("queue") == "pfifo_fast" and info.get("default") == "fq_codel"
-    ):
-        say("R4 can manage this implicit pfifo_fast queue.")
-    if "MemAvailable" in info:
-        field("Available RAM", f'{info["MemAvailable"]} MiB')
-    if "tcp_rmem" in info and "tcp_wmem" in info:
-        field("TCP RX / TX", "{:.2f} / {:.2f} MiB".format(
-            info["tcp_rmem"] / 1024**2, info["tcp_wmem"] / 1024**2
-        ))
-    if bdp is not None:
-        field("BDP", f"{bdp / 1024**2:.2f} MiB")
-    field("Recommendation", {"cake": "r4 tcp-plan", "fq": "r4 tcp-plan-fq"}.get(profile, tr("Skip")))
-    say(reason)
-
-
-def optimize(profile="cake"):
+def optimize():
     if os.environ.get("REALITY443_NO_TUNE") == "1":
-        say(tr("Network tuning skipped as requested."))
+        say("Network tuning skipped as requested.")
         return
-    banner("Network tuning")
-    suffix = "-fq" if profile == "fq" else ""
-    with phase(1, 3, "Check TCP limits and prepare the boot service"):
-        tcp("plan" + suffix)
-        had_state = (root / "cake-before.json").is_file()
-        if not shutil.which("tc"):
-            system.install("tc")
-        netfiles()
-    with phase(2, 3, "Apply BBR and verify the egress queue"):
-        result = sp.run(["python3", "-I", str(netprogram), "apply" + suffix])
-        if result.returncode == 3:
-            raise RuntimeError(
-                tr(
-                    "Website and proxy ready. BBR is unavailable. Existing network settings and kernel retained."
-                )
-            )
-        elif result.returncode:
-            raise RuntimeError(
-                tr("Network tuning did not finish. Check r4 tcp-status before retrying.")
-            )
-    try:
-        with phase(3, 3, "Applying and verifying TCP settings."):
-            tcp("apply" + suffix)
-    except BaseException:
-        if not had_state:
-            say(tr("TCP tuning failed. Restoring the previous network settings."))
-            require(
-                sp.run(["python3", "-I", "-c", netcode, "undo"]).returncode == 0,
-                tr("Check queue and BBR rollback status."),
-            )
-        raise
-    ok("Tuning applied. Check r4 tcp-status or restore with r4 untune.")
+    if not tuner().run(["--auto"]):
+        warn("Node ready. Optional tuning failed.")
 
 
 LE_ISSUER = "acme-v02.api.letsencrypt.org-directory"
@@ -3244,14 +3042,10 @@ def diagnose():
 
 
 def network_status():
-    tcp("status")
-    require(
-        sp.run([sys.executable, "-I", "-c", netcode, "status"]).returncode == 0,
-        tr("Could not read kernel queue status."),
-    )
+    tuner().run(["--status"], quick=True)
 
 
-def resume_node():
+def resume_node(*, from_relay=False):
     # Do not leave open firewall ports or boot units after a failed start
     # of a node that the operator explicitly stopped.
     was_stopped = (root / ".stopped").exists()
@@ -3272,7 +3066,7 @@ def resume_node():
     except BaseException:
         if was_stopped:
             warn("Startup failed. Returning to the stopped state.")
-            stop_node()
+            stop_node(keep_tuning=from_relay)
         raise
     if (apps.active(root).get("komari", {}).get("self_id")
             and (not (root / "monitor").exists() or (root / "monitor/paused").exists())):
@@ -3380,7 +3174,8 @@ def install(
     relay_port=None,
     exit_ss="",
     hop_range=None,
-    tuning_profile=None,
+    auto_tune=False,
+    from_relay=False,
     panel_domains=None,
     monitor=None,
     monitor_control=False,
@@ -3545,11 +3340,10 @@ def install(
     if primary:
         ensure_sub_watcher(root)
         apps.auto_monitor()
-    if tuning_profile and mode != "hy2":
-        try:
-            optimize(tuning_profile)
-        except Exception as exc:
-            warn(tr("Node ready. Optional tuning failed.") + " " + human_error(exc))
+    if from_relay:
+        disable_net()
+    if auto_tune:
+        optimize()
     if monitor and not primary:
         try:
             apps.connect(monitor, control=monitor_control)
@@ -4661,8 +4455,6 @@ def show_sub_links(primary=None, *, as_yaml=False):
     logline(block)
     if primary is not None:
         rule()
-        if sys.stdin.isatty() and sys.stdout.isatty():
-            ask(tr("Press Enter to return to subscriptions"))
 
 
 def publish(d, peers):
@@ -5345,10 +5137,6 @@ def change_protocol(
                     if (not current_file.parent.is_symlink() and not current_file.is_symlink()
                             and current_file.is_file() and current_file.read_bytes() == expected):
                         paths[current_file] = (new_site[rel], 0o644, None)
-        if was_web != need_web and netunit.is_file() and not netunit.is_symlink():
-            if netunit.read_text() == cake_unit(was_web):
-                paths[netunit] = (cake_unit(need_web).encode(), unit_mode, None)
-
         removed = [web_unit, *web_files] if removing_web else []
         tracked = [*paths, root / "xray.json", *removed, *(root / name for name in rust_files)]
         publication = []
@@ -5685,8 +5473,8 @@ def exit_value(raw):
 
 def tuning_choice(raw):
     key = raw.lower()
-    require(key in ("", "n", "y", "1", "2", "0"), tr("Choose 1 or 2, or press Enter to skip."))
-    return {"1": "cake", "2": "fq", "y": "cake"}.get(key)
+    require(key in ("", "n", "y", "1", "0"), tr("Choose 1 to tune or Enter to skip."))
+    return key in ("1", "y")
 
 
 def choose(title, options, sections=None, subtitle="", *, reserved_rows=0):
@@ -5753,52 +5541,50 @@ def read_choice(options):
 
 
 def select_protocol():
-    while True:
-        v = choose(
-            "Select a protocol",
-            {
-                "1": "VLESS · TCP + REALITY + ENC + Vision",
-                "2": "VLESS · XHTTP + REALITY + ENC + Vision",
-                "3": "VLESS · TCP + ENC + Vision (NAT / IX)",
-                "4": "HY2 · UDP, optional port hopping",
-                "5": "SS2022 · Rust · TCP/UDP",
-                "6": "SOCKS5 · TCP, no transport encryption",
-                "0": "Back",
-            },
-        )
-        if v not in ("1", "2"):
-            return {"3": "enc", "4": "hy2", "5": "ss2022", "6": "socks5"}.get(v)
-        auth = choose(
-            "ENC authentication",
-            {
-                "1": "X25519  ·  Short link, recommended",
-                "2": "ML-KEM-768  ·  Long link",
-                "0": "Back",
-            },
-        )
-        if auth != "0":
-            return ("xhttp-" if v == "2" else "") + {"1": "x25519", "2": "mlkem"}[auth]
+    v = choose(
+        "Select a protocol",
+        {
+            "1": "VLESS · TCP + REALITY + ENC + Vision",
+            "2": "VLESS · XHTTP + REALITY + ENC + Vision",
+            "3": "VLESS · TCP + ENC + Vision (NAT / IX)",
+            "4": "HY2 · UDP, optional port hopping",
+            "5": "SS2022 · Rust · TCP/UDP",
+            "6": "SOCKS5 · TCP, no transport encryption",
+            "0": "Back",
+        },
+    )
+    if v not in ("1", "2"):
+        return {"3": "enc", "4": "hy2", "5": "ss2022", "6": "socks5"}.get(v)
+    auth = choose(
+        "ENC authentication",
+        {
+            "1": "X25519  ·  Short link, recommended",
+            "2": "ML-KEM-768  ·  Long link",
+            "0": "Back",
+        },
+    )
+    if auth != "0":
+        return ("xhttp-" if v == "2" else "") + {"1": "x25519", "2": "mlkem"}[auth]
 
 
-def wizard():
+def wizard(*, from_relay=False):
     require(not root.exists(), tr("A node is already installed. Setup cancelled."))
-    while True:
-        role = choose(
-            "Choose a role",
-            {
-                "1": "Primary · Website, subscription, Miaomiaowu and Komari",
-                "2": "Secondary · Node links and optional Komari monitoring",
-                "0": "Back",
-            },
-        )
-        if role == "0":
-            return BACK
-        mode = select_protocol()
-        if not mode:
-            continue
-        site = targets.prompt() if mode in REALITY_MODES else {}
-        if site is not None:
-            break
+    role = choose(
+        "Choose a role",
+        {
+            "1": "Primary · Website, subscription, Miaomiaowu and Komari",
+            "2": "Secondary · Node links and optional Komari monitoring",
+            "0": "Back",
+        },
+    )
+    if role == "0":
+        return
+    mode = select_protocol()
+    if not mode:
+        return
+    site = targets.prompt() if mode in REALITY_MODES else {}
+    if site is None:
+        return
     need_web = needs_caddy_for(mode, role == "1", **site)
     banner(tr("Before you install"))
     say("Enter accepts the shown default. Type :q to cancel setup.")
@@ -5831,14 +5617,13 @@ def wizard():
         target = apps.prompt_agent()
         if target:
             control = apps.prompt_control(target[0])
-            if control is not None:
-                options.update(monitor=target, monitor_control=control)
-    tuning = None
-    if mode != "hy2" and os.environ.get("REALITY443_NO_TUNE") != "1":
-        if sys.platform.startswith("linux"):
-            recommend()
+            if control is None:
+                return
+            options.update(monitor=target, monitor_control=control)
+    tuning = False
+    if os.environ.get("REALITY443_NO_TUNE") != "1":
         tuning = prompt_value(
-            "Tuning after checks · 1 CAKE / 8 MiB · 2 fq / 32 MiB · Enter to skip",
+            "Automatic network tuning after checks · 1 enable / Enter skip",
             tuning_choice,
         )
     banner(tr("Setup summary"))
@@ -5881,14 +5666,11 @@ def wizard():
     elif options.get("monitor"):
         field("Primary Komari", options["monitor"][0])
         field("Komari remote control", "Enabled as root" if options["monitor_control"] else "Disabled")
-    field(
-        tr("Tuning"),
-        ("BBR + fq / 32 MiB" if tuning == "fq" else "BBR + CAKE / 8 MiB")
-        if tuning
-        else tr("Skip"),
-    )
+    field("Tuning", "Automatic after checks" if tuning else "Skip")
     if tuning:
-        options["tuning_profile"] = tuning
+        options["auto_tune"] = True
+    if from_relay:
+        options["from_relay"] = True
     install(domain, mode, role == "1", **options)
 
 
@@ -5988,7 +5770,7 @@ def manage_peers():
             {"1": "Copy and import into Miaomiaowu", "2": "Secondary links", "5": "Subscription settings"},
         )
         if a == "0":
-            return BACK
+            return
         if a == "1":
             with locked():
                 sync_feed(root)
@@ -6282,7 +6064,7 @@ def protocol_menu():
         {"5": "Edit without rotating node keys"},
     )
     if op == "0":
-        return BACK
+        return
     if op == "4":
         if clients(root):
             facts(root)
@@ -6334,7 +6116,7 @@ def protocol_menu():
             field("HTTPS 302", "https://" + current[targets.redirect] + "/")
         site = targets.prompt()
         if site is None:
-            return BACK
+            return
         require(not site.get("redirect_domain") or current["port"] == 443,
                 tr("Browser redirects require a REALITY listener on TCP 443."))
         new_domain = None
@@ -6460,7 +6242,7 @@ def protocol_menu():
             return
         site = targets.prompt() if mode in REALITY_MODES else {}
         if site is None:
-            return BACK
+            return
         if needs_caddy_for(mode, False, **site) and (
             not web_enabled(root) or not is_domain(domain_of(root))
         ):
@@ -7899,7 +7681,7 @@ def security_menu():
         },
     )
     if v == "0":
-        return BACK
+        return
     if v == "1":
         firewall_status()
         ban_status()
@@ -8146,10 +7928,11 @@ def _suspend_node():
         raise
 
 
-def stop_node():
+def stop_node(*, keep_tuning=False):
     if node_ready():
         with _suspend_node():
-            disable_net()
+            if not keep_tuning:
+                disable_net()
 
 
 def _missing_realm_listener(pid, routes):
@@ -8268,7 +8051,7 @@ def sync_before_launch():
         raise
 
 
-def stop_relay(*, announce=True):
+def stop_relay(*, transitioning=False):
     _require_relay()
     require(front_active(), tr("Relay mode is not active."))
     routes = relay_records()
@@ -8276,10 +8059,12 @@ def stop_relay(*, announce=True):
         forget("r4-relay")
         (relay / "active").unlink()
         sync_firewall()
+        if not transitioning:
+            disable_net()
     except BaseException:
         relay_start(routes)
         raise
-    if announce:
+    if not transitioning:
         ok(tr("Realm stopped. Routes saved. Use r4 relay to apply them again."))
 
 
@@ -8288,13 +8073,18 @@ def return_node():
     warn(tr("This stops Realm and restores node services.") if existing else
          tr("Setup pauses Realm. Cancelling setup restores the relay."))
     routes = relay_records()
-    stop_relay(announce=False)
+    stop_relay(transitioning=True)
     try:
         if existing:
-            resume_node()
+            resume_node(from_relay=True)
+            disable_net()
         else:
-            wizard()
-            require(node_ready(), tr("Setup cancelled."))
+            wizard(from_relay=True)
+            if not node_ready():
+                raise Cancelled()
+    except Cancelled:
+        relay_start(routes)
+        return
     except BaseException:
         warn(tr("Node setup did not finish. Restoring Realm."))
         with contextlib.ExitStack() as undo:
@@ -8302,7 +8092,7 @@ def return_node():
             # resume_node handles failures on an existing stopped node.
             # A failed first installation can leave new services behind.
             if node_ready() and not (root / ".stopped").exists():
-                stop_node()
+                stop_node(keep_tuning=True)
         raise
     if existing:
         summary(root, True)
@@ -8349,7 +8139,7 @@ def relay_menu():
             },
         )
         if v == "0":
-            return BACK
+            return
         if v == "2":
             if not routes:
                 warn(tr("Add at least one route."))
@@ -8459,9 +8249,6 @@ def _check_uninstall():
             apps.check_ownership(group)
         if os.path.lexists(apps.notice_record):
             apps.read_notice()
-        if os.path.lexists(netunit):
-            require(not netunit.is_symlink() and netunit.is_file()
-                    and netunit.read_text() in (cake_unit(True), cake_unit(False)), reason)
         require(
             not (root / "domain").is_symlink()
             and "r443-xray" in installed_units
@@ -8500,17 +8287,12 @@ def _check_uninstall():
 def removal_inventory(installed_units, folders):
     """Record what must disappear before removing the management command."""
     services = set(installed_units)
-    paths = {root, guard, relay, projects.base, *folders}
+    paths = {root, guard, relay, projects.base, *folders, *tuner().removal_paths()}
     tables = set()
     if node_ready():
         for group in ("panels", "monitor"):
             services.update("r4-" + name for name in apps.load(root, group))
         paths.update(Path("/var/log") / (name + ".log") for name in installed_units)
-        if netunit.exists():
-            services.add("r443-cake")
-        state = Path("/etc/r443-tcp-state.json")
-        if state.is_file():
-            paths.update((state, Path("/etc/sysctl.d/99-r443-tcp.conf")))
         if (root / "hy2-hop.nft").exists() or system.path("r4-hy2-hop").exists():
             services.add("r4-hy2-hop")
             tables.add("r4_hy2_hop")
@@ -8625,6 +8407,8 @@ def _remove_installation(installed_units, inventory):
         if node_ready():
             stop_node()
             apps.restore_notice()
+        else:
+            disable_net()
         clear_hy2_hop()
         if relay.exists():
             forget("r4-relay")
@@ -8640,9 +8424,6 @@ def _remove_installation(installed_units, inventory):
     with phase(3, 4, "Remove managed files and service accounts"):
         projects.remove()
         if node_ready():
-            if netunit.is_file() and not netunit.is_symlink() and "Managed by Reality443" in netunit.read_text()[:140]:
-                forget("r443-cake")
-                netunit.unlink()
             for u in installed_units:
                 system.path(u).unlink(missing_ok=True)
                 (Path("/var/log") / (u + ".log")).unlink(missing_ok=True)
@@ -8755,7 +8536,7 @@ def site_menu():
         },
     )
     if v == "0":
-        return BACK
+        return
     require(not (root / ".stopped").exists(), tr("Start the website first."))
     if v == "1":
         src = Path(ask(tr("Absolute path to the HTML file on this server")))
@@ -8874,29 +8655,12 @@ def action(name):
     elif name in ("repair", "start"):
         resume_node()
         summary(root, True)
-    elif name in ("check", "tune", "tune-fq"):
+    elif name == "check":
         require(not (root / ".stopped").exists(), tr("The node is stopped. Run r4 repair first."))
         pairs(root)
         gates(domain_of(root))
-        if name == "check":
-            if apps.start_agent(verify=True) is not False:
-                ok("All requested checks passed.")
-        else:
-            require(clients(root), tr("Add a protocol first."))
-            if "hy2" in modes(root):
-                warn("HY2 uses QUIC. TCP settings do not change its congestion control.")
-            optimize("fq" if name == "tune-fq" else "cake")
-    elif name == "untune":
-        if (root / "cake-before.json").is_file() or Path("/etc/r443-tcp-state.json").is_file():
-            with phase(1, 1, "Restore previous TCP and queue settings"):
-                disable_net()
-        else:
-            say("No R4 tuning is active.")
-    elif name in ("tcp-plan", "tcp-plan-fq"):
-        tcp("plan-fq" if name.endswith("-fq") else "plan")
-        show_queue_plan("fq" if name.endswith("-fq") else "cake")
-    elif name == "tcp-status":
-        network_status()
+        if apps.start_agent(verify=True) is not False:
+            ok("All requested checks passed.")
     elif name == "stop":
         with phase(1, 1, "Stop services and restore network settings"):
             stop_node()
@@ -8912,6 +8676,7 @@ def main_choices():
     if front_active():
         entries["1"] = ("relay", "Manage TCP and UDP routes")
         entries["2"] = ("node", "Switch to node mode")
+        entries["7"] = ("network", "Network tuning and rollback")
         entries["8"] = ("stop", "Stop Realm and keep routes")
         sections["1"] = "Realm  ·  Relay"
         subtitle = tr("Routes") + "  " + str(len(relay_records()))
@@ -8980,25 +8745,22 @@ def main_choices():
 
 
 def network_menu():
-    recommend()
     choice = choose(
         "Network tuning",
         {
-            "1": "Preview BBR + CAKE",
-            "2": "Apply BBR + CAKE",
-            "3": "Preview BBR + fq",
-            "4": "Apply BBR + fq",
-            "5": "Network and TCP status",
-            "6": "Undo R4 tuning",
+            "1": "Preview the network plan",
+            "2": "Apply safe changes automatically",
+            "3": "Values, evidence and sources",
+            "4": "Verify limits and boot settings",
+            "5": "Undo the latest network change",
+            "6": "Save a 30-second passive sample",
             "0": "Back",
         },
-        {"1": "CAKE · 8 MiB", "3": "fq · 32 MiB", "5": "Maintenance"},
+        {"1": "Capacity and memory", "3": "Maintenance"},
+        subtitle=tr("Passive sampling. Existing routes, shaping and forwarding are preserved."),
     )
-    return {"1": "tcp-plan", "2": "tune", "3": "tcp-plan-fq", "4": "tune-fq",
-            "5": "tcp-status", "6": "untune"}.get(choice)
-
-
-BACK = object()
+    return {"1": "--plan", "2": "--auto", "3": "--status", "4": "--verify",
+            "5": "--rollback", "6": "--observe"}.get(choice)
 
 
 def node_menu(entries, sections, subtitle):
@@ -9085,19 +8847,25 @@ def node_menu(entries, sections, subtitle):
 
 def menu():
     while True:
+        dispatched = False
         try:
             entries, sections, subtitle = main_choices()
             choice = node_menu(entries, sections, subtitle)
             name = entries[choice][0]
+            dispatched = True
             if name == "quit":
                 return
             if name == "lang":
                 set_language()
                 continue
             if name == "network":
-                name = network_menu()
-                if not name:
-                    continue
+                option = network_menu()
+                if option:
+                    args = [option]
+                    if option == "--observe":
+                        args += ["--sample-seconds", "30"]
+                    tuner().run(args)
+                continue
             elif name == "uninstall":
                 folders = projects.purge_folders()
                 removal_warning(folders)
@@ -9106,31 +8874,26 @@ def menu():
                 with locked():
                     uninstall(approved=folders)
                 return
-            result = None
             if name == "help":
                 help_text()
             elif name == "status":
                 summary(root)
             elif name in ("security", "peers", "relay", "protocol", "misc", "web-guard"):
-                result = action(name)
+                action(name)
             else:
                 with locked():
-                    result = action(name)
-            if result is not BACK:
-                ask(tr("Press Enter for the main menu"))
+                    action(name)
         except Cancelled:
             say("Cancelled.")
         except (EOFError, KeyboardInterrupt):
             logline("")
             return
         except Exception as exc:
+            if not dispatched:
+                # A terminal or rendering failure before any selection must
+                # not repeatedly print the same error without waiting for input.
+                raise
             note("Failed", human_error(exc), "red")
-            try:
-                ask(tr("Press Enter to continue or Ctrl+C to exit"))
-            except Cancelled:
-                continue
-            except (KeyboardInterrupt, EOFError):
-                return
 
 
 def help_text():
@@ -9173,13 +8936,12 @@ def help_text():
             ("r4 repair", tr("Start and verify services")),
             ("r4 refresh", tr("Rebuild managed configs and restart services")),
             ("r4 stop", tr("Stop the active node or relay")),
-            ("r4 recommend [Mbps RTT-ms]", tr("Read-only tuning advice")),
-            ("r4 tcp-plan", tr("Preview settings")),
-            ("r4 tcp-plan-fq", "Preview 32 MiB TCP settings"),
-            ("r4 tcp-status", "Network and TCP status"),
-            ("r4 tune", "BBR + CAKE / 8 MiB"),
-            ("r4 tune-fq", "BBR + fq / 32 MiB"),
-            ("r4 untune", tr("Undo tuning")),
+            ("r4 tune", tr("Preview the network plan")),
+            ("r4 tune --auto", tr("Apply safe changes automatically")),
+            ("r4 tune --observe --sample-seconds 30", tr("Save a 30-second passive sample")),
+            ("r4 tune --status", tr("Values, evidence and sources")),
+            ("r4 tune --verify", tr("Verify limits and boot settings")),
+            ("r4 tune --rollback [ID]", tr("Undo tuning")),
         ],
     )
 
@@ -9208,8 +8970,12 @@ def ip_test_link(d, index=None):
 def main(args):
     os.umask(0o077)
     os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    os.environ["R4_LANG"] = language
+    global language
     name = args[0].lower() if args else "menu"
+    if (name in ("tune", "tcp-plan", "tcp-status", "untune") and
+            "R4_LANG" not in os.environ and not LANG_FILE.is_file()):
+        language = "zh"
+    os.environ["R4_LANG"] = language
     if name in ("menu", "lang", "install", "node", "role", "domain", "site",
                 "security", "relay", "protocol", "peers", "export", "panels", "pair", "misc", "web-guard"):
         _enable_line_editing()
@@ -9225,8 +8991,14 @@ def main(args):
         return
     if name in ("help", "--help", "-h"):
         return help_text()
-    if name == "recommend":
-        return recommend(args[1:])
+    if name in ("tune", "tune-boot", "tcp-plan", "tcp-status", "untune"):
+        flags = {"tcp-plan": ["--plan"], "tcp-status": ["--status"], "untune": ["--rollback"]}
+        options = flags.get(name, []) + args[1:]
+        if name == "tune-boot":
+            require(len(args) == 1, tr("Run r4 help to see commands."))
+        if not tuner().run(options, boot=name == "tune-boot"):
+            raise SystemExit(1)
+        return
     if name == "generate" and len(args) == 5:
         domain = host(args[1])
         d = Path(args[2]).resolve()

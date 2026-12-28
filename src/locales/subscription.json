@@ -12,7 +12,6 @@
   "These links contain credentials. Keep them private.": ["链接含有凭据，请勿公开或分享截图。", "Ссылки содержат данные доступа. Не публикуйте их или снимки экрана."],
   "Print all original node links, one per line": ["输出全部原始协议链接，每行一条", "Все исходные ссылки, по одной на строку"],
   "No managed node links to export.": ["暂无可导出的托管节点链接。", "Нет управляемых узлов для экспорта."],
-  "Press Enter to return to subscriptions": ["复制完成后按回车返回订阅管理", "Нажмите Enter для возврата к подписке"],
   "Invalid local link #{n}. No links exported.": ["本机第 {n} 条协议链接无效，未输出任何链接。", "Локальная ссылка №{n} неверна. Экспорт отменён."],
   "Invalid secondary link #{n}. No links exported.": ["从节点第 {n} 条链接无效，未输出任何链接。", "Ссылка дополнительного узла №{n} неверна. Экспорт отменён."],
   "Check the HY2 port list and obfuscation settings.": ["请检查 HY2 的端口列表及混淆参数。", "Проверьте список портов и параметры обфускации HY2."],

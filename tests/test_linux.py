@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 from src import manager as m
 from src.linux import Linux
+from src.tune_store import TUNE_SERVICE, TUNE_OPENRC
 
 BASE = Path(__file__).resolve().parents[1]
 
@@ -85,7 +86,7 @@ class PlatformTests(unittest.TestCase):
                         str(m.system.path("r443-web")),
                         "/etc/systemd/system/r443-web.service",
                     )
-                    self.assertIn("cake.py boot", m.system.oneshot("r443-cake"))
+                    self.assertIn("ExecStart=/usr/local/bin/r443 tune-boot", TUNE_SERVICE)
                     self.assertIn("/usr/local/bin/r443 firewall-boot", m.system.oneshot("r4-guard"))
                     hop_unit = m.system.oneshot("r4-hy2-hop")
                     self.assertIn("hy2-hop.nft", hop_unit)
@@ -98,7 +99,8 @@ class PlatformTests(unittest.TestCase):
                         need_web=False,
                     )
                     self.assertNotIn("r443-web", u_no_web)
-                    self.assertNotIn("r443-web", m.cake_unit(need_web=False))
+                    self.assertNotIn("Requires=r443-web", TUNE_SERVICE)
+                    self.assertNotIn("need r443-web", TUNE_OPENRC)
                     self.assertEqual(
                         m.system.service("demo", "status"),
                         ["systemctl", "is-active", "demo.service"],

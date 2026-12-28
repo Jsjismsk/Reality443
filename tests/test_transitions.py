@@ -33,7 +33,6 @@ class Transitions(unittest.TestCase):
         self.mock(m.system, "restore_labels")
         self.mock(m, "XRAY_UNIT", m.system.path("r443-xray"))
         self.mock(m, "XRAY_LOG", self.d / "r443-xray.log")
-        self.mock(m, "netunit", m.system.path("r443-cake"))
         self.mock(m, "rc", side_effect=self.service)
         self.mock(m.platform, "machine", return_value="aarch64")
         self.mock(m, "ss_binary_ok", return_value=True)  # No release downloads in unit fixtures.
@@ -101,7 +100,7 @@ class Transitions(unittest.TestCase):
             m.system.path(u).write_text(
                 m.unit(u, "caddy" if u == "r443-web" else "xray", "run", "r443web")
             )
-        m.netunit.write_text(m.cake_unit(web))
+        m.system.path("r4-tune").write_text("independent boot check")
         if web:
             (self.d / "caddy.json").write_text('{"version": "old"}')
             (self.d / "www/index.html").write_text("personal site")
@@ -331,7 +330,7 @@ class Transitions(unittest.TestCase):
         m.ensure_certificate.side_effect = issue
         m.change_protocol("hy2", None, port=30002, hop_range="", new_domain="new.example.org")
         self.assertEqual(m.modes(self.d), ["hy2", "ss2022"])
-        self.assertEqual(m.netunit.read_text(), m.cake_unit(True))
+        self.assertEqual(m.system.path("r4-tune").read_text(), "independent boot check")
         self.assertEqual(self.running, set(m.units))
         self.assertEqual(self.enabled, set(m.units))
         m.sync_firewall.assert_called_once()

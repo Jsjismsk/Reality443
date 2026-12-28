@@ -99,8 +99,9 @@ class SubscriptionLinks(unittest.TestCase):
             for choice in ("a", "A", "y", "Y"):
                 self.out.seek(0)
                 self.out.truncate()
-                with self.subTest(lang=lang, key=choice), patch.object(m, "ask", side_effect=[choice, "", "0"]):
+                with self.subTest(lang=lang, key=choice), patch.object(m, "ask", side_effect=[choice, "0"]) as read:
                     m.manage_peers()
+                    self.assertEqual(read.call_count, 2)
                     text = self.out.getvalue()
                     warning = m.tr("These links contain credentials. Keep them private.")
                     for part in m.wrap_cells(warning, m.screen_width() - m.cell_width("  [" + m.tr("Notice") + "]  ")):

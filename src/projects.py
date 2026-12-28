@@ -680,7 +680,7 @@ depend() {{
             "0": "Back",
         })
         if choice == "0":
-            return m.BACK
+            return
         kind = "static" if choice == "1" else "proxy"
         title = "Static websites" if kind == "static" else "Reverse proxies"
         before = self.load()
@@ -693,7 +693,7 @@ depend() {{
                             "5": "Check HTTPS and response"})
         op = m.choose(title, {**choices, "0": "Back"})
         if op == "0":
-            return m.BACK
+            return
         old = None
         if op != "1":
             number = m.choose("Select a project", {
@@ -701,7 +701,7 @@ depend() {{
                 "0": "Back",
             })
             if number == "0":
-                return m.BACK
+                return
             old = items[int(number) - 1]
             if op == "5":
                 self.require(old["enabled"], "Enable the project before checking HTTPS.")
@@ -715,7 +715,7 @@ depend() {{
                 m.field("Folder", self.folder(old["value"]))
                 m.say("Removing the route keeps the folder until a full R4 uninstall.")
             if m.choose("Remove this route?", {"1": "Remove route", "0": "Back"}) != "1":
-                return m.BACK
+                return
             updated.remove(old)
             item = None
         elif op == "3":
@@ -723,7 +723,7 @@ depend() {{
             m.field("Domain", old["domain"])
             action = "Enable project" if item["enabled"] else "Disable project"
             if m.choose(action, {"1": action, "0": "Back"}) != "1":
-                return m.BACK
+                return
         else:
             m.say("Point the domain to this server and allow TCP 80 and 443. Caddy manages HTTPS.")
             current = old["domain"] if old else ""

@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import zipfile
 import zlib
+import textwrap
 
 base = Path(__file__).resolve().parents[1]
 src = base / "src"
@@ -26,10 +27,17 @@ website = (src / "website.py").read_text()
 website = website.replace("BUNDLED_SITE = None", "BUNDLED_SITE = " + repr(base64.b64encode(bundle.getvalue())))
 suffixes = (src / "public_suffix_list.dat").read_bytes()
 website = website.replace("BUNDLED_SUFFIXES = None", "BUNDLED_SUFFIXES = " + repr(base64.b64encode(zlib.compress(suffixes, 9))))
+# Keep the tuner's names private without dynamic imports in the single-file build.
+tune_source = (src / "tune_policy.py").read_text()
+for module in ("tune_probe", "tune_sources", "tune_store", "network"):
+    tune_source += "\n" + (src / (module + ".py")).read_text().split("# Standalone component\n", 1)[1]
+tune_source = ("def _network_component():\n" + textwrap.indent(tune_source,"    ") +
+               "\n    return NetworkTuning\nNetworkTuning = _network_component()\n")
 body = (src / "manager.py").read_text()
 # Bundle the distro adapter so the remote installation stays one file.
 body = (
     body[: body.index("if __package__:")]
+    + tune_source
     + (src / "linux.py").read_text()
     + "\n"
     + (src / "terminal.py").read_text()
@@ -54,7 +62,7 @@ body = (
     + body[body.index("def preferred_language()") :]
 )
 version = re.search(r'^VERSION = "([\d.]+)"$', body, re.M)[1]
-for name in ("siteguard-sha256.json", "siteguard_action.py", "acme-sha256.json", "tcp-tune.sh", "network.py", "ss_runtime.py", "monitor_runtime.py", "komari_local.py"):
+for name in ("siteguard-sha256.json", "siteguard_action.py", "acme-sha256.json", "ss_runtime.py", "monitor_runtime.py", "komari_local.py"):
     expression = f'Path(__file__).with_name("{name}").read_text()'
     assert body.count(expression) == 1
     body = body.replace(expression, repr((src / name).read_text()))

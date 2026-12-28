@@ -1,17 +1,13 @@
-"""Exercise the implicit pfifo_fast root with a later fq_codel default."""
+"""Protect administrator-owned queue settings and startup ordering."""
 
-import contextlib
-import io
-import json
-import os
-import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
 
-from src import manager
-from src import network as net
+from src.linux import Linux
+from src.tune_policy import CA, CT, IP, MAX_CT, QDISC
+from src.tune_probe import LinuxProbe, queue_layout
+from src.tune_sources import TuneSources
 
 
 def pfifo():
@@ -28,203 +24,117 @@ def pfifo():
     }
 
 
-class QueueDefaults(unittest.TestCase):
+class ImplicitQueue(unittest.TestCase):
+    def test_standard_pfifo_and_compact_response(self):
+        for r in (pfifo(), dict(root=True, kind="pfifo_fast", handle="0:")):
+            self.assertTrue(queue_layout([r])["simple"])
+        for kind in ("fq", "fq_codel"):
+            info = queue_layout([dict(root=True, kind=kind, handle="0:")])
+            self.assertEqual(info["root"], kind)
+            self.assertTrue(info["simple"])
+
+    def test_explicit_handle_is_never_adopted(self):
+        for handle in ("abc:", "8000:", "100:", "", None):
+            self.assertFalse(queue_layout([dict(pfifo(), handle=handle)])["simple"])
+
+    def test_custom_options_and_offload(self):
+        for k, v in (("bands", 4), ("priomap", [1] * 16), ("extra", "option")):
+            q = pfifo()
+            q["options"][k] = v
+            self.assertFalse(queue_layout([q])["simple"])
+        self.assertFalse(queue_layout([dict(pfifo(), offloaded=True)])["simple"])
+
+    def test_classful_or_foreign_tree_is_unchanged(self):
+        for label in ("cake", "netem", "hfsc", "htb", "tbf", "mqprio", "noqueue"):
+            self.assertFalse(queue_layout([dict(root=True, kind=label, handle="0:")])["simple"])
+        self.assertFalse(queue_layout([pfifo(), dict(kind="fq", parent=":7")])["simple"])
+
+
+class StartupOrder(unittest.TestCase):
     def setUp(self):
-        stack = contextlib.ExitStack()
-        self.addCleanup(stack.close)
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-        stack.enter_context(patch.dict(os.environ, R4_LANG="en", NO_COLOR="1"))
-        mock = lambda *args, **kw: stack.enter_context(patch.object(*args, **kw))
-        mock(net, "state", directory / "before.json")
-        mock(net.sp, "run", side_effect=AssertionError("Unexpected system command"))
-        mock(net.shutil, "which", side_effect=lambda name: "tc" if name == "tc" else None)
-        mock(net, "running", return_value=True)
-        mock(net, "devname", return_value="eth0")
-        mock(net, "probe_bbr", return_value=(True, "", ["reno", "cubic", "bbr"]))
-        self.boot = mock(net, "change_boot")
-        self.initial = {net.CC: "cubic", net.QD: "fq_codel"}
-        self.live = self.initial.copy()
-        self.queues = [pfifo()]
-        self.fail_delete = False
-        self.edits = []
-        mock(net, "read", side_effect=lambda path: self.live.get(path, ""))
-        self.write = mock(net, "write_sys", side_effect=self.live.__setitem__)
-        mock(net, "run", side_effect=self.tc)
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.live = {
+            CA: "cubic",
+            QDISC: "pfifo_fast",
+            CT + "buckets": "8192",
+            MAX_CT: "8192",
+            IP + "tcp_rmem": "4096 131072 6291456",
+        }
 
-    def tc(self, *args):
-        if args == ("tc", "-j", "qdisc", "show", "dev", "eth0"):
-            return SimpleNamespace(returncode=0, stdout=json.dumps(self.queues))
-        self.edits.append(args)
-        if args == ("tc", "qdisc", "del", "dev", "eth0", "root"):
-            if self.fail_delete:
-                return SimpleNamespace(returncode=1)
-            # Removing a managed root recreates the implicit queue from the
-            # default in effect at that instant. A later sysctl does not change it.
-            default = self.live[net.QD]
-            self.queues = [
-                pfifo() if default == "pfifo_fast"
-                else {"kind": default, "handle": "0:", "root": True}
-            ]
-        elif args[:-1] == ("tc", "qdisc", "replace", "dev", "eth0", "root"):
-            self.queues = [{"kind": args[-1], "handle": "8001:", "root": True}]
-        else:
-            self.fail(f"Unexpected command {args!r}")
-        return SimpleNamespace(returncode=0)
+    def place(self, name, content):
+        p = self.root / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+        return p
 
-    def assert_profile(self, target):
-        self.assertEqual(self.live, {net.CC: "bbr", net.QD: target})
-        self.assertEqual(self.queues[0]["kind"], target)
-        self.assertTrue(net.state.is_file())
+    def scan(self, distro="debian"):
+        return TuneSources(LinuxProbe(Linux(distro), self.root)).scan(self.live, [], {})
 
-    def assert_restored(self):
-        self.assertEqual(self.live, self.initial)
-        self.assertEqual(self.queues, [pfifo()])
-        self.assertFalse(net.state.exists())
-        self.assertTrue(net.tuning_snapshot()["safe"])
+    def test_shadowed_basenames_and_global_order(self):
+        self.place("usr/lib/sysctl.d/50-common.conf", f"{CA}=vendor")
+        self.place("run/sysctl.d/50-common.conf", f"{CA}=runtime")
+        self.place("etc/sysctl.d/50-common.conf", f"{CA}=reno")
+        self.place("etc/sysctl.d/80-alg.conf", "-net/ipv4/tcp_congestion_control = bbr # manual")
+        self.place("usr/lib/sysctl.d/90-alg.conf", f"{CA}=cubic")
+        values = self.scan()[0][CA]
+        self.assertEqual([v["value"] for v in values["definitions"]], ["reno", "bbr", "cubic"])
+        self.assertTrue(values["conflict"])
 
-    def test_apply_reboot_undo_and_switch_profiles(self):
-        for action, target in (("apply", "cake"), ("apply-fq", "fq")):
-            for root in (pfifo(), {"kind": "fq_codel", "root": True, "handle": "0:"}):
-                with self.subTest(profile=target, boot_queue=root["kind"]):
-                    net.main(action)
-                    self.assert_profile(target)
-                    before = net.state.read_bytes()
-                    self.live.update(self.initial)
-                    self.queues = [root]
-                    net.main("boot")
-                    self.assert_profile(target)
-                    self.assertEqual(net.state.read_bytes(), before)
-                    net.main("undo")
-                    self.assert_restored()
+    def test_debian_legacy_unlinked_and_linked_sysctl_conf(self):
+        conf = self.place("etc/sysctl.conf", f"{MAX_CT} = 12345")
+        v = self.scan()[0][MAX_CT]
+        self.assertTrue(v["conflict"])
+        self.assertIsNone(v["value"])
+        conf.with_suffix(".d").mkdir()
+        (self.root / "etc/sysctl.d/99-sysctl.conf").symlink_to("../sysctl.conf")
+        v = self.scan()[0][MAX_CT]
+        self.assertEqual(v["value"], "12345")
 
-    def test_implicit_single_queue_and_default_are_independent(self):
-        for original in ("pfifo_fast", "fq_codel", "fq", "cake"):
-            for default in ("fq", "fq_codel", "cake", "pfifo_fast"):
-                for action in ("apply", "apply-fq"):
-                    with self.subTest(original=original, default=default, action=action):
-                        self.live.update({net.CC: "bbr", net.QD: default})
-                        self.queues = [{"root": True, "kind": original, "handle": "0:"}]
-                        self.assertTrue(net.tuning_snapshot()["safe"])
-                        net.main(action)
-                        self.live.update({net.CC: "cubic", net.QD: default})
-                        self.queues = [{"root": True, "kind": default, "handle": "0:"}]
-                        net.main("boot")
-                        self.assert_profile("cake" if action == "apply" else "fq")
-                        net.main("undo")
-                        self.assertEqual(self.queues[0]["kind"], original)
-                        self.assertEqual(self.queues[0]["handle"], "0:")
-                        self.assertEqual(self.live, {net.CC: "bbr", net.QD: default})
+    def test_alpine_etc_and_run_sequence(self):
+        self.place("lib/sysctl.d/30-fq.conf", f"{CA}=bbr")
+        self.place("etc/sysctl.d/33-r4.conf", f"{CA}=reno")
+        self.place("etc/sysctl.conf", f"{CA}=cubic")
+        self.place("run/sysctl.d/00-last.conf", f"{CA}=westwood")
+        result = self.scan("alpine")[0][CA]
+        self.assertEqual(
+            [v["value"] for v in result["definitions"]], ["bbr", "reno", "cubic", "westwood"]
+        )
+        self.assertEqual(result["value"], "westwood")
+        self.assertTrue(result["conflict"])
 
-    def test_probe_and_apply_accept_compact_tc_output(self):
-        for opts in (None, {}, {"bands": 3}, pfifo()["options"]):
-            with self.subTest(options=opts):
-                q = {"kind": "pfifo_fast", "root": True, "handle": "0:"}
-                if opts is not None:
-                    q["options"] = opts
-                self.queues = [q]
-                self.edits.clear()
-                self.write.reset_mock()
-                self.boot.reset_mock()
-                info = net.tuning_snapshot()
-                self.assertTrue(info["safe"])
-                self.assertEqual(info["queue"], "pfifo_fast")
-                self.assertEqual(info["default"], "fq_codel")
-                self.assert_unchanged()
-                net.main("apply")
-                self.assert_profile("cake")
-                net.main("undo")
-                self.assert_restored()
+    def test_module_inventory_cannot_trigger_modprobe(self):
+        self.place("etc/modules-load.d/50-manual.conf", "tcp_bbr\nsch_fq\nnf_conntrack\nveth\n")
+        modules = self.scan()[1]
+        self.assertEqual([m["name"] for m in modules], ["tcp_bbr", "sch_fq", "nf_conntrack"])
 
-    def test_status_and_recommendation_explain_the_same_root(self):
-        with patch.dict(os.environ, R4_LANG="zh"), patch.object(manager, "language", "zh"):
-            with contextlib.redirect_stdout(io.StringIO()) as status:
-                net.main("status")
-            with (
-                patch.object(manager, "node_ready", return_value=False),
-                patch.object(manager, "sub", return_value=json.dumps(net.tuning_snapshot())),
-                contextlib.redirect_stdout(io.StringIO()) as advice,
-            ):
-                manager.recommend()
-            for output in (status, advice):
-                self.assertIn("可由 R4 接管", output.getvalue())
-                self.assertIn("fq_codel", output.getvalue())
-                self.assertIn("pfifo_fast", output.getvalue())
-        self.assert_unchanged()
+    def test_boot_script_not_executed_and_not_exported(self):
+        self.place("etc/rc.local", "sysctl -w " + CA + "=westwood\nsensitive content\n")
+        result = self.scan()[0][CA]
+        self.assertTrue(result["conflict"])
+        self.assertEqual(result["source"], "/etc/rc.local")
+        self.assertNotIn("sensitive", str(result))
 
-    def test_no_adoption_of_existing_explicit_target(self):
-        for action, target in (("apply", "cake"), ("apply-fq", "fq")):
-            with self.subTest(target=target):
-                self.queues = [{"kind": target, "handle": "1:", "root": True}]
-                self.assertFalse(net.tuning_snapshot()["safe"])
-                with self.assertRaisesRegex(RuntimeError, "Custom"):
-                    net.main(action)
-                self.assert_unchanged()
+    def test_custom_queue_service_blocks_controller_changes(self):
+        self.place(
+            "etc/systemd/system/manual.service",
+            "ExecStart=/usr/sbin/tc qdisc replace dev ens5 root cake",
+        )
+        result = self.scan()[0]
+        self.assertTrue(result[QDISC]["conflict"])
+        self.assertTrue(result[CA]["conflict"])
 
-    def assert_unchanged(self):
-        self.assertFalse(net.state.exists())
-        self.assertEqual(self.live, self.initial)
-        self.assertFalse(self.edits)
-        self.write.assert_not_called()
-        self.boot.assert_not_called()
+    def test_glob_and_explicit_assignments(self):
+        self.place("etc/sysctl.d/70-example.conf", "net.ipv4.tcp_* = 7\n" + CA + " = cubic\n")
+        r = self.scan()[0]
+        self.assertTrue(r[CA]["conflict"])
+        self.assertEqual(r[CA]["value"], "cubic")
 
-    def test_probe_and_apply_reject_custom_or_multiple_queues(self):
-        for queues in (
-            [{**pfifo(), "handle": "1:"}],
-            [{**pfifo(), "handle": "8008:"}],
-            [{**pfifo(), "options": {"bands": 2}}],
-            [{**pfifo(), "options": {"priomap": [0] * 16}}],
-            [{**pfifo(), "options": {"multiqueue": True}}],
-            [{**pfifo(), "options": {"unknown": True}}],
-            [{**pfifo(), "kind": "htb"}],
-            [pfifo(), {"kind": "fq_codel", "parent": "1:1"}],
-        ):
-            with self.subTest(queues=queues):
-                self.queues = queues
-                self.assertFalse(net.tuning_snapshot()["safe"])
-                for action in ("apply", "apply-fq"):
-                    with self.assertRaises(RuntimeError):
-                        net.main(action)
-                self.assert_unchanged()
-
-    def test_failed_service_activation_restores_both_defaults(self):
-        self.boot.side_effect = [RuntimeError("failed activation"), None]
-        with self.assertRaisesRegex(RuntimeError, "failed activation"):
-            net.main("apply-fq")
-        self.assert_restored()
-
-    def test_boot_does_not_replace_explicit_fq_codel(self):
-        net.main("apply")
-        before = net.state.read_bytes()
-        self.live.update(self.initial)
-        self.queues = [{"kind": "fq_codel", "root": True, "handle": "1:"}]
-        self.edits.clear()
-        self.write.reset_mock()
-        with self.assertRaises(RuntimeError):
-            net.main("boot")
-        self.assertFalse(self.edits)
-        self.write.assert_not_called()
-        self.assertEqual(net.state.read_bytes(), before)
-
-    def test_undo_preserves_explicit_queue_with_the_same_kind(self):
-        net.main("apply-fq")
-        before = net.state.read_bytes()
-        self.queues = [{"kind": "fq", "root": True, "handle": "1:"}]
-        self.edits.clear()
-        self.write.reset_mock()
-        with self.assertRaises(RuntimeError):
-            net.main("undo")
-        self.assertFalse(self.edits)
-        self.write.assert_not_called()
-        self.assertEqual(net.state.read_bytes(), before)
-
-    def test_failed_undo_leaves_no_temporary_default_and_can_retry(self):
-        net.main("apply")
-        self.fail_delete = True
-        with self.assertRaises(RuntimeError):
-            net.main("undo")
-        self.assertEqual(self.live[net.QD], "fq_codel")
-        self.assertTrue(net.state.is_file())
-        self.fail_delete = False
-        net.main("undo")
-        self.assert_restored()
+    def test_unknown_live_settings(self):
+        self.live[CA] = "westwood"
+        self.live[QDISC] = "cake"
+        self.live[MAX_CT] = "11111"
+        r = self.scan()[0]
+        self.assertTrue(all(r[k]["nonstandard"] for k in (CA, QDISC, MAX_CT)))
+        self.assertEqual(r[IP + "tcp_rmem"]["source"], "kernel-compatible")

@@ -566,7 +566,7 @@ actionunban = /usr/bin/python3 -I {self.action} unban <ip> {life}
             m.say("Changing limits resets the active window. Existing bans keep their expiry times.")
         op = m.choose("Website traffic protection", {**choices, "0": "Back"})
         if op == "0":
-            return m.BACK
+            return
         if op == "1":
             return self.status()
         updated = dict(current or SITEGUARD_DEFAULTS)
@@ -579,14 +579,14 @@ actionunban = /usr/bin/python3 -I {self.action} unban <ip> {life}
             value = m.prompt_value("Replacement IPs or CIDRs, separated by commas",
                                    lambda raw: [] if raw == "-" else m.allowlist_values(raw) if raw else None)
             if value is None:
-                return m.BACK
+                return
             updated["allow"] = value
         elif op == "5":
             self.status()
             value = m.prompt_value("Single IP to unban, Enter to cancel",
                                    lambda v: m.canonical_ip(v) if v else "")
             if not value:
-                return m.BACK
+                return
             with m.locked():
                 self.require(current == self.checked() and current["linked"] and
                              ipaddress.ip_address(value) in m.banned_ips(SITEGUARD_JAIL),
@@ -601,7 +601,7 @@ actionunban = /usr/bin/python3 -I {self.action} unban <ip> {life}
             v = m.choose("Firewall enforcement", {"1": "Only limit website responses",
                         "2": "Also block new connections on shared ports", "0": "Back"})
             if v == "0":
-                return m.BACK
+                return
             if v == "2":
                 self.require(current["linked"] and (m.guard / "enabled").exists()
                              and m.rc("fail2ban", "status") == 0,

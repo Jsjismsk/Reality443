@@ -80,7 +80,7 @@ class Audit(unittest.TestCase):
         self.mock(m, "check_redirect")
         self.mock(m, "page", return_value="OK")
         self.mock(m, "tailerror", return_value="")
-        self.mock(m, "tcp")
+        self.mock(m, "network_status")
         m.sp.run.side_effect = None
         m.diagnose()
         for value in ("site.example.org", "192.0.2.99", "2001:db8::1"):
@@ -122,7 +122,6 @@ class Audit(unittest.TestCase):
         (self.d / "xray").touch()
         self.mock(m, "XRAY_LOG", self.d / "log").touch()
         self.mock(m, "XRAY_UNIT", self.d / "unit").touch()
-        self.mock(m, "netunit", self.d / "queue")
         self.mock(m, "sync_firewall")
         self.mock(m, "sync_hy2_hop")
         self.mock(m, "check_port")
@@ -172,34 +171,20 @@ class Audit(unittest.TestCase):
             m.set_protocol_relay(0, "relay.example.org", 35421)
         self.assertEqual({p: p.read_bytes() for p in self.d.rglob("*") if p.is_file()}, before)
 
-    def test_recommendations_use_bdp_memory_and_queue(self):
-        mib = 1024**2
-        info = dict(safe=True, bbr=True, tcp_rmem=6*mib, tcp_wmem=4*mib,
-                    MemAvailable=128, MemTotal=512, loaded=["cake", "fq"])
-        for bdp, expected in ((None, ""), (mib, ""), (8*mib, "cake"),
-                              (8*mib+1, "fq"), (32*mib, "fq"), (33*mib, "")):
-            self.assertEqual(m.tuning_advice(info, bdp)[0], expected)
-        for limit in [dict(safe=False), dict(bbr=False), dict(loaded=[]), dict(managed=True),
-                      dict(MemTotal=511), dict(MemAvailable=127)]:
-            self.assertEqual(m.tuning_advice({**info, **limit}, 10*mib)[0], "")
-        m.sub.return_value = json.dumps(info)
-        m.recommend(["1000", "100"])
-        self.assertIn("11.92 MiB", self.out.getvalue())
-        self.assertIn("r4 tcp-plan-fq", self.out.getvalue())
-        with self.assertRaises(RuntimeError):
-            m.recommend(["-1", "2"])
+    def test_directional_bdp_arguments_are_bounded(self):
+        opts=network.tune_args(["--bandwidth-mbps","1000","--rtt-ms","100.125"])
+        self.assertEqual((opts.bandwidth_mbps,opts.rtt_ms),(1000000,100125))
+        for args in (["--rtt-ms","-1"], ["--rx-mbps","NaN"], ["--sample-seconds","301"]):
+            with self.assertRaises(RuntimeError):
+                network.tune_args(args)
 
-    def test_probe_is_read_only(self):
-        self.mock(network, "state", self.d / "untouched")
-        self.mock(network, "read", side_effect=lambda p: {
-            network.QD: "fq", "/proc/meminfo": "MemTotal: 524288 kB",
-            "/proc/sys/net/ipv4/tcp_available_congestion_control": "bbr cubic"
-        }.get(p, ""))
-        self.mock(network.shutil, "which", return_value="tc")
-        self.mock(network, "devname", return_value="test")
-        self.mock(network, "root_queue", return_value={"kind": "fq", "handle": "0:"})
-        self.assertTrue(network.tuning_snapshot()["safe"])
-        self.assertFalse(network.state.exists())
+    def test_network_preview_never_opens_a_write_lock(self):
+        instance=m.tuner()
+        self.mock(m, "locked", side_effect=AssertionError("read only"))
+        self.mock(instance, "execute", return_value=True)
+        self.mock(instance, "display")
+        self.assertTrue(instance.run([]))
+        self.assertEqual(instance.options.mode,"plan")
 
     def test_nft_service_matches_trusted_paths_only(self):
         unit = self.d / "unit"
@@ -234,7 +219,7 @@ class Bootstrap(unittest.TestCase):
             src.mkdir()
             shutil.copyfile(BASE / "r443", src / "r443")
             script = (BASE / "install.sh").read_text()
-            header = script[:script.index('[ "$(id -u)"')]
+            header = script[:script.index('if [ "$(id -u)"')]
             tail = script[script.index('stage='):]
             program = (header + tail).replace("/usr/local/bin", str(d)).replace("/usr/bin/python3", sys.executable)
             (src / "install.sh").write_text(program)

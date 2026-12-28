@@ -4,8 +4,8 @@ set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-version='1.10.0'
-digest='7491c9e875769e5dc680dcb34cef7f680f689f00994be98d3ca6d04d0ac60227'
+version='1.11.0'
+digest='e880f29847df689d4ffceeba20e9769981efcc7bd0d206b74f5134931e71f399'
 url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
 fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
 target=/usr/local/bin/r443
@@ -52,7 +52,9 @@ for arg in "$@"; do
     *) die "$usage" ;;
   esac
 done
-[ "$(id -u)" = 0 ] && [ -r /etc/os-release ] || die 'Run as root on Linux.'
+if [ "$(id -u)" != 0 ] || [ ! -r /etc/os-release ]; then
+  die 'Run as root on Linux.'
+fi
 . /etc/os-release
 case "${ID:-}" in
   alpine) command -v rc-service >/dev/null || die 'Alpine requires OpenRC.' ;;
@@ -70,11 +72,11 @@ msg "v$version  /  $ID"
 step 1 'Check dependencies' '检查系统依赖' 'Проверка зависимостей'
 umask 022
 case "$ID" in
-  alpine) packages apk add --no-cache python3 ca-certificates curl ;;
+  alpine) packages apk add --no-cache python3 ca-certificates curl iproute2 iproute2-ss iproute2-tc ;;
   debian|ubuntu)
     export DEBIAN_FRONTEND=noninteractive
     packages apt-get update
-    packages apt-get install -y --no-install-recommends python3 ca-certificates curl passwd ;;
+    packages apt-get install -y --no-install-recommends python3 ca-certificates curl passwd iproute2 ;;
   *)
     if ! rpm -q python3 ca-certificates shadow-utils policycoreutils >/dev/null 2>&1; then
       packages dnf install -y python3 ca-certificates shadow-utils policycoreutils

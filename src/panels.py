@@ -984,7 +984,7 @@ umask 077
         self.check_binary("monitor", key, info)
         control = self.prompt_control(info["endpoint"])
         if control is None:
-            return m.BACK
+            return
         if control == (info["access"] == "root"):
             return m.say("No changes.")
         data = json.loads((m.root / "monitor" / key / "config.json").read_bytes())
@@ -1366,7 +1366,7 @@ umask 077
                 control = self.prompt_control(target[0])
                 if control is not None:
                     return self.connect(target, control=control)
-            return m.BACK
+            return
         if op == "4":
             if not primary:
                 return self.set_control()
@@ -1374,7 +1374,7 @@ umask 077
             which = m.choose("Enable or rotate private panel links",
                              {"1": "Miaomiaowu", "2": "Komari", "3": "Both panels", "0": "Back"})
             if which == "0":
-                return m.BACK
+                return
             return self.rotate({"1": ["mmw"], "2": ["komari"], "3": ["mmw", "komari"]}[which])
         if op == "3":
             if primary:
@@ -1388,4 +1388,4 @@ umask 077
             return self.monitor_primary()
         if op == "6" and primary:
             return self.update_routes()
-        return m.BACK
+        return
