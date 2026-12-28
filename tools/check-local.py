@@ -112,17 +112,60 @@ def check_vision(d, program, c, web, cert):
         check_mihomo_request(d, program, stale, web, cert, reject=True)
 
 
+def wait_for_mihomo(port, login, probe):
+    # Mihomo can accept SOCKS connections before its providers and rules
+    # finish loading. Verify a distinct, loopback-only DIRECT route first.
+    user, password = login.encode().split(b":", 1)
+    auth = bytes((1, len(user))) + user + bytes((len(password),)) + password
+    request = b"\x05\x01\x00\x01" + socket.inet_aton(LOCAL) + probe.getsockname()[1].to_bytes(2, "big")
+    marker = os.urandom(24)
+    probe.settimeout(0.4)
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((LOCAL, port), timeout=0.5) as sock:
+                sock.sendall(b"\x05\x01\x02")
+                if m.readn(sock, 2) != b"\x05\x02":
+                    raise RuntimeError("SOCKS authentication unavailable")
+                sock.sendall(auth)
+                if m.readn(sock, 2) != b"\x01\x00":
+                    raise RuntimeError("SOCKS login failed")
+                sock.sendall(request)
+                if m.readn(sock, 2) != b"\x05\x00":
+                    raise RuntimeError("SOCKS connect failed")
+                sock.sendall(marker)
+                with probe.accept()[0] as received:
+                    received.settimeout(0.5)
+                    if m.readn(received, len(marker)) == marker:
+                        return
+        except (OSError, RuntimeError):
+            time.sleep(0.05)
+    raise RuntimeError("Mihomo did not initialize its loopback test route")
+
+
 def check_mihomo_request(d, program, proxy, web, cert, *, reject=False):
-    port = loopback_port({web, proxy["port"]})
+    with socket.socket() as probe:
+        probe.bind((LOCAL, 0))
+        probe.listen()
+        mihomo_transfer(d, program, proxy, web, cert, probe, reject)
+
+
+def mihomo_transfer(d, program, proxy, web, cert, probe, reject):
+    probe_port = probe.getsockname()[1]
+    port = loopback_port({web, proxy["port"], probe_port})
     login = "test:" + os.urandom(16).hex()
     config = {
         "socks-port": port, "allow-lan": False, "bind-address": LOCAL,
         "authentication": [login], "log-level": "error", "mode": "rule",
-        "proxies": [dict(proxy, name="Verify", server=LOCAL)], "rules": ["MATCH,Verify"],
+        "proxies": [dict(proxy, name="Verify", server=LOCAL)],
+        "rules": [f"AND,((IP-CIDR,{LOCAL}/32,no-resolve),(DST-PORT,{probe_port})),DIRECT", "MATCH,Verify"],
     }
     cfg = d / "vision.yaml"
     cfg.write_text(json.dumps(config))
     with running([program, "-d", d, "-f", cfg], port):
+        wait_for_mihomo(port, login, probe)
+        # The actual TLS transfer is performed exactly once, even for
+        # the negative control where a missing Vision flow must fail.
         result = subprocess.run([
             "curl", "--disable", "-fsS", "--noproxy", "", "--max-time", "10",
             "--socks5", f"{LOCAL}:{port}", "--proxy-user", login,
