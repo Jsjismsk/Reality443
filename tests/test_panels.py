@@ -254,3 +254,75 @@ class Panels(unittest.TestCase):
         path.write_text(json.dumps(data))
         with self.assertRaises(RuntimeError):
             m.apps.check_binary("monitor", "komari-agent", state["komari-agent"])
+
+    def agent_fixture(self, control=False):
+        self.mock(m, "download", side_effect=lambda u, s, f: f.write_bytes(b"fixture"))
+        self.mock(m.apps, "release", return_value=("1.7.0", hashlib.sha256(b"fixture").hexdigest(), "url"))
+        self.mock(m, "feed", return_value=None)
+        self.mock(m.system, "enabled", return_value=True)
+        self.mock(m, "must_stop", return_value=True)
+        self.mock(m.grp, "getgrnam", return_value=type("Group", (), {"gr_gid": os.getgid()}))
+        self.mock(m, "restore_services")
+        self.mock(m.apps, "start_agent", return_value=True)
+        target = ("https://status.example.org", TOKEN)
+        data = m.apps.stage(self.node, "monitor", target=target, control=control)
+        m.text(m.system.path("r4-komari-agent"), m.apps.unit("komari-agent", data["komari-agent"]))
+        return self.node / "monitor/komari-agent/config.json"
+
+    def test_explicit_agent_permission_reuses_token_and_allows_only_the_managed_account(self):
+        path = self.agent_fixture()
+        old = json.loads(path.read_bytes())
+        self.assertTrue(old["disable_web_ssh"])
+        with patch.object(m, "ask", return_value="2"):
+            m.apps.set_control()
+        self.assertEqual(json.loads(path.read_bytes()), dict(old, disable_web_ssh=False))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        info = m.apps.load(self.node, "monitor")["komari-agent"]
+        self.assertTrue(info["control"])
+        m.apps.check_binary("monitor", "komari-agent", info)
+        unit = m.apps.unit("komari-agent", info)
+        for item in ("NoNewPrivileges=yes", "User=r443mon", "CapabilityBoundingSet=\n"):
+            self.assertIn(item, unit)
+        self.assertNotIn(TOKEN, self.out.getvalue() + json.dumps(info) + unit)
+        m.apps.start_agent.assert_called_once_with(verify=True)
+        with patch.object(m, "ask", return_value="1"):
+            m.apps.set_control()
+        self.assertEqual(json.loads(path.read_bytes()), old)
+        self.assertNotIn("control", m.apps.load(self.node, "monitor")["komari-agent"])
+
+    def test_agent_permission_failure_does_not_silently_grant_access(self):
+        path = self.agent_fixture()
+        old = path.read_bytes()
+        m.apps.start_agent.side_effect = RuntimeError("offline")
+        with patch.object(m, "ask", return_value="2"), self.assertRaisesRegex(RuntimeError, "offline"):
+            m.apps.set_control()
+        self.assertEqual(old, path.read_bytes())
+        self.assertNotIn("control", m.apps.load(self.node, "monitor")["komari-agent"])
+        m.restore_services.assert_called_once()
+
+    def test_agent_offline_during_revocation_does_not_restore_remote_access(self):
+        path = self.agent_fixture(control=True)
+        m.apps.start_agent.side_effect = RuntimeError("offline")
+        with patch.object(m, "ask", return_value="1"), self.assertRaisesRegex(RuntimeError, "offline"):
+            m.apps.set_control()
+        self.assertTrue(json.loads(path.read_bytes())["disable_web_ssh"])
+        info = m.apps.load(self.node, "monitor")["komari-agent"]
+        self.assertNotIn("control", info)
+        m.apps.check_binary("monitor", "komari-agent", info)
+        m.restore_services.assert_not_called()
+
+    def test_no_permission_grants_for_primary_or_non_boolean_metadata(self):
+        path = self.agent_fixture()
+        file = self.node / "monitor/managed.json"
+        info = json.loads(file.read_bytes())
+        for val in (1, "on", [], None):
+            info["komari-agent"]["control"] = val
+            file.write_text(json.dumps(info))
+            with self.assertRaises(RuntimeError):
+                m.apps.load(self.node, "monitor")
+        with self.assertRaises(RuntimeError):
+            m.apps.agent_config(("https://status.example.org", TOKEN), local=True, control=True)
+        m.feed.return_value = self.node / "subscription"
+        with self.assertRaises(RuntimeError):
+            m.apps.connect(("https://status.example.org", TOKEN), control=True)
+        self.assertTrue(json.loads(path.read_bytes())["disable_web_ssh"])

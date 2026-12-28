@@ -22,8 +22,11 @@ import uuid
 
 
 MONITOR_RUNTIME = Path(__file__).with_name("monitor_runtime.py").read_text()
-# Verified remote-only launcher shipped with R4 v1.4.0–v1.7.0.
-PREVIOUS_MONITOR = "ae93cdb6f2664e5c20482d0efc68b11fa7d108a26b9e090a848226a7da66050d"
+# Only replace known launchers when updating a managed Agent.
+PREVIOUS_MONITORS = {
+    "ae93cdb6f2664e5c20482d0efc68b11fa7d108a26b9e090a848226a7da66050d",  # 1.4-1.7
+    "4d938f57302c27351dd878d783dca32acef630aef1f90f24ebda30f356c5136a",  # 1.8
+}
 LOCAL_ENROLLMENT = Path(__file__).with_name("komari_local.py").read_text()
 SETUP_PENDING = "Waiting for Komari setup"
 # A release lookup is made only at install time. A pinned, verified build
@@ -142,8 +145,9 @@ class PanelServices:
                       m.tr("Service already exists · ") + unit)
             m.setupuser(PANEL_USER[key])
 
-    def stage(self, d, group, *, domains=None, exclude=(), target=None, local=False):
+    def stage(self, d, group, *, domains=None, exclude=(), target=None, local=False, control=False):
         m = self.m
+        self.require(type(control) is bool and (not control or (group == "monitor" and not local)))
         path = d / group
         path.mkdir(mode=0o755)
         path.chmod(0o755)
@@ -183,9 +187,11 @@ class PanelServices:
                 if local:
                     target = self.local_target()
                     info["local"] = True
+                if control:
+                    info["control"] = True
                 info["endpoint"] = target[0]
                 m.text(dest / "monitor.py", MONITOR_RUNTIME, 0o644)
-                m.text(dest / "config.json", self.agent_config(target, local=local))
+                m.text(dest / "config.json", self.agent_config(target, local=local, control=control))
         m.text(path / "managed.json", json.dumps(config, indent=2) + "\n")
         return config
 
@@ -217,8 +223,9 @@ class PanelServices:
                     if "self_id" in row:
                         self.require(key == "komari" and str(uuid.UUID(row["self_id"], version=4)) == row["self_id"])
                 elif "local" in row:
-                    self.require(row["local"] is True and row["endpoint"] == self.local_endpoint(d))
+                    self.require(row["local"] is True and "control" not in row and row["endpoint"] == self.local_endpoint(d))
                 else:
+                    self.require("control" not in row or row["control"] is True)
                     self.require(self.parse_target(row["endpoint"]) == (row["endpoint"], ""))
             return config
         except (KeyError, ValueError, TypeError, AttributeError):
@@ -339,7 +346,7 @@ umask 077
             self.require(runner.is_file() and not runner.is_symlink()
                          and runner.stat().st_uid == os.geteuid() and not runner.stat().st_mode & 0o022
                          and (runner.read_text() == MONITOR_RUNTIME
-                              or hashlib.sha256(runner.read_bytes()).hexdigest() == PREVIOUS_MONITOR))
+                              or hashlib.sha256(runner.read_bytes()).hexdigest() in PREVIOUS_MONITORS))
             if (not os.path.lexists(config)
                     and ((self.m.root / "monitor/paused").exists() or (repair_local and info.get("local")))):
                 return
@@ -347,8 +354,8 @@ umask 077
                          and config.stat().st_uid == os.geteuid() and not config.stat().st_mode & 0o037)
             data = json.loads(config.read_text())
             expected = self.agent_config((info["endpoint"], self.token(data.get("token", ""))),
-                                         local=info.get("local", False))
-            self.require(data == json.loads(expected))
+                                         local=info.get("local", False), control=info.get("control", False))
+            self.require(type(data.get("disable_web_ssh")) is bool and data == json.loads(expected))
 
     @staticmethod
     def new_entry():
@@ -409,6 +416,16 @@ umask 077
         handle @agent {
             """ + backend() + """
         }
+        @agent_terminal {
+            method GET
+            path /api/clients/terminal
+            header_regexp terminal_upgrade Upgrade (?i)^websocket$
+            header_regexp terminal_connection Connection (?i)(^|,)[[:space:]]*upgrade[[:space:]]*(,|$)
+            expression `{http.request.uri.query.token} != "" && {http.request.uri.query.id} != ""`
+        }
+        handle @agent_terminal {
+            """ + backend() + """
+        }
 """
         return f"""    route {{
         @enter {{
@@ -431,9 +448,14 @@ umask 077
     }}"""
 
     def rotate(self, selected):
+        self.require(selected)
+        self.update_routes(selected)
+
+    def update_routes(self, selected=()):
+        """Rewrite panel routes without rotating any URL unless explicitly requested."""
         m = self.m
         config = self.check_ownership("panels")
-        self.require(config and m.feed(m.root) and selected and set(selected) <= set(config))
+        self.require(config and m.feed(m.root) and set(selected) <= set(config))
         for key in selected:
             config[key].update(self.new_entry())
         path = m.root / "panels/managed.json"
@@ -448,7 +470,8 @@ umask 077
             m.prepare_caddy(work, m.root / "caddy")
             changed = False
             try:
-                m.atomic(path, (json.dumps(config, indent=2) + "\n").encode())
+                if selected:
+                    m.atomic(path, (json.dumps(config, indent=2) + "\n").encode())
                 for dest in files[1:]:
                     m.atomic(dest, (work / dest.name).read_bytes(), 0o640, "r443web")
                 changed = True
@@ -464,6 +487,8 @@ umask 077
                     m.projects.reload(False)
                     m.projects.check_live(m.root)
                 raise
+        if not selected:
+            return m.ok("Komari terminal route updated. Panel links and browser passes are unchanged.")
         m.ok("Private entry updated. The previous link and browser pass for each selected panel have expired.")
         for key in selected:
             m.field(PANEL_LABEL[key], self.panel_url(config[key]))
@@ -554,7 +579,7 @@ umask 077
     def prompt_agent(self):
         m = self.m
         m.say("Optional monitoring. Paste a pairing link or enter your Komari HTTPS address.")
-        m.say("Connections use WebSocket. Remote shell and command execution are off.")
+        m.say("The Agent connects over HTTPS and WebSocket. Choose its permissions after pairing.")
         target = m.prompt_value("Primary Komari address, Enter to skip", self.parse_target)
         if not target:
             return None
@@ -564,15 +589,26 @@ umask 077
             token = m.prompt_value("Komari node token, Enter to skip", lambda v: self.token(v) if v else "")
         return (address, token) if token else None
 
-    def agent_config(self, target, *, local=False):
+    def prompt_control(self, address):
+        m = self.m
+        m.field("Primary Komari", address)
+        m.warn("Remote control lets this panel open a terminal, run commands and access files as r443mon. Only authorize a trusted panel.")
+        choice = m.choose("Komari Agent permissions", {
+            "1": "Monitoring only", "2": "Monitoring and remote control as r443mon",
+            "0": "Back",
+        })
+        return None if choice == "0" else choice == "2"
+
+    def agent_config(self, target, *, local=False, control=False):
         address, token = target
+        self.require(type(control) is bool and not (control and local))
         if local:
             self.require(address == self.local_endpoint(self.m.root))
         else:
             self.require(self.parse_target(address) == (address, ""), MONITOR_INVALID)
         return json.dumps({
             "endpoint": address, "token": self.token(token),
-            "disable_web_ssh": True, "disable_auto_update": True, "ignore_unsafe_cert": False,
+            "disable_web_ssh": not control, "disable_auto_update": True, "ignore_unsafe_cert": False,
             # Use local interface data. Avoid contacting IP lookup sites if
             # no interface has a public address (e.g. behind a NAT).
             "get_ip_addr_from_nic": True, "custom_ipv4": "0.0.0.0", "custom_ipv6": "::",
@@ -833,13 +869,28 @@ umask 077
                 m.system.reload()
                 raise
 
-    def connect(self, target, *, local=False):
+    def set_control(self):
         m = self.m
+        key = "komari-agent"
+        info = self.check_ownership("monitor")[key]
+        self.require(not info.get("local") and not m.feed(m.root) and not (m.root / "monitor/paused").exists())
+        self.check_binary("monitor", key, info)
+        control = self.prompt_control(info["endpoint"])
+        if control is None:
+            return m.BACK
+        if control == info.get("control", False):
+            return m.say("No changes.")
+        data = json.loads((m.root / "monitor" / key / "config.json").read_bytes())
+        self.connect((info["endpoint"], self.token(data["token"])), control=control)
+
+    def connect(self, target, *, local=False, control=False):
+        m = self.m
+        self.require(type(control) is bool and (not control or (not local and not m.feed(m.root))))
         name = "r4-komari-agent"
         path = m.root / "monitor"
         with contextlib.ExitStack() as stack:
             if not path.exists():
-                stack.enter_context(self.provision("monitor", target=target, local=local))
+                stack.enter_context(self.provision("monitor", target=target, local=local, control=control))
                 ready = self.start_agent(verify=True)
                 m.sub(m.system.boot(name, True))
             else:
@@ -849,11 +900,15 @@ umask 077
                 files = [path / "managed.json", path / key / "config.json", path / "paused", path / key / "monitor.py"]
                 if local:
                     target = self.local_target()
-                body = self.agent_config(target, local=local).encode()
+                body = self.agent_config(target, local=local, control=control).encode()
                 backups = m._stage_node_backups(files, stack)
                 active, boot = m.rc(name, "status") == 0, m.system.enabled(name)
+                revoked = False
+                revoking = (config[key].get("control") and not control and not local and
+                            files[1].exists() and config[key]["endpoint"] == target[0] and
+                            json.loads(files[1].read_bytes())["token"] == target[1])
                 try:
-                    upgrade_runner = local and files[3].read_text() != MONITOR_RUNTIME
+                    upgrade_runner = files[3].read_text() != MONITOR_RUNTIME
                     unchanged = (local and config[key].get("local") and not files[2].exists()
                                  and files[1].is_file() and files[1].read_bytes() == body and not upgrade_runner)
                     if not unchanged:
@@ -864,15 +919,23 @@ umask 077
                             config[key]["local"] = True
                         else:
                             config[key].pop("local", None)
+                        if control:
+                            config[key]["control"] = True
+                        else:
+                            config[key].pop("control", None)
                         m.atomic(files[0], (json.dumps(config, indent=2) + "\n").encode())
                         m.atomic(files[1], body, 0o640, PANEL_USER[key])
                         if upgrade_runner:
                             m.atomic(files[3], MONITOR_RUNTIME.encode(), 0o644)
                         files[2].unlink(missing_ok=True)
+                        revoked = revoking
                     ready = self.start_agent(verify=True)
                     if not boot:
                         m.sub(m.system.boot(name, True))
                 except BaseException:
+                    if revoked:
+                        m.warn("Remote control remains disabled. Check monitoring with r4 check.")
+                        raise
                     if m.must_stop(name):
                         m.rc(name, "stop")
                     for p in files:
@@ -885,6 +948,10 @@ umask 077
         if ready is not False:
             m.ok("This host is reporting to its local Komari panel." if local else
                  "Komari Agent is connected. No inbound monitoring port is required.")
+            if not local:
+                m.field("Komari remote control", "Enabled as r443mon" if control else "Disabled")
+                if control:
+                    m.say("On an older primary, update R4 and use P → 6 before opening the terminal.")
 
     def disconnect(self):
         m = self.m
@@ -1005,12 +1072,20 @@ umask 077
     def details(self, d):
         m = self.m
         rows = []
-        for key, item in self.active(d).items():
+        panels = self.active(d)
+        for key, item in panels.items():
             rows.append((PANEL_LABEL[key], item["version"], "127.0.0.1:" + str(item["port"])))
         if rows:
             m.table(("Panel", "Version", "Local listener"), rows)
+            path = d / "Caddyfile"
+            if (panels.get("komari", {}).get("entry") and path.is_file() and not path.is_symlink()
+                    and "path /api/clients/terminal" not in path.read_text()):
+                m.warn("This primary needs P → 6 to accept Komari terminal connections.")
         if (d / "monitor").is_dir():
             m.field("Local Komari Agent" if self.is_local(d) else "Komari Agent", self.agent_state())
+            if not self.is_local(d) and not (d / "monitor/paused").exists():
+                control = self.load(d, "monitor")["komari-agent"].get("control")
+                m.field("Komari remote control", "Enabled as r443mon" if control else "Disabled")
         elif rows:
             m.field("Local Komari Agent", "External service · not managed by R4"
                     if self.external_agent() else "Use P → 5 to add this host", "amber")
@@ -1122,12 +1197,15 @@ umask 077
                     options["3"] = "Change the two panel domains"
                     options["4"] = "Enable or rotate private panel links"
                     options["5"] = "Install or repair monitoring for this host"
+                    options["6"] = "Refresh Komari terminal route without changing links"
                 else:
                     options["3"] = "Install Miaomiaowu and Komari"
             else:
                 options["2"] = "Connect or replace the Komari Agent"
                 if (m.root / "monitor").exists() and not (m.root / "monitor/paused").exists():
                     options["3"] = "Disconnect Komari Agent"
+                    if not self.is_local(m.root):
+                        options["4"] = "Komari Agent permissions"
         op = m.choose("Panels and addresses", {**options, "0": "Back"})
         if op == "1":
             return self.links()
@@ -1136,8 +1214,13 @@ umask 077
                 return self.pair()
             target = self.prompt_agent()
             if target:
-                return self.connect(target)
+                control = self.prompt_control(target[0])
+                if control is not None:
+                    return self.connect(target, control=control)
+            return m.BACK
         if op == "4":
+            if not primary:
+                return self.set_control()
             m.warn("Only selected entry links and browser passes will change. Keep the new URLs private.")
             which = m.choose("Enable or rotate private panel links",
                              {"1": "Miaomiaowu", "2": "Komari", "3": "Both panels", "0": "Back"})
@@ -1154,4 +1237,6 @@ umask 077
             return self.disconnect()
         if op == "5" and primary:
             return self.monitor_primary()
+        if op == "6" and primary:
+            return self.update_routes()
         return m.BACK

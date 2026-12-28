@@ -305,7 +305,7 @@ class Profiles(unittest.TestCase):
     def test_wizard(self):
         self.mock(m, "root", self.d / "missing")
         install = self.mock(m, "install")
-        choose = self.mock(m, "choose", side_effect=["1", "1", "1", "2", "4"])
+        choose = self.mock(m, "choose", side_effect=["1", "1", "1", "1", "2", "4"])
         self.mock(
             m,
             "ask",
@@ -344,7 +344,7 @@ class Profiles(unittest.TestCase):
                 relay_port=18443,
                 exit_ss="ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206WVdKalpHVm1aMmhwYW10c2JXNXZjQT09@203.0.113.9:35000",
             )
-        self.assertEqual(choose.call_count, 5)
+        self.assertEqual(choose.call_count, 6)
 
     def simulate_switch(self, failure):
         d = self.d
@@ -1341,7 +1341,7 @@ rules:
         chg.reset_mock()
         orig_clients = m.clients(d_ip)
         self.mock(m, "clients", return_value=orig_clients)
-        self.mock(m, "choose", side_effect=["1", "1", "1"])  # Add -> TCP+REALITY -> X25519
+        self.mock(m, "choose", side_effect=["1", "1", "1", "1"])  # Add TCP REALITY with X25519 and own site
         self.mock(m, "check_dns", return_value=["203.0.113.10"])
         self.mock(m, "ask", side_effect=["vless.example.org", "443", "", "", ""])
         with (

@@ -1,8 +1,10 @@
-# R4 · Reality443
+# R4 · Reality443 v1.9.0
+
+**New in v1.9.0** · Choose a local site, an external REALITY target or an HTTPS redirect on 443. Enable Komari remote control per secondary. Existing users can keep their node keys, subscriptions and panel links.
 
 Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains and automatically enroll their own Komari Agent. Secondary nodes can report to the primary through an authenticated agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
 
-[Download v1.8.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/Reality443-v1.8.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.8.0)
+[Download v1.9.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.9.0/Reality443-v1.9.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.9.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.9.0)
 
 [中文安装、升级和参数选择指南](docs/guide-zh.md)
 
@@ -18,7 +20,7 @@ Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw 
 Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.8.0/install.sh -o /root/r4-install.sh &&
+curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.9.0/install.sh -o /root/r4-install.sh &&
 sh /root/r4-install.sh
 ```
 
@@ -83,12 +85,18 @@ At installation, R4 requests the latest stable release for each application from
 
 ### Secondary
 
-For VLESS + ENC, SS2022 or SOCKS5, a secondary can use an IP and a high port without a website. REALITY and HY2 also require a website domain and inbound TCP 80/443.
+For VLESS + ENC, SS2022 or SOCKS5, a secondary can use an IP and a high port without a website. A secondary using an external REALITY target can also run without a website. Local websites, HTTPS redirects, HY2 and primary nodes require an owned domain and inbound TCP 80/443.
 
 1. Add a server in Komari and copy that server’s **Agent token**. Use a separate token for each host.
 2. During `r4 install` on the secondary, enter the HTTPS panel URL and the token. Alternatively, run `r4 pair` on the primary, paste that node token and copy the resulting private pairing link into the first prompt. Enter on a blank field skips monitoring.
-3. R4 starts `r4-komari-agent` as a separate unprivileged user, checks the authenticated WebSocket connection and enables it at boot. The agent initiates the connection, so the secondary needs no extra inbound port. Remote shell, remote command execution and automatic agent upgrades are disabled. See the [Agent settings](https://github.com/komari-monitor/komari-agent/blob/1.7.0/readme.md).
+3. R4 starts `r4-komari-agent` as a separate unprivileged user, checks the authenticated WebSocket connection and enables it at boot. The agent initiates the connection, so the secondary needs no extra inbound port. Choose monitoring only or explicitly grant remote control. Automatic Agent upgrades stay disabled. See the [Agent settings](https://github.com/komari-monitor/komari-agent/blob/1.7.0/readme.md).
 4. Use **P → 2** to retry or change the connection, **P → 3** to disconnect and erase the local token, and `r4 check` to verify the connection. Revoke unused tokens in Komari. The pairing link contains that node’s token and remains sensitive until revoked.
+
+### Komari terminal access
+
+On an existing v1 installation, update the manager on both hosts. On the **primary**, choose **P → 6** once to reload the private panel routes. It preserves entry links, browser passes and subscriptions. On each **secondary**, choose **P → 4 → 2** to authorize the current panel. **P → 4 → 1** revokes remote control and keeps monitoring. Re-pairing requires a fresh choice.
+
+The [Komari Agent permission](https://github.com/komari-monitor/komari-agent/blob/1.7.0/cmd/flags/flag.go) covers the web terminal, commands and access to files under the unprivileged `r443mon` account. The primary's own Agent remains monitoring-only. A green monitoring connection verifies reporting. Test the terminal through the full private panel URL while signed in as an authorized administrator. The [Agent terminal callback](https://github.com/komari-monitor/komari/blob/1.7.0/web/router/router.go) needs a WebSocket upgrade, a node token and a session ID. Browser admin routes still require the private entry and Komari authentication.
 
 Monitoring exchanges machine and performance data with the designated dashboard. R4 does not give it local proxy credentials. Miaomiaowu, Komari and the built-in R4 subscription maintain independent data. To import protocols, use **C** in a private terminal.
 
@@ -98,18 +106,28 @@ Monitoring exchanges machine and performance data with the designated dashboard.
 
 | Protocol | Default public ports | Configuration |
 |---|---|---|
-| VLESS · TCP + REALITY + ENC | TCP 443 or an additional HTTPS port | Vision + REALITY (own Caddy site cert) + X25519 or ML-KEM-768 ENC |
+| VLESS · TCP + REALITY + ENC | TCP 443 or an additional HTTPS port | Vision + REALITY (local or external target) + X25519 or ML-KEM-768 ENC |
 | VLESS · XHTTP + REALITY + ENC | TCP 443 or an additional HTTPS port | Vision + XHTTP (`auto` + `xmux` + padding) + REALITY + X25519 or ML-KEM-768 ENC |
 | VLESS · TCP + ENC (NAT / IX) | Random high TCP (20000–59999), no domain | Vision + VLESS Encryption (X25519) over TCP without TLS/REALITY |
 | Hysteria 2 | Random high UDP (20000–59999) + port hopping | QUIC, 60-second UDP idle timeout, persistent `nftables` hop redirect (`&mport=` / `ports:`) |
 | Shadowsocks 2022 | Random high port (20000–59999), TCP and UDP for direct use, TCP only with an SS exit | `2022-blake3-aes-128-gcm` with a random 16-byte key |
 | SOCKS5 | Random high TCP (20000–59999), no domain | Random username and password, optional source IP or CIDR |
 
-Use `r4 protocol` to add, replace or remove protocols. REALITY uses your own domain and Caddy site. The TCP + ENC option works without REALITY or TLS. Legacy XHTTP over TLS remains supported.
+Use `r4 protocol` to add, replace or remove protocols. To edit a REALITY website without rotating credentials, choose **T**. The TCP + ENC option works without REALITY or TLS. Legacy XHTTP over TLS remains supported.
 
-- A web node needs TCP 80 for HTTP-01 and TCP 443 for the site. If REALITY owns 443, Caddy uses loopback 8443. Other REALITY inbounds share this site. R4 tries additional HTTPS ports in order (`2053`, `2083`, `2087`, `2096`, `4443`, `8444`, `9443`, `10443`). A separate program occupying 443 still conflicts with a new web installation.
+- A web node needs TCP 80 for HTTP-01 and TCP 443 for the site. If REALITY owns 443, Caddy uses loopback 8443. Additional REALITY listeners can use their own external targets. R4 tries additional HTTPS ports in order (`2053`, `2083`, `2087`, `2096`, `4443`, `8444`, `9443`, `10443`). A separate program occupying 443 still conflicts with a new web installation.
 - Automatic high ports skip kernel reservations and prefer space outside the ephemeral range. TCP and UDP are checked separately. Allow the selected ports in any external firewall. Keep active loopback listeners private. IP-only NAT installations can use an explicitly mapped port if it is free.
 - The HY2 wizard suggests a free 200-port UDP range when possible. Enter `-` if you can forward only one port. R4 omits hopping from exports through a single front-end relay. A new manual range may cover at most 10,000 ports. Existing 10,001-port ranges can still be read.
+
+### Choose a REALITY website
+
+The client connects to the server IP, its domain or the configured relay. The TLS name goes into SNI and, for XHTTP, Host. The wizard and **3 → T** offer three choices.
+
+1. **Own domain.** Point the domain directly at this host. Ordinary HTTPS visits reach the local website.
+2. **External HTTPS target.** Enter a public domain without a scheme, path or port. R4 checks DNS, TLS 1.3, HTTP/2, the certificate and the HTTPS root. It rejects local, private or mixed answers, selects a working public address and uses that address until a configuration rebuild. A secondary may use an IP and a single TCP port. R4 never requests a certificate for the external site. A browser using the external TLS name reaches the target through [REALITY fallback](https://github.com/XTLS/REALITY/blob/main/README.en.md). The address bar remains unchanged.
+3. **Browser redirect on 443.** Supply an owned entry domain and a public destination. You can use the entry name or the destination as REALITY SNI. Caddy sends ordinary GET and HEAD requests for the entry site to the destination root over HTTPS with status 302. It strips the original path and query. Subscription, panel, XHTTP and private file paths keep their own handling.
+
+A browser needs a valid TLS handshake with the entry domain before it can receive a redirect. Direct IP visits, a different SNI or malformed TLS can fail before HTTP. A shared 443 listener routes only the selected external TLS name to its verified address. Panel and site names stay on local Caddy. External fallback consumes server bandwidth outside Caddy's static site limits. If the target's address changes, run `r4 refresh` to resolve and test it again. Remove the redirect with **3 → T** before moving that listener off 443.
 
 ### Automatic XTLS Vision
 
@@ -119,7 +137,7 @@ An installer-only update preserves the active configuration. On an existing runn
 
 ### Edit an existing protocol
 
-Open **3** in the node menu or run `r4 protocol`. Options **5–9** and **H** keep the node's cipher, credentials and position. **2** replaces the protocol and generates new credentials.
+Open **3** in the node menu or run `r4 protocol`. Options **5–9**, **H** and **T** keep the node's cipher, credentials and position. **2** replaces the protocol and generates new credentials.
 
 | Option | What changes |
 |---|---|
@@ -128,6 +146,7 @@ Open **3** in the node menu or run `r4 protocol`. Options **5–9** and **H** ke
 | **7** | Paste an SS or SS2022 exit URI. If an exit exists, type just its new port to keep its address, cipher and password. The exit affects server routing. Its credentials stay out of share links and subscriptions. |
 | **8** | Change the server's listen port. An existing front-end endpoint stays fixed. Point its forwarding rule at the new port and check cloud firewall and NAT rules. |
 | **9** | Change only the public relay port. The server keeps listening on its current port. |
+| **T** | Change the REALITY site or 443 redirect. The UUID, keys, transport path, relay and exit stay in place. |
 | **H** | Change the HY2 hopping range. This option appears only for HY2. |
 
 Press **Enter** to keep an existing value. Enter `-` to remove a relay, clear an exit or disable hopping. A change to the listener, hopping range or exit briefly restarts services. R4 checks ports and attempts to restore the previous configuration if application fails. Refresh client subscriptions or reimport links when exported settings change. Adding a protocol places it first. Removing one renumbers subsequent entries.
@@ -173,7 +192,7 @@ Use **I** or `r4 link-ip` for the first XHTTP node. Use `r4 link-ip 2` to select
 
 ## Certificates and domain changes
 
-On an IP-only secondary, `r4 domain` updates the advertised IP or hostname without starting Caddy. On a web node, run `r4 domain` to check and switch to a new domain. R4 updates the server address, SNI, XHTTP Host and share links. It preserves UUIDs, keys, XHTTP paths, custom site files and peer entries. Unmodified pages of the bundled site adopt the new domain label. After a successful switch, reimport the node links and update the subscription URL on clients.
+On an IP-only secondary, `r4 domain` updates the advertised IP or hostname without starting Caddy. On a web node, run `r4 domain` to check and switch to a new domain. R4 updates the server address and share links. Local SNI and XHTTP Host follow the new domain. Explicit external targets keep their names. It preserves UUIDs, keys, XHTTP paths, custom site files and peer entries. Unmodified pages of the bundled site adopt the new domain label. After a successful switch, reimport the node links and update the subscription URL on clients.
 
 For initial issuance and domain changes, R4 verifies the release helper's SHA-256 digest and runs it under the web service account. The helper uses HTTP-01, saves the key and tracks the order per domain.
 
@@ -195,7 +214,7 @@ Preserve `/opt/reality443/state` during recovery. Uninstalling removes the keys,
 
 ## Website
 
-R4 checks the HTTP redirect, TLS 1.3, the certificate hostname, HTTP/2 negotiation and the exact homepage on loopback for each REALITY port. The generated Caddy config routes subscriptions separately, disables caching of successful downloads and rejects plaintext requests for subscription paths. Avoid symlinks in the public tree. Verify DNS, public HTTPS and client connectivity from another network. Local checks cannot guarantee external reachability or indistinguishability.
+For a local site, R4 checks the HTTP redirect, TLS 1.3, certificate, HTTP/2 and the homepage or selected 302 destination. For an external target it verifies both the TLS fallback and authenticated proxy traffic. The generated Caddy config routes subscriptions separately, disables caching of successful downloads and rejects plaintext requests for subscription paths. Avoid symlinks in the public tree. Verify DNS, public HTTPS and client connectivity from another network. Local checks cannot guarantee external reachability or indistinguishability.
 
 
 Run **`r4 web`** to see the site's HTTPS URL, document root, index file and Caddy configuration paths.
@@ -357,7 +376,7 @@ python3 tools/build.py
 python3 -m unittest discover -s tests
 ```
 
-With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. The test also exercises a SOCKS5 inbound with an SS2022 landing exit. Pass a Mihomo executable as the third argument to check local and imported YAML in an offline template. For the production Rust service path, run `python3 tools/check-local.py CADDY XRAY MIHOMO SSSERVER SSLOCAL` with paths to all five executables. This also tests SS2022 through another SS2022 endpoint and checks that the chained listener leaves UDP closed. This test does not exercise service managers, public ACME or live nftables.
+With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.py /path/to/caddy /path/to/xray` as an ordinary user. It creates a short-lived certificate, starts temporary loopback listeners, and checks all nine profiles against an isolated HTTPS site. It also tests all four external REALITY variants, shared HTTPS, browser redirects and subscription isolation. Only the test fixture trusts the temporary certificate and permits the exact loopback destination. The test also exercises a SOCKS5 inbound with an SS2022 landing exit. Pass a Mihomo executable as the third argument to check local and imported YAML in an offline template. For the production Rust service path, run `python3 tools/check-local.py CADDY XRAY MIHOMO SSSERVER SSLOCAL` with paths to all five executables. This also tests SS2022 through another SS2022 endpoint and checks that the chained listener leaves UDP closed. This test does not exercise service managers, public ACME or live nftables.
 
 With Mihomo supplied, the offline checks additionally use curl to transfer the local HTTPS page through each Vision profile. They verify that omitting the required flow on a TCP + ENC client fails. Tested with [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36).
 

@@ -87,10 +87,33 @@ class PanelEntry(unittest.TestCase):
             self.assertNotIn("path /api/*", text)
         self.assertIn("path /api/clients/v2/rpc", komari)
         self.assertIn("query token=*", komari)
+        terminal = komari.partition("@agent_terminal {")[2].partition("handle @agent_terminal")[0]
+        for item in ("method GET", "path /api/clients/terminal", "Upgrade (?i)^websocket$",
+                     "terminal_connection Connection", "query.token", "query.id"):
+            self.assertIn(item, terminal)
+        self.assertNotIn("/api/admin/", komari)
+        self.assertNotIn("/api/clients/transfer", komari)
         self.assertNotIn("api/clients", mmw)
         self.assertIn("api/clash/subscribe", mmw)
         self.assertIn("@frontend header Content-Type text/html*", mmw)
         self.assertIn("handle_response @frontend", mmw)
+
+    def test_terminal_routes_can_be_updated_independently_of_the_admission_keys(self):
+        m.apps.rotate(self.orig)
+        previous = self.path.read_bytes()
+        current = m.apps.active(self.root)
+        file = self.root / "Caddyfile"
+        file.write_text(file.read_text().replace("@agent_terminal", "@stale"))
+        self.out.seek(0)
+        self.out.truncate()
+        with patch.object(m.apps, "new_entry", side_effect=AssertionError("no rotation")):
+            m.apps.update_routes()
+        self.assertIn("@agent_terminal", file.read_text())
+        self.assertNotIn("@stale", file.read_text())
+        self.assertEqual(self.path.read_bytes(), previous)
+        for entry in current.values():
+            for key in ("entry", "ticket"):
+                self.assertNotIn(entry[key], self.out.getvalue())
 
     def test_rotation_failure_restores_config_and_does_not_print_new_link(self):
         saved = {f: f.read_bytes() for f in self.root.rglob("*") if f.is_file()}

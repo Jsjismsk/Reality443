@@ -145,6 +145,9 @@ class CaddyProjects:
         if m.node_ready():
             if m.web_enabled(m.root):
                 occupied.add(m.domain_of(m.root))
+            if (m.root / "client.yaml").is_file():
+                for client in m.clients(m.root):
+                    occupied.update(client[key] for key in (m.targets.external, m.targets.redirect) if client.get(key))
             occupied.update(info["domain"] for info in m.apps.load(m.root, "panels").values())
         self.require(name not in occupied, NAME_IN_USE)
         return name

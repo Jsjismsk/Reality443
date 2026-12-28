@@ -269,6 +269,125 @@ def exercise(d, caddy, xray, mihomo=None, ssserver=None, sslocal=None):
             raise SystemExit("Failed local checks: " + ", ".join(failed))
 
 
+def exercise_reality(d, caddy, xray, mihomo=None):
+    """Verify real TLS fallback, browser redirects and authenticated clients without external traffic."""
+    target = "public.example.org"
+    cert, key = d / "lab.crt", d / "lab.key"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-keyout", key, "-out", cert, "-subj", f"/CN={HOST}",
+        "-addext", f"subjectAltName=DNS:{HOST},DNS:{target}",
+    ], check=True, capture_output=True)
+    os.environ.update(SSL_CERT_FILE=str(cert), XDG_DATA_HOME=str(d), XDG_CONFIG_HOME=str(d))
+    used = {443, 8443, *range(18443, 18500)}
+    web, plain, origin, destination, public, router, legacy = [loopback_port(used) for _ in range(7)]
+    pin = "93.184.216.101"
+    sample = b"local test response"
+    for scenario in ("direct", "shared", "owned-redirect"):
+        folder = d / scenario
+        folder.mkdir()
+        (folder / "xray").symlink_to(xray)
+        shared = scenario != "direct"
+        endpoint = HOST if shared else "192.0.2.19"
+        modes = m.REALITY_MODES if not shared else ("xhttp-mlkem" if scenario == "shared" else "x25519",)
+        items = [m.make_pair(endpoint, xray, mode, port=loopback_port(used) if i else 443,
+                             reality_target=target if scenario != "owned-redirect" else "",
+                             redirect_domain=target if shared else "") for i, mode in enumerate(modes)]
+        if shared:
+            items.append(m.make_pair(endpoint, xray, "xhttp", port=443))
+        with patch.object(m, "root", folder), patch.object(m.targets, "resolve", return_value=pin):
+            # The fixture replaces these placeholders with ephemeral ports
+            # before starting Xray. Existing host listeners are never touched.
+            m.render(folder, endpoint, xray, items, web=shared, build_home=False,
+                     reusable_xhttp={18443, 18444})
+            assert m.pairs(folder) == items
+            if mihomo:
+                check_client(folder, mihomo, items)
+            (folder / "www").mkdir()
+            (folder / "www/index.html").write_bytes(sample)
+            feed = "/sub-" + "c" * 64
+            if shared:
+                (folder / "subscriptions" / feed[1:]).write_bytes(b"proxies: []\n")
+                m.prepare_caddy(folder, caddy)
+                cfg = json.loads((folder / "caddy.json").read_text().replace("/opt/reality443", str(folder))
+                                 .replace("127.0.0.1:18443", f"{LOCAL}:{legacy}"))
+                assert cfg["apps"]["tls"]["certificates"]["automate"] == [HOST]
+                servers = cfg["apps"]["http"]["servers"]
+                for server in servers.values():
+                    ports = {":80": plain, "127.0.0.1:8443": web}
+                    server["listen"] = [f"{LOCAL}:{ports[item]}" for item in server["listen"]]
+                    server["automatic_https"] = {"disable": True}
+                    if f"{LOCAL}:{plain}" not in server["listen"]:
+                        server["tls_connection_policies"] = [{}]
+            else:
+                assert not m.web_enabled(folder)
+                cfg = {"admin": {"disabled": True}, "apps": {"http": {"servers": {}}}}
+                servers = cfg["apps"]["http"]["servers"]
+            cfg["apps"]["tls"] = {"certificates": {"load_files": [
+                {"certificate": str(cert), "key": str(key)}
+            ]}}
+            for host, port, content in [(target, origin, "external fallback"), (HOST, destination, sample.decode())]:
+                servers[host] = {
+                    "listen": [f"{LOCAL}:{port}"], "automatic_https": {"disable": True},
+                    "tls_connection_policies": [{}], "protocols": ["h1", "h2"],
+                    "routes": [{"match": [{"host": [host]}],
+                                "handle": [{"handler": "static_response", "body": content}]}],
+                }
+            (folder / "lab.json").write_text(json.dumps(cfg))
+            model = json.loads((folder / "xray.json").read_bytes())
+            model["outbounds"][0]["settings"]["firewall"].insert(
+                0, {"action": "allow", "ip": [LOCAL], "port": str(destination)})
+            for (client, _), ib in zip(items, model["inbounds"]):
+                ib["listen"] = LOCAL
+                if m.profile(client) == "xhttp":
+                    ib["port"], client["port"] = legacy, web
+                    continue
+                if ib["port"] == 443:
+                    ib["port"] = client["port"] = public
+                real = ib["streamSettings"]["realitySettings"]
+                addr = real["target"]
+                if addr == pin + ":443":
+                    assert real["xver"] == 0
+                    real["target"] = f"{LOCAL}:{origin}"
+                else:
+                    assert real["xver"] == 1
+                    assert addr == ("127.0.0.1:18444" if scenario == "shared" else "127.0.0.1:8443")
+                    real["target"] = f"{LOCAL}:{router if scenario == 'shared' else web}"
+            if scenario == "shared":
+                helper = model["inbounds"][-1]
+                assert helper["listen"] == LOCAL and helper["port"] == 18444
+                helper["port"], helper["settings"]["port"] = router, web
+                for outbound, port in zip(model["outbounds"][-2:], [origin, web]):
+                    outbound["settings"]["redirect"] = f"{LOCAL}:{port}"
+            (folder / "lab-xray.json").write_text(json.dumps(model))
+            with running([caddy, "run", "--config", folder / "lab.json"], origin), \
+                    running([xray, "run", "-c", folder / "lab-xray.json"], public):
+                if shared:
+                    m.page(HOST, public)
+                    m.check_h2(HOST, public)
+                    code, headers, _ = request(public, "/any?secret=must-not-leak")
+                    assert code == 302 and headers["Location"] == "https://" + target + "/"
+                    assert headers["Referrer-Policy"] == "no-referrer"
+                    assert request(public, feed)[::2] == (200, b"proxies: []\n")
+                    for path in ("/sub-invalid", "/.env", "/test.key", "/sub-" + "d" * 64):
+                        assert request(public, path)[0] == 404
+                    assert request(plain, feed, False)[0] == 404
+                    m.check_redirect(HOST, plain)
+                for c, _ in items:
+                    if c.get(m.targets.external):
+                        m.targets.check_fallback(c)
+                    outbound = m.outbound(c)
+                    tls = outbound.get("streamSettings", {}).get("tlsSettings")
+                    if tls is not None:
+                        tls["certificates"] = [{"certificateFile": str(cert), "usage": "verify"}]
+                        outbound["settings"]["port"] = public
+                    with patch.object(m, "outbound", return_value=outbound), patch.object(m, "say"):
+                        m.verify_proxy(c, [(LOCAL, destination, HOST, "/", 200)])
+                    if mihomo and m.profile(c) in m.REALITY_MODES:
+                        check_vision(folder, mihomo, c, destination, cert)
+                    print("REALITY", scenario, m.profile(c), "OK")
+
+
 if __name__ == "__main__":
     if (len(sys.argv) not in (3, 4, 6) or not shutil.which("openssl")
             or len(sys.argv) >= 4 and not shutil.which("curl")):
@@ -278,3 +397,4 @@ if __name__ == "__main__":
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp, patch.object(m, "root", Path(tmp)):
         exercise(Path(tmp), *[Path(p).resolve(strict=True) for p in sys.argv[1:]])
+        exercise_reality(Path(tmp), *[Path(p).resolve(strict=True) for p in sys.argv[1:4]])

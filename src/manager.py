@@ -29,6 +29,7 @@ from pathlib import Path
 
 if __package__:
     from .linux import Linux
+    from .reality import RealityTargets
     from .siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from .projects import CaddyProjects, SITES_MARKER, SITES_UNIT
     from .panels import PANEL_MARKER, PANEL_USER, PanelServices
@@ -36,6 +37,7 @@ if __package__:
     from .terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 else:
     from linux import Linux
+    from reality import RealityTargets
     from siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
     from projects import CaddyProjects, SITES_MARKER, SITES_UNIT
     from panels import PANEL_MARKER, PANEL_USER, PanelServices
@@ -43,8 +45,9 @@ else:
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 apps = PanelServices(sys.modules[__name__])
+targets = RealityTargets(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
 shield = SiteGuard(sys.modules[__name__])
 
@@ -542,13 +545,15 @@ def node_units(d=None):
 DOMAINLESS_MODES = ("enc", "ss2022", "socks5")
 
 
-def needs_caddy_for(mode, primary):
-    return bool(primary) or mode not in DOMAINLESS_MODES
+def needs_caddy_for(mode, primary, reality_target="", redirect_domain=""):
+    if primary or redirect_domain:
+        return True
+    return mode not in DOMAINLESS_MODES and not (mode in REALITY_MODES and reality_target)
 
 
 def need_web_for(cs, is_primary):
     return bool(is_primary) or any(
-        profile(c) not in DOMAINLESS_MODES for c in cs
+        needs_caddy_for(profile(c), False, c.get(targets.external), c.get(targets.redirect)) for c in cs
     )
 
 
@@ -785,7 +790,10 @@ def pairs(d):
     require(path.is_file() and not path.is_symlink(), msg)
     items = clients(d)
     try:
-        inbounds = json.loads(path.read_text())["inbounds"]
+        model = json.loads(path.read_text())
+        inbounds = model["inbounds"]
+        if any(c.get(targets.external) or c.get(targets.redirect) for c in items):
+            inbounds = targets.split_inbounds(model, items, domain_of(d), web_enabled(d))
         require(isinstance(inbounds, list) and len(items) == len(inbounds), msg)
         result = list(zip(items, inbounds))
         for c, ib in result:
@@ -1050,8 +1058,12 @@ def pick_https_port(used_tcp=(), allow_443=True, check_live=True):
     return random_high_port(tcp=True, udp=False, exclude_ports=used | {443})
 
 
-def _recommended_port(mode, existing):
+def _recommended_port(mode, existing, *, external_only=False):
     tcp, udp, ranges = _used_ports(existing)
+    if external_only and mode in REALITY_MODES:
+        if 443 not in tcp and port_is_free(443):
+            return 443
+        return pick_https_port(tcp, allow_443=False)
     if mode in (*REALITY_MODES, "xhttp"):
         # Caddy or Xray must own public TCP 443 even when this inbound uses
         # another port. A non-R4 service there is an installation conflict.
@@ -1314,6 +1326,8 @@ def make_pair(
     relay_port=None,
     exit_ss="",
     hop_range=None,
+    reality_target="",
+    redirect_domain="",
 ):
     require(mode in LABELS, tr("Unsupported protocol."))
     if port is not None:
@@ -1528,6 +1542,8 @@ def make_pair(
                 "support-x25519mlkem768": True,
             },
         }
+    if reality_target or redirect_domain:
+        targets.configure(client, inbound, domain, reality_target, redirect_domain)
     enable_vision(client, inbound)
     if mode != "xhttp":
         inbound["listen"] = bind_address()
@@ -1572,9 +1588,13 @@ def generate(
     relay_port=None,
     exit_ss="",
     hop_range=None,
-    web=True,
+    web=None,
     panels=None,
+    reality_target="",
+    redirect_domain="",
 ):
+    if web is None:
+        web = not reality_target or needs_caddy_for(mode, bool(panels), reality_target, redirect_domain)
     render(
         d,
         domain,
@@ -1591,6 +1611,8 @@ def generate(
                 relay_port,
                 exit_ss,
                 hop_range,
+                reality_target,
+                redirect_domain,
             )
         ],
         web=web,
@@ -1612,13 +1634,17 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
         www.chmod(0o751)
         create_gallery(www, domain)
     cs = [c for c, i in items]
+    if any(c.get(targets.external) or c.get(targets.redirect) for c in cs):
+        local_names = {domain, *(row["domain"] for row in (panels or {}).values()),
+                       *(row["domain"] for row in projects.load()["projects"])}
+        targets.prepare(items, domain, local_names)
     if panels:
         require(web, tr("A website is required for primary panels."))
         apps.check_domains(domain, {k: item["domain"] for k, item in panels.items()}, dns=False)
         tcp, _, _ = _used_ports(cs)
         require(not any(item["port"] in tcp for item in panels.values()),
                 tr("This port is used by a local panel. Choose another port."))
-    require(web or not need_web_for(cs, False), tr("REALITY and HY2 require a domain pointing to this server."))
+    require(web or not need_web_for(cs, False), tr("This profile needs a website domain pointing to this server."))
     r443 = has_reality_443(cs)
     has_legacy_xhttp_443 = any(
         profile(c) == "xhttp" and int(c["port"]) == 443 for c in cs
@@ -1693,6 +1719,11 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
                 )
                 hop_ranges.append(bounds)
     used_tags = set()
+    # A new shared 443 installation also needs one loopback SNI listener.
+    # Unlike an offline template, that listener must avoid live ports.
+    if web and reusable_xhttp is None and any(
+            c.get(targets.external) and c["port"] == 443 for c in cs):
+        reusable_xhttp = set()
     available_xhttp = xhttp_backends(tcp_seen, reusable_xhttp)
     proxy_entries = []
     outbounds = [
@@ -1715,6 +1746,7 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
         }
     ]
     rules = []
+    shared_target = None
     has_deny = False
     for c, ib in items:
         k = profile(c)
@@ -1731,8 +1763,14 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
         used_tags.add(tag)
         if k in REALITY_MODES:
             settings = ib["streamSettings"]["realitySettings"]
-            settings["target"] = "127.0.0.1:8443" if r443 else "127.0.0.1:443"
-            settings["xver"] = 1 if r443 or shield.enabled() else 0
+            if c.get(targets.external):
+                if web and p == 443:
+                    shared_target = (c, settings)
+                else:
+                    settings.update(target=targets.destination(c), xver=0)
+            else:
+                settings["target"] = "127.0.0.1:8443" if r443 else "127.0.0.1:443"
+                settings["xver"] = 1 if r443 or shield.enabled() else 0
         if k == "xhttp":
             internal = next(available_xhttp, None)
             require(internal is not None, tr("No internal XHTTP ports available."))
@@ -1774,6 +1812,16 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
             rules.append({"inboundTag": [tag], "outboundTag": "deny"})
         elif c.get("r4-exit-ss"):
             rules.append({"inboundTag": [tag], "outboundTag": target_out})
+    inbounds = [i for c, i in items]
+    if shared_target:
+        external, settings = shared_target
+        internal = next(available_xhttp, None)
+        require(internal is not None, tr("No loopback port is available for shared REALITY and HTTPS."))
+        settings.update(target="127.0.0.1:" + str(internal), xver=1)
+        helper, destinations, routes = targets.shared(external, internal)
+        inbounds.append(helper)
+        outbounds.extend(destinations)
+        rules[:0] = routes
     cfg = {
         "log": {"loglevel": "warning", "access": "none"},
         "policy": {
@@ -1786,7 +1834,7 @@ def render(d, domain, xray, items, isolated=True, web=True, panels=None, build_h
                 }
             }
         },
-        "inbounds": [i for c, i in items],
+        "inbounds": inbounds,
         "outbounds": outbounds,
     }
     if rules:
@@ -1887,6 +1935,12 @@ SITEBLOCK
     }
 }
 """
+        redirect = targets.redirect_for(cs)
+        if redirect:
+            excluded = [xp for public, xp, _ in proxy_entries if public == 443]
+            marker = "    handle {\n        @private"
+            require(body.count(marker) == 1, tr("Cannot identify the managed website route."))
+            body = body.replace(marker, targets.redirect_block(redirect, excluded) + marker)
         body = (body.replace("SITEBLOCK", site)
                 .replace("PROXYBLOCK", proxy)
                 .replace("SUBROOT", "/opt/reality443/subscriptions" if isolated else "/opt/reality443/www")
@@ -2252,7 +2306,7 @@ def available(mode, port=None, hop_range="", need_web=True, *, ss_exit=False):
     if mode == "hy2":
         check_port(address, port, socket.SOCK_DGRAM)
         _check_hop_free(_hop_bounds(parse_hop_range(hop_range, listen_port=port)))
-    elif port == 443:
+    elif port == 443 and need_web:
         check_port("127.0.0.1", 18443 if mode == "xhttp" else 8443)
     else:
         check_port(address, port)
@@ -2292,7 +2346,7 @@ def unit(name, program, args, user, need_web=True, *, rust=False, low_port=False
         if low_port:
             capabilities += 'capabilities="^cap_net_bind_service"\n'
     if system.systemd:
-        return system.process(name, exe, args, user, need_web=need_web)
+        return system.process(name, exe, args, user, need_web=need_web, low_port=low_port)
     dep = "need r443-web" if (program == "xray" and need_web) else "after firewall"
     return f'''#!/sbin/openrc-run
 description="Reality443 {program}"
@@ -2379,6 +2433,11 @@ def page(domain, port, ctx=None):
             )
             res = http.client.HTTPResponse(sock)
             res.begin()
+            redirect = targets.active_redirect()
+            if redirect:
+                require(res.status == 302 and res.getheader("Location") == "https://" + redirect + "/",
+                        tr("The HTTPS redirect does not match the chosen destination."))
+                return end
             require(
                 res.status == 200,
                 tr("TLS certificate verified. Home page returned HTTP ")
@@ -2401,7 +2460,7 @@ def page(domain, port, ctx=None):
 
 def web_listeners():
     return sorted({443, webport()} | {
-        int(c["port"]) for c in clients(root) if profile(c) in REALITY_MODES
+        int(c["port"]) for c in clients(root) if profile(c) in REALITY_MODES and not c.get(targets.external)
     })
 
 
@@ -2504,6 +2563,8 @@ def waitweb(domain, port, seconds):
             end = page(domain, port)
             say(
                 tr(
+                    "Port {port} · TLS 1.3, certificate and redirect verified. Expires {end}"
+                    if targets.active_redirect() else
                     "Port {port} · TLS 1.3, certificate and home page verified. Expires {end}"
                 ).format(port=port, end=end)
             )
@@ -3161,6 +3222,14 @@ def diagnose():
             except Exception as e:
                 info.append((f"TLS {port}", fail_reason(e)))
         info.append(("Caddy", tailerror() or "OK"))
+    for c in clients(root):
+        if c.get(targets.external):
+            try:
+                targets.check_fallback(c)
+                result = "OK"
+            except RuntimeError as e:
+                result = fail_reason(e)
+            info.append(("REALITY · " + str(c["port"]), result))
     table(("Field", "Value"), info)
     try:
         network_status()
@@ -3214,6 +3283,10 @@ def gates(domain):
                 check_h2(domain, port)
             apps.check_panels()
     with phase(2 + int(has_web), total, "Test each proxy and configured exit"):
+        for c in clients(root):
+            if c.get(targets.external):
+                targets.check_fallback(c)
+                ok(tr("Browser TLS fallback verified on TCP {port}.").format(port=c["port"]))
         check_proxy()
     if has_feed:
         with phase(total, total, "Compare the HTTPS subscription with the local file"):
@@ -3299,6 +3372,9 @@ def install(
     tuning_profile=None,
     panel_domains=None,
     monitor=None,
+    monitor_control=False,
+    reality_target="",
+    redirect_domain="",
 ):
     with phase(1, 5, "Check the host, ports and service accounts"):
         system.validate()
@@ -3310,12 +3386,12 @@ def install(
             not root.exists() and not root.is_symlink(),
             tr("The target directory already exists. Installation stopped."),
         )
-        need_web = needs_caddy_for(mode, primary)
+        need_web = needs_caddy_for(mode, primary, reality_target, redirect_domain)
         domain = host(domain) if need_web else endpoint_host(domain)
         if not need_web and ":" in domain:
             require(bind_address() == "::", tr("IPv6 requires dual-stack sockets."))
         if port is None:
-            port = _recommended_port(mode, [])
+            port = _recommended_port(mode, [], external_only=not need_web and bool(reality_target))
         if mode == "hy2" and hop_range is None:
             hop_range = random_hop_range(exclude_ports={port})
         available(mode, port, hop_range or "", need_web=need_web, ss_exit=bool(exit_ss))
@@ -3360,6 +3436,8 @@ def install(
                 hop_range,
                 web=need_web,
                 panels=config,
+                reality_target=reality_target,
+                redirect_domain=redirect_domain,
             )
             installed_clients = clients(d)
             rust_files = stage_shadowsocks(d, installed_clients)
@@ -3463,7 +3541,7 @@ def install(
             warn(tr("Node ready. Optional tuning failed.") + " " + human_error(exc))
     if monitor and not primary:
         try:
-            apps.connect(monitor)
+            apps.connect(monitor, control=monitor_control)
         except (RuntimeError, OSError, ValueError, sp.SubprocessError) as exc:
             warn(human_error(exc))
             warn("The node is running. Use P to retry Komari without reinstalling.")
@@ -4815,7 +4893,7 @@ def retarget(items, old, new):
         }.get(kind, LABELS[kind])
         if c["name"] == f"{old} · {default_name}":
             c["name"] = f"{new} · {default_name}"
-        if not is_domain(new):
+        if c.get(targets.external) or not is_domain(new):
             continue
         for field_name in ("sni", "servername"):
             if field_name in c:
@@ -4957,11 +5035,15 @@ def checked_listener(c, raw, others):
         return c["port"]
     kind = profile(c)
     port = protocol_port(kind, raw, others, udp=ss_udp(c))
+    require(not c.get(targets.redirect) or port == 443,
+            tr("Clear the browser redirect in protocol option T before moving this listener."))
     if kind == "hy2":
         parse_hop_range(c.get("ports", ""), listen_port=port, stored=True)
     if port == 443:
         # All XHTTP backends are checked together while staging the routes.
-        if kind != "xhttp":
+        if c.get(targets.external) and not web_enabled(root):
+            check_port(bind_address(), 443)
+        elif kind != "xhttp":
             check_port("127.0.0.1", 8443)
     else:
         address = bind_address()
@@ -4990,6 +5072,13 @@ def edit_pair(items, index, field_name, value, domain):
             xhttp_listener(ib)
         else:
             ib["port"] = port
+    elif field_name == "reality":
+        require(kind in REALITY_MODES, tr("Select a REALITY listener."))
+        target = value.get("reality_target", "")
+        redirect = value.get("redirect_domain", "")
+        if (target, redirect) == (c.get(targets.external, ""), c.get(targets.redirect, "")):
+            return False
+        targets.configure(c, ib, domain, target, redirect)
     elif field_name == "hops":
         require(kind == "hy2", tr("Select a HY2 listener."))
         if value == c.get("ports", ""):
@@ -5033,6 +5122,8 @@ def change_protocol(
     *,
     edit=None,
     refresh=False,
+    reality_target="",
+    redirect_domain="",
 ):
     require(
         not (root / ".stopped").exists(),
@@ -5045,6 +5136,9 @@ def change_protocol(
                          for c, ib in current)
         reusable_xhttp = {ib["port"] for c, ib in current
                           if profile(c) == "xhttp" and ib.get("listen") == "127.0.0.1"}
+        for c, ib in current:
+            if c.get(targets.external) and c["port"] == 443 and web_enabled(root):
+                reusable_xhttp.add(int(ib["streamSettings"]["realitySettings"]["target"].rsplit(":", 1)[1]))
         upgraded = []
         if refresh:
             require(mode is None and index is None and edit is None and not new_domain,
@@ -5062,7 +5156,7 @@ def change_protocol(
         primary = feed(root)
         peers = peers_of(root) if primary else []
         if edit is not None:
-            require(mode is None and not new_domain, tr("Invalid selection."))
+            require(mode is None and (not new_domain or edit[0] == "reality"), tr("Invalid selection."))
             if not edit_pair(current, index, *edit, domain):
                 return say("No changes.")
             # A port or exit edit must not implicitly disable an existing site.
@@ -5094,13 +5188,16 @@ def change_protocol(
                     relay_port,
                     exit_ss,
                     hop_range,
+                    reality_target,
+                    redirect_domain,
                 ),
             )
         if primary:
             check_subscription_size(len(current), len(peers))
         was_web = web_enabled(root)
         need_web = (force_web or need_web_for([c for c, _ in current], bool(primary))
-                    or (was_web and (bool(projects.active()) or shield.enabled())))
+                    or (was_web and (bool(projects.active()) or shield.enabled()
+                                     or any(c.get(targets.external) for c, _ in current))))
         adding_web = need_web and not was_web
         removing_web = was_web and not need_web
         web_unit = system.path("r443-web")
@@ -5121,7 +5218,10 @@ def change_protocol(
             address = bind_address()
             if not projects.standalone():
                 check_port(address, 80)
-                check_port(address, 443)
+                if not has_reality_443(clients(root)):
+                    check_port(address, 443)
+            if has_reality_443([c for c, _ in current]):
+                check_port("127.0.0.1", 8443)
             check_dns(domain)
             require(
                 not system.exists("r443-web"), tr("Service already exists · ") + "r443-web"
@@ -5453,6 +5553,10 @@ def facts(d):
         # Keep long IPv6 endpoints and hop ranges out of the main table.
         extras = []
         for i, c in enumerate(items, 1):
+            if profile(c) in REALITY_MODES:
+                extras.append((i, "REALITY SNI", c["servername"]))
+                if c.get(targets.redirect):
+                    extras.append((i, "HTTPS 302", "https://" + c[targets.redirect] + "/"))
             if supports_vision(c) and not vision_enabled(c):
                 extras.append((i, "XTLS Vision", "Run r4 refresh to enable Vision"))
             if c.get("r4-source"):
@@ -5671,9 +5775,12 @@ def wizard():
         if role == "0":
             return BACK
         mode = select_protocol()
-        if mode:
+        if not mode:
+            continue
+        site = targets.prompt() if mode in REALITY_MODES else {}
+        if site is not None:
             break
-    need_web = needs_caddy_for(mode, role == "1")
+    need_web = needs_caddy_for(mode, role == "1", **site)
     banner(tr("Before you install"))
     say("Enter accepts the shown default. Type :q to cancel setup.")
     if need_web:
@@ -5684,13 +5791,13 @@ def wizard():
             check_port(address, 443)
         say(tr("Point your A or AAAA records directly to this server."))
         say(tr("Allow inbound TCP 80 and 443 plus the selected protocol ports."))
-        domain = prompt_value("Full domain name", host)
+        domain = prompt_value("My website and subscription domain" if site.get("reality_target")
+                              else "Full domain name", host)
     else:
-        say(
-            tr("No domain or port 80/443 required for a secondary {proto} node.").format(
-                proto=LABELS[mode]
-            )
-        )
+        if site.get("reality_target"):
+            say("Enter this server's public address. Only the selected REALITY TCP port is required.")
+        else:
+            say(tr("No domain or port 80/443 required for a secondary {proto} node.").format(proto=LABELS[mode]))
         detected = detect_public_ip()
         label = (
             tr("Server public IP, default {ip}").format(ip=detected)
@@ -5698,13 +5805,15 @@ def wizard():
         )
         domain = prompt_value(label, lambda raw: endpoint_host(raw or detected))
     panels = apps.prompt_domains(domain) if role == "1" else None
-    options = protocol_options(mode)
+    options = protocol_options(mode, site=site, web=need_web)
     if panels:
         options["panel_domains"] = panels
     else:
         target = apps.prompt_agent()
         if target:
-            options["monitor"] = target
+            control = apps.prompt_control(target[0])
+            if control is not None:
+                options.update(monitor=target, monitor_control=control)
     tuning = None
     if mode != "hy2" and os.environ.get("REALITY443_NO_TUNE") != "1":
         if sys.platform.startswith("linux"):
@@ -5739,6 +5848,10 @@ def wizard():
             _format_netloc(parsed["address"], parsed["port"]),
         )
     field(tr("Domain" if need_web else "Address"), domain, "cyan")
+    if mode in REALITY_MODES:
+        field("REALITY SNI", site.get("reality_target", domain))
+        if site.get("redirect_domain"):
+            field("HTTPS 302", "https://" + site["redirect_domain"] + "/")
     if need_web:
         field("Automatic certificate renewal", "Caddy · enabled by default")
     if panels:
@@ -5748,6 +5861,7 @@ def wizard():
         say("Each panel will get its own random entry link after installation.")
     elif options.get("monitor"):
         field("Primary Komari", options["monitor"][0])
+        field("Komari remote control", "Enabled as r443mon" if options["monitor_control"] else "Disabled")
     field(
         tr("Tuning"),
         ("BBR + fq / 32 MiB" if tuning == "fq" else "BBR + CAKE / 8 MiB")
@@ -5959,20 +6073,24 @@ def locked():
             _lock_depth -= 1
 
 
-def protocol_options(mode, existing=None):
-    opts = {}
+def protocol_options(mode, existing=None, *, site=None, web=True):
+    opts = dict(site or {})
     existing = list(existing or [])
     _, used_udp, used_ranges = _used_ports(existing)
-    try:
-        default_port = _recommended_port(mode, existing)
-    except _NoPortSuggestion as exc:
-        warn(str(exc))
-        default_port = None
-    label = (
-        tr("Listen port, default {port}").format(port=default_port)
-        if default_port else tr("Listen port")
-    )
-    port = prompt_value(label, lambda raw: protocol_port(mode, raw or default_port, existing))
+    if opts.get("redirect_domain"):
+        port = protocol_port(mode, 443, existing)
+        field("Listen port", "443 · HTTPS 302")
+    else:
+        try:
+            default_port = _recommended_port(mode, existing, external_only=not web and bool(opts.get("reality_target")))
+        except _NoPortSuggestion as exc:
+            warn(str(exc))
+            default_port = None
+        label = (
+            tr("Listen port, default {port}").format(port=default_port)
+            if default_port else tr("Listen port")
+        )
+        port = prompt_value(label, lambda raw: protocol_port(mode, raw or default_port, existing))
     opts["port"] = port
     if mode == "hy2":
         try:
@@ -6054,6 +6172,8 @@ def set_protocol_relay(index, relay_host="", relay_port=None):
     require(0 <= index < len(items), tr("Select a protocol to modify."))
     rh = _clean_relay_host(relay_host)
     if rh:
+        require(rh != items[index].get(targets.external),
+                tr("The external REALITY site cannot be the front-end relay."))
         rp = relay_port_value(items[index]["port"] if relay_port is None else relay_port)
         items[index]["r4-relay-host"] = rh
         items[index]["r4-relay-port"] = rp
@@ -6128,6 +6248,8 @@ def protocol_menu():
             "7": tr("Edit the SS exit or its port"),
             "8": tr("Change the local listen port"),
             "9": tr("Change only the relay port"),
+            **({"T": tr("Change REALITY website or 443 redirect")}
+               if any(profile(c) in REALITY_MODES for c in initial) else {}),
             **({"H": tr("Edit HY2 hopping range")} if any(profile(c) == "hy2" for c in initial) else {}),
             "0": tr("Back"),
         },
@@ -6140,7 +6262,7 @@ def protocol_menu():
             facts(root)
         banner(tr("Protocol settings"))
         for name, details in [
-            ("TCP + REALITY", tr("Vision + ENC + own-site REALITY, auto HTTPS port")),
+            ("TCP + REALITY", tr("Vision + ENC, local or external HTTPS target")),
             ("XHTTP + REALITY", tr("Vision + ENC + XHTTP, auto HTTPS port")),
             ("VLESS + ENC", tr("Vision + X25519, high TCP port, no domain (NAT / IX)")),
             ("HY2", tr("QUIC, 60 s UDP idle timeout, high random port + port hopping")),
@@ -6158,7 +6280,7 @@ def protocol_menu():
             )
             yield
 
-    if op in ("1", "2", "3", "7", "8", "H"):
+    if op in ("1", "2", "3", "7", "8", "H", "T"):
         require(not (root / ".stopped").exists(), tr("The node is stopped. Run r4 repair first."))
     idx = None
     if op != "1":
@@ -6171,6 +6293,8 @@ def protocol_menu():
             require(eligible, tr("Set a relay address with option 6 first."))
         if op == "H":
             eligible = [i for i, c in enumerate(initial) if profile(c) == "hy2"]
+        if op == "T":
+            eligible = [i for i, c in enumerate(initial) if profile(c) in REALITY_MODES]
         idx = pick_index(initial, title, always=op == "3", eligible=eligible)
         if idx is None:
             return
@@ -6178,6 +6302,27 @@ def protocol_menu():
         field("Name", current["name"])
         field("Protocol", protocol_label(current))
         field("Listen port", str(current["port"]) + " · " + transport_label(current))
+    if op == "T":
+        field("REALITY SNI", current["servername"])
+        if current.get(targets.redirect):
+            field("HTTPS 302", "https://" + current[targets.redirect] + "/")
+        site = targets.prompt()
+        if site is None:
+            return BACK
+        require(not site.get("redirect_domain") or current["port"] == 443,
+                tr("Browser redirects require a REALITY listener on TCP 443."))
+        new_domain = None
+        if needs_caddy_for(profile(current), False, **site) and not web_enabled(root):
+            say("The new domain becomes this node's address. Refresh links that used the old address.")
+            new_domain = prompt_value("Full domain name", host)
+            check_dns(new_domain)
+        with changing():
+            if (site.get("reality_target", ""), site.get("redirect_domain", "")) == (
+                    current.get(targets.external, ""), current.get(targets.redirect, "")):
+                return say("No changes.")
+            change_protocol(None, idx, edit=("reality", site), new_domain=new_domain)
+        ok("REALITY website updated. Credentials are unchanged. Refresh the subscription or reimport the link.")
+        return
     if op in ("8", "H"):
         others = [c for i, c in enumerate(initial) if i != idx]
         say("Node encryption and credentials stay unchanged. Services restart briefly.")
@@ -6287,10 +6432,13 @@ def protocol_menu():
         mode = select_protocol()
         if not mode:
             return
-        if mode not in DOMAINLESS_MODES and (
+        site = targets.prompt() if mode in REALITY_MODES else {}
+        if site is None:
+            return BACK
+        if needs_caddy_for(mode, False, **site) and (
             not web_enabled(root) or not is_domain(domain_of(root))
         ):
-            say(tr("REALITY and HY2 require a domain pointing to this server."))
+            say("Point your A or AAAA records directly to this server.")
             new_domain = prompt_value("Full domain name", lambda v: host(v) if v else "")
             if not new_domain:
                 return
@@ -6298,7 +6446,7 @@ def protocol_menu():
         existing = initial
         if idx is not None:
             existing = [c for i, c in enumerate(existing) if i != idx]
-        opts = protocol_options(mode, existing=existing)
+        opts = protocol_options(mode, existing=existing, site=site, web=web_enabled(root) or bool(new_domain))
     with changing():
         change_protocol(mode, idx, new_domain=new_domain, **opts)
     if mode:
@@ -6371,7 +6519,7 @@ def port_plan(ssh, cs, forward=None, web=None):
                     add(proto.upper(), route["port"], "Realm")
     elif cs is not None:
         if web is None:
-            web = any(profile(c) not in DOMAINLESS_MODES for c in cs)
+            web = need_web_for(cs, False)
         if web:
             add("TCP", 80, "HTTP")
             add("TCP", 443, "HTTPS")
@@ -8199,10 +8347,14 @@ def uninstall():
 def site_info():
     require(
         node_ready() and web_enabled(root),
-        tr("This node does not serve a website. Only REALITY, HY2, or Primary nodes use Caddy."),
+        tr("This node has no local website. An external REALITY target does not require Caddy."),
     )
     banner(tr("Website locations"))
     field(tr("Public URL"), "https://" + domain_of(root) + "/", "cyan")
+    redirect = targets.active_redirect()
+    if redirect:
+        field("HTTPS 302", "https://" + redirect + "/")
+        say("The local files are kept. Select 3 → T → 1 to serve the local website again.")
     field(tr("Web root"), root / "www")
     field(tr("Homepage"), root / "www/index.html")
     field(tr("Caddy source"), root / "Caddyfile")
@@ -8680,10 +8832,9 @@ def ip_test_link(d, index=None):
         c is not None and profile(c) in xhttp_modes and c.get("tls") is True,
         "Select a VLESS XHTTP node first.",
     )
-    name = host(c["server"])
-    addresses = [
-        addr for addr in check_dns(name) if ipaddress.ip_address(addr).version == 4
-    ]
+    name = endpoint_host(c["server"])
+    addresses = [addr for addr in (check_dns(name) if is_domain(name) else [name])
+                 if ipaddress.ip_address(addr).version == 4]
     require(len(addresses) == 1, "The site needs exactly one local public IPv4 record.")
     url = urllib.parse.urlsplit(link_for(c))
     target = url.netloc.rsplit("@", 1)[0] + "@" + addresses[0] + ":" + str(c["port"])

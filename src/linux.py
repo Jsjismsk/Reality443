@@ -227,7 +227,7 @@ class Linux:
                 )
 
     @staticmethod
-    def process(name, exe, args, user, need_web=True):
+    def process(name, exe, args, user, need_web=True, *, low_port=False):
         node = name != "r4-relay"
         dependency = (
             "Requires=r443-web.service\nAfter=r443-web.service\n"
@@ -245,7 +245,7 @@ class Linux:
             if node
             else ""
         )
-        capability = "CAP_NET_BIND_SERVICE" if need_web or name == "r4-relay" else ""
+        capability = "CAP_NET_BIND_SERVICE" if need_web or low_port or name == "r4-relay" else ""
         return f"""# Managed by Reality443
 [Unit]
 Description=Reality443 {name}

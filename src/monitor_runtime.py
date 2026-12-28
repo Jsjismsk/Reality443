@@ -66,6 +66,10 @@ def run():
     process = subprocess.Popen(
         [base / "program", "--config", base / "config.json"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        # OpenRC sets HOME from passwd when switching users. Restore the
+        # service workspace so Komari can find an interactive shell without
+        # enabling password logins or changing the account's nologin shell.
+        env=dict(os.environ, HOME=str(base / "work")),
         preexec_fn=guard,
     )
 

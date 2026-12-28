@@ -56,7 +56,7 @@ class Audit(unittest.TestCase):
 
     def test_busy_site_fails_before_collecting_credentials(self):
         self.mock(m, "root", self.d / "new")
-        self.mock(m, "choose", side_effect=["1", "1", "1"])
+        self.mock(m, "choose", side_effect=["1", "1", "1", "1"])
         self.mock(m, "check_port", side_effect=[None, RuntimeError("busy")])
         self.mock(m, "ask", side_effect=AssertionError("Unexpected prompt"))
         with self.assertRaisesRegex(RuntimeError, "busy"):
