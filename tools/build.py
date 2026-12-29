@@ -38,6 +38,7 @@ body = (src / "manager.py").read_text()
 body = (
     body[: body.index("if __package__:")]
     + tune_source
+    + (src / "offline.py").read_text() + "\n"
     + (src / "linux.py").read_text()
     + "\n"
     + (src / "terminal.py").read_text()
@@ -62,7 +63,12 @@ body = (
     + body[body.index("def preferred_language()") :]
 )
 version = re.search(r'^VERSION = "([\d.]+)"$', body, re.M)[1]
-for name in ("siteguard-sha256.json", "siteguard_action.py", "acme-sha256.json", "ss_runtime.py", "monitor_runtime.py", "komari_local.py"):
+components = json.loads((src / "components.json").read_text())
+inventory = "\n".join(
+    f'{name:<17} {entry["version"] if entry["version"] != "R4" else version:<12} {entry["repo"]}'
+    for name, entry in components.items()
+)
+for name in ("components.json", "siteguard-sha256.json", "siteguard_action.py", "acme-sha256.json", "ss_runtime.py", "monitor_runtime.py", "komari_local.py"):
     expression = f'Path(__file__).with_name("{name}").read_text()'
     assert body.count(expression) == 1
     body = body.replace(expression, repr((src / name).read_text()))
@@ -77,6 +83,7 @@ bootstrap = (
     .read_text()
     .replace("@VERSION@", version)
     .replace("@SHA256@", digest)
+    .replace("@COMPONENTS@", inventory)
 )
 for name, text in (("r443", code), ("install.sh", bootstrap)):
     target = base / name

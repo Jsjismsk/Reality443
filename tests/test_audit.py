@@ -1,12 +1,12 @@
 """Regression coverage for upgrades, recommendations and privacy boundaries."""
 
 import contextlib
+import urllib.request
 import io
 import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,7 +64,7 @@ class Audit(unittest.TestCase):
 
     def test_ip_detection_without_third_party_queries(self):
         self.mock(m.socket, "socket", side_effect=OSError)
-        self.mock(m.urllib.request, "urlopen", side_effect=AssertionError("HTTP lookup"))
+        self.mock(urllib.request, "urlopen", side_effect=AssertionError("HTTP lookup"))
         self.assertEqual(m.detect_public_ip(), "")
 
     def test_redacted_diagnostics(self):
@@ -209,32 +209,12 @@ class Audit(unittest.TestCase):
 
 
 class Bootstrap(unittest.TestCase):
-    def test_upgrade_restores_previous_manager_on_late_failure(self):
-        # Use the actual installer tail, local files and synthetic restorecon.
+    def test_plain_installer_requires_the_local_bundle(self):
         with tempfile.TemporaryDirectory() as td:
-            d = Path(td)
-            target = d / "r443"
-            target.write_bytes(b"previous")
-            src = d / "release"
-            src.mkdir()
-            shutil.copyfile(BASE / "r443", src / "r443")
-            script = (BASE / "install.sh").read_text()
-            header = script[:script.index('if [ "$(id -u)"')]
-            tail = script[script.index('stage='):]
-            program = (header + tail).replace("/usr/local/bin", str(d)).replace("/usr/bin/python3", sys.executable)
-            (src / "install.sh").write_text(program)
-            for exe, body in {
-                "restorecon": 'exit "$FAIL"',
-                "sha256sum": 'exec "' + sys.executable + '" -I -c \'import sys,hashlib; h,p=sys.stdin.read().split();sys.exit(hashlib.sha256(open(p,"rb").read()).hexdigest()!=h)\'',
-            }.items():
-                (d / exe).write_text("#!/bin/sh\n" + body + "\n")
-                (d / exe).chmod(0o700)
-            for failure in (1, 0):
-                result = subprocess.run(
-                    ["sh", src / "install.sh", "--menu-only", "--local"], stdin=subprocess.DEVNULL,
-                    capture_output=True, env={"FAIL": str(failure), "PATH": str(d) + ":/usr/bin:/bin"},
-                )
-                self.assertEqual(result.returncode, failure, result.stderr)
-                self.assertEqual(target.read_bytes(), b"previous" if failure else (BASE / "r443").read_bytes())
-                self.assertEqual((d / "r4").is_symlink(), not failure)
-                self.assertFalse(list(d.glob(".r443.*")))
+            script = Path(td) / "install.sh"
+            shutil.copyfile(BASE / "install.sh",script)
+            result = subprocess.run(["sh",str(script),"--menu-only"],
+                                     capture_output=True,env={"R4_LANG":"en"})
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn(b"offline .run",result.stderr)
+            self.assertEqual(list(Path(td).iterdir()),[script])

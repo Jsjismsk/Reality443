@@ -1,45 +1,54 @@
-# R4 · Reality443 v1.11.0
+# R4 · Reality443 v1.12.0
 
-**v1.11.0 · Fresh installations** · R4 now calculates a host-specific network plan. Start with `r4 tune` for a read-only preview or `r4 tune --auto` for one verified pass. Menu **7** includes capacity, TCP and UDP diagnostics, boot checks and rollback. Choose **0** in a submenu to return directly to the main menu.
+**[Download the complete Linux installer](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/Reality443-v1.12.0-offline.run)** · [SHA-256](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.12.0)
 
-Run **`r4`** to manage a personal node, web projects and monitoring. Primary nodes host Miaomiaowu and Komari on separate HTTPS domains and automatically enroll their own Komari Agent. Secondary nodes can report to the primary through an authenticated agent. You can also serve a website or put an application behind Caddy without installing a proxy node.
+[中文安装与操作指南](docs/guide-zh.md) · [完整软件清单、系统依赖和升级说明](docs/components-zh.md)
 
-[Download v1.11.0](https://github.com/Jsjismsk/Reality443/releases/download/v1.11.0/Reality443-v1.11.0.zip) · [Checksums](https://github.com/Jsjismsk/Reality443/releases/download/v1.11.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.11.0)
+## Install from one file
 
-[中文安装、权限和参数选择指南](docs/guide-zh.md)
-
-## Install
-
-Use a root shell on an x86_64 or aarch64 host with access to GitHub, GitHub Raw and the system package repositories. R4 requires Python 3.9 or later and a running service manager.
-
-| Distribution | Packages | Services | If curl is missing |
-|---|---|---|---|
-| Alpine Linux 3.24 / 3.25 | apk | OpenRC | `apk add --no-cache ca-certificates curl` |
-| Debian 12 or 13 | APT | systemd | `apt-get update && apt-get install -y ca-certificates curl` |
-
-Support and integration testing focus on **Debian with systemd** and **Alpine Linux with OpenRC**. Existing adapters for other distributions remain available without a compatibility guarantee.
+Upload **Reality443-v1.12.0-offline.run** to your VPS and run the following command as root in the upload directory.
 
 ```sh
-curl -fLsS --retry 3 https://github.com/Jsjismsk/Reality443/releases/download/v1.11.0/install.sh -o /root/r4-install.sh &&
-sh /root/r4-install.sh
+sh Reality443-v1.12.0-offline.run
 ```
 
-The installer checks the manager's SHA-256 digest, installs it at `/usr/local/bin/r443` and creates the `r4` command. Use `sudo /usr/local/bin/r4` if your sudo path excludes that directory.
+The same file supports Linux x86_64 and ARM64. R4 picks the right binaries, verifies them and keeps the compressed applications under `/opt/r4-offline` for later use. The normal installer opens the menu. Choose **1** to set up a node. Use `--menu-only` to install the manager and cache without opening the menu. No separate install.sh, source ZIP or executable permission is required.
 
-- To install the manager without entering the menu, run `sh /root/r4-install.sh --menu-only` after downloading the installer.
-- To use the manager bundled in the release ZIP, extract it and run `sh install.sh --local` from the extracted directory. Use `sh install.sh --local --menu-only` for a noninteractive manager update. Dependencies and service binaries still require network access.
+The target host does not need access to GitHub or a package mirror for application installation. The host provides Python 3.9 or newer at `/usr/bin/python3`, standard shell tools and the distribution's service manager. Run `sh Reality443-v1.12.0-offline.run --check` to check the host before installation. R4 never runs apt, apk, a remote bootstrap script or a release API on the server.
 
-### Install and verify
+| Supported host | Host-managed tools and optional features |
+|---|---|
+| Debian with systemd | System CA store, account tools, iproute2 and nftables for network features. OpenSSH, Fail2ban and python3-systemd for SSH bans. |
+| Alpine Linux with OpenRC | System CA store, BusyBox, libcap-setcap for privileged ports, iproute2, iproute2-ss, iproute2-tc and nftables. OpenSSH, Fail2ban, fail2ban-openrc, GNU grep and a system logger for SSH bans. |
 
-Run `r4 install` on a clean host. Check the manager with `r4 version`, view configuration with `r4 status`, and test live services with `r4 check`. On this installation, `r4 refresh` rebuilds managed files and briefly restarts services. Back up any manual edits first. Use `r4 repair` after an interrupted certificate request.
+Direct IP nodes can be set up offline. R4 checks the real TCP and UDP listeners and their owners. Public certificate issuance and renewal, DNS, external targets, remote monitoring and `r4 check` still use the network. An offline listener check does not establish public reachability.
+
+## Bundled applications
+
+| Application | Fixed release | Executable |
+|---|---|---|
+| Xray-core | [v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) | xray |
+| Caddy | [v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9) | caddy |
+| Shadowsocks Rust | [v1.25.0](https://github.com/shadowsocks/shadowsocks-rust/releases/tag/v1.25.0) | ssserver, sslocal |
+| Realm | [v2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) | realm |
+| Miaomiaowu | [v0.10.1](https://github.com/iluobei/miaomiaowu/releases/tag/v0.10.1) | mmw |
+| Komari | [1.7.1](https://github.com/komari-monitor/komari/releases/tag/1.7.1) | komari |
+| Komari Agent | [1.7.10](https://github.com/komari-monitor/komari-agent/releases/tag/1.7.10) | komari-agent |
+
+Two R4 helpers for certificate recovery and website rate protection ship in the same file. No operating system packages, certificates, private keys or existing node data are included. See the [lock file](src/components.json) and [upstream licenses](third_party/).
+
+Use **E** or `r4 software` to compare installed versions with the local bundle. **E → 2** or `r4 software --verify` verifies the cached applications. `--all` includes host tools. `--json` returns a machine-readable inventory.
+
+To upgrade, upload the new .run file and run it with **`--upgrade`** from an independent console. Alternatively install the new bundle with `--menu-only`, then choose **E → 3** or run `r4 update`. R4 updates only deployed applications with changed binaries. It stops affected services, backs up affected panel data, verifies the new programs and restarts only the services that were running. It attempts to restore the previous installation if checks fail. Keep a separate backup of important panel data.
+
 
 ## Language
 
-The menu opens in English by default. Press **L** or run `r4 lang` to choose English, Chinese or Russian. You can also set the language directly with `r4 lang en`, `r4 lang zh` or `r4 lang ru`. R4 remembers the selection.
+The offline installer starts in Chinese by default. Press **L** or run `r4 lang` to choose English, Chinese or Russian. You can also set the language directly with `r4 lang en`, `r4 lang zh` or `r4 lang ru`. R4 remembers the selection.
 
 ## Using the menu
 
-The address box lists the website, panels, enabled projects and public endpoints. When a front-end relay is configured, the protocol row shows the relay address that clients use. **C** or `r4 links` shows local URIs and the primary subscription URL. **9 → A** shows every managed node link in one block, including secondary nodes. **P** opens panels and monitoring. **M** opens Caddy projects. Use **S** for detailed service status, **H** for commands or **0** to return.
+The address box lists the website, panels, enabled projects and public endpoints. When a front-end relay is configured, the protocol row shows the relay address that clients use. **C** or `r4 links` shows local URIs and the primary subscription URL. **9 → A** shows every managed node link in one block, including secondary nodes. **P** opens panels and monitoring. **M** opens Caddy projects. **E** lists offline applications. Use **S** for detailed service status, **H** for commands or **0** to return.
 
 The interactive menu adjusts the gradient Reality443 wordmark to the terminal size. Run `r4 logo` to view it separately. Keys and labels use fixed columns, including when a translated label wraps. [Menu preview with synthetic addresses](docs/menu-zh.png)
 
@@ -81,7 +90,7 @@ In a fresh browser session the bare hostname returns 404. A valid link sets a ho
 
 Miaomiaowu subscription downloads and Komari Agent reporting retain their native authorization. Pairing links omit the private UI path. A secondary can accept a full Komari entry URL and extracts the base address for the agent. Caddy reloads may briefly reconnect existing agents.
 
-At installation, R4 requests the latest stable release for each application from its official GitHub repository. It verifies the asset name, download origin and SHA-256 digest. If the API is unavailable, it announces a fallback to the verified [Miaomiaowu v0.10.1](https://github.com/iluobei/miaomiaowu/releases/tag/v0.10.1), [Komari 1.7.0](https://github.com/komari-monitor/komari/releases/tag/1.7.0) or [Komari Agent 1.7.0](https://github.com/komari-monitor/komari-agent/releases/tag/1.7.0) build. A mismatched digest stops installation.
+The three panel programs come from the verified offline bundle. The manager does not check for newer GitHub releases during deployment.
 
 ### Secondary
 
@@ -96,7 +105,7 @@ For VLESS + ENC, SS2022 or SOCKS5, a secondary can use an IP and a high port wit
 
 On the secondary, **P → 4 → 2** starts the Agent as root. **P → 4 → 1** revokes root access and restarts monitoring as `r443mon`. Switching to primary stops the secondary's remote Agent before publishing the subscription. A primary's own Agent always runs as the monitoring user. On the primary, **P → 6** can refresh the terminal route while retaining the private links.
 
-**Grant this only to a trusted panel.** The [official Agent permission](https://github.com/komari-monitor/komari-agent/blob/1.7.0/cmd/flags/flag.go) gives the controller a shell, commands and file access with the service user's privileges. With remote control enabled these are full system administrator privileges. Protect the Komari administrator account with two-factor authentication. In the browser terminal, `id -u` should print `0`. The root Agent uses a private workspace and checks the authorization, TLS settings and binary digest at startup. Komari displays an access warning at login while control is enabled. Keep your own SSH session available for recovery.
+**Grant this only to a trusted panel.** The [official Agent permission](https://github.com/komari-monitor/komari-agent/blob/1.7.10/cmd/flags/flag.go) gives the controller a shell, commands and file access with the service user's privileges. With remote control enabled these are full system administrator privileges. Protect the Komari administrator account with two-factor authentication. In the browser terminal, `id -u` should print `0`. The root Agent uses a private workspace and checks the authorization, TLS settings and binary digest at startup. Komari displays an access warning at login while control is enabled. Keep your own SSH session available for recovery.
 
 Monitoring exchanges machine and performance data with the designated dashboard. R4 does not give it local proxy credentials. Miaomiaowu, Komari and the built-in R4 subscription maintain independent data. To import protocols, use **C** in a private terminal.
 
@@ -153,7 +162,7 @@ Press **Enter** to keep an existing value. Enter `-` to remove a relay, clear an
 
 ### Shadowsocks on new installations
 
-An SS2022 listener or an SS exit triggers installation of [shadowsocks-rust v1.25.0](https://github.com/shadowsocks/shadowsocks-rust/releases/tag/v1.25.0). R4 verifies the SHA-256 of the official x86_64 or aarch64 Linux musl archive and each executable, and checks their versions. Nodes without SS skip this download. The unprivileged `r443-xray` service runs Xray with `ssserver` for SS listeners and `sslocal` for SS exits. The supervisor derives the live configuration from the private `xray.json` model. Use `r4 check` to validate the running node.
+An SS2022 listener or an SS exit activates the bundled ssserver and sslocal. R4 verifies each executable and its version. The unprivileged `r443-xray` service manages both programs together with Xray. Run `r4 check` for a full public connectivity check.
 
 Exit links accept `ss://` with SIP002 or percent-encoded credentials for AES-128-GCM, AES-256-GCM, ChaCha20-IETF-Poly1305 and SS2022, without plugins. Keep `client.yaml` and `xray.json` private.
 
@@ -344,7 +353,7 @@ The manager stores private state in `/etc/r4-tuning/`. The `r4-tune` boot servic
 | `r4 stop` | Stop the active node or Realm and undo R4 tuning. Saved routes remain available. |
 | `r4 uninstall` | Remove the installation and revert R4-managed network changes. |
 
-**Privacy.** Public IP detection uses local routing only. Enter the external address yourself behind NAT. Installation contacts the selected package repositories, GitHub and, for web nodes, the certificate authority. Health checks make HTTPS requests through the node to Cloudflare or Google, which can observe the egress IP. A configured front-end relay must be tested separately. Status output and system logs may include endpoint addresses. Never post raw logs, exported links or private files.
+**Privacy.** Public IP suggestions use local routing information. Enter the public address yourself behind NAT. DNS, certificate providers and any external endpoints used during setup or verification may see the server address. Keep credentials, links, backups and terminal output private.
 
 ### Full removal
 
@@ -352,7 +361,7 @@ The manager stores private state in `/etc/r4-tuning/`. The `r4-tune` boot servic
 
 Use an independent SSH session or console to change the active Agent, stop a node or change its role. A full uninstall initiated through the Komari terminal runs in a separate one-time process. It checks the approved removal scope again and continues when the Agent disconnects. Verify completion from the server console.
 
-R4 removes its accounts, units, startup links, service data, subscriptions, credentials, Caddy projects, private certificates, monitoring files and nftables rules. It restores the recorded TCP, queue, Fail2ban and logging-service settings it changed. All R4-created static folders under `/home` are deleted, including uploads and sites with previously detached routes. Ownership records, directory identity and private markers are checked. A replaced directory or nested mount stops removal for inspection.
+R4 removes its local application cache, accounts, units, startup links, service data, subscriptions, credentials, Caddy projects, private certificates, monitoring files and nftables rules. It restores the recorded TCP, queue, Fail2ban and logging-service settings it changed. All R4-created static folders under `/home` are deleted, including uploads and sites with previously detached routes. Ownership records, directory identity and private markers are checked. A replaced directory or nested mount stops removal for inspection.
 
 Independent applications, reverse-proxy backends, shared system packages, system audit logs and separately saved backups remain outside R4's scope. Revoke entries on an external Komari panel separately.
 
@@ -373,4 +382,14 @@ With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.p
 
 With Mihomo supplied, the offline checks additionally use curl to transfer the local HTTPS page through each Vision profile. They verify that omitting the required flow on a TCP + ENC client fails. Tested with [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36).
 
-Release dependencies include [Xray 26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22), [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9), [Realm 2.9.6](https://github.com/zhboner/realm/releases/tag/v2.9.6) and [acmez 3.1.7](https://github.com/mholt/acmez/tree/v3.1.7). The ACME helper directory includes the Go and acmez licenses.
+### Build the offline release
+
+The release workstation uses Go, Python 3, curl and GitHub CLI. Rebuild the two helpers with the release Go version (1.27.5 for this release) before packaging. The ACME helper uses [acmez v3.2.0](https://github.com/mholt/acmez/tree/v3.2.0). Build-time dependencies are recorded in its go.mod and go.sum.
+
+```sh
+sh tools/build-acme.sh
+sh tools/build-siteguard.sh
+python3 tools/pack.py --cache dist/cache
+```
+
+The default pack command uses the committed release lock and produces a single .run file under dist. For an intentional update on the release workstation, run `python3 tools/offline_components.py --refresh --cache dist/cache`, review the lock, upstream licenses and compatibility, update the manager version and documentation, then repack. The resolver only accepts official non-prerelease assets with matching GitHub digests. The installer never contacts this resolver.

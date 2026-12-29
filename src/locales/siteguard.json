@@ -43,10 +43,6 @@
     "关闭防护会短暂重启节点服务。",
     "Отключение кратковременно перезапустит службы узла."
   ],
-  "Downloading and verifying the website traffic service.": [
-    "正在下载并校验网站流量防护程序。",
-    "Загрузка и проверка службы защиты сайта."
-  ],
   "Each panel will get its own random entry link after installation.": [
     "安装后会为每个面板单独生成随机入口链接。",
     "Каждая панель получит собственную случайную ссылку."

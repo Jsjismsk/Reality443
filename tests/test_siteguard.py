@@ -4,7 +4,6 @@ import contextlib
 import copy
 import hashlib
 import io
-import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,7 +45,7 @@ class SiteProtection(unittest.TestCase):
         self.mock(m.platform, "machine", return_value="aarch64")
         self.mock(m, "change_protocol")
         self.mock(m, "sync_firewall")
-        self.mock(m, "download", side_effect=self.download)
+        self.mock(m, "bundled_file", side_effect=self.materialize)
         self.mock(m.shield, "binary", return_value=("fake", hashlib.sha256(b"test").hexdigest()))
         self.mock(m.shield, "start", side_effect=self.start)
         self.mock(m, "rc", side_effect=self.rc)
@@ -62,7 +61,7 @@ class SiteProtection(unittest.TestCase):
         self.commands = []
 
     @staticmethod
-    def download(url, digest, dest):
+    def materialize(name, digest, dest):
         dest.write_bytes(b"test")
 
     def start(self):
@@ -243,7 +242,7 @@ class SiteProtection(unittest.TestCase):
         (m.root / "Caddyfile").unlink()
         with self.assertRaisesRegex(RuntimeError, "main website"):
             m.shield.reconfigure(self.entries)
-        m.download.assert_not_called()
+        m.bundled_file.assert_not_called()
 
     def test_no_state_does_not_claim_a_foreign_action_or_directory(self):
         m.security_dir()
@@ -259,7 +258,7 @@ class SiteProtection(unittest.TestCase):
             m.shield.uninstall_check()
         with self.assertRaises(RuntimeError):
             m.shield.reconfigure(self.entries)
-        m.download.assert_not_called()
+        m.bundled_file.assert_not_called()
 
     def test_ban_action_preserves_expiry_and_has_no_unrelated_firewall_effect(self):
         self.running.add("fail2ban")

@@ -1,6 +1,7 @@
 """Panel installation, pairing and terminal privacy. All fixtures are local."""
 
 import contextlib
+import urllib.request
 import hashlib
 import io
 import json
@@ -9,7 +10,6 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-import urllib.error
 
 from src import manager as m
 from src import panels
@@ -40,49 +40,23 @@ class Panels(unittest.TestCase):
         self.mock(m, "sub", side_effect=AssertionError("unexpected subprocess"))
         self.mock(m, "rc", return_value=0)
         self.mock(m.platform, "machine", return_value="aarch64")
-        self.api = self.mock(m.urllib.request, "urlopen", side_effect=AssertionError("unexpected network request"))
+        self.api = self.mock(urllib.request, "urlopen", side_effect=AssertionError("unexpected network request"))
 
-    @staticmethod
-    def response(key, version, arch, digest, **extra):
-        repo = panels.PANEL_BINARIES[key][0]
-        name = f"{key}-linux-{arch}"
-        asset = dict(name=name, state="uploaded", digest="sha256:" + digest,
-                     browser_download_url=f"https://github.com/{repo}/releases/download/{version}/{name}")
-        data = dict(tag_name=version, assets=[asset], prerelease=False, draft=False)
-        data.update(extra)
-        response = io.BytesIO(json.dumps(data).encode())
-        response.url = f"https://api.github.com/repos/{repo}/releases/latest"
-        return response
+    def test_pinned_releases_for_both_architectures_ignore_online_metadata(self):
+        for machine,arch in (("x86_64","amd64"),("aarch64","arm64")):
+            m.platform.machine.return_value=machine
+            for app in ("mmw","komari","komari-agent"):
+                tag,checksum,local_key=m.apps.release(app)
+                self.assertEqual(tag,m.COMPONENTS[app]["version"])
+                self.assertEqual(checksum,m.COMPONENTS[app]["builds"][arch]["programs"][app]["sha256"])
+                self.assertEqual(local_key,app)
+        self.api.assert_not_called()
 
-    def test_official_release_choices_for_both_architectures(self):
-        for machine, arch in (("x86_64", "amd64"), ("aarch64", "arm64")):
-            m.platform.machine.return_value = machine
-            for app, (repo, version, digests) in panels.PANEL_BINARIES.items():
-                self.api.side_effect = [self.response(app, version, arch, digests[arch])]
-                tag, checksum, url = m.apps.release(app)
-                self.assertEqual(tag, version)
-                self.assertEqual(checksum, digests[arch])
-                self.assertEqual(url, f"https://github.com/{repo}/releases/download/{version}/{app}-linux-{arch}")
-        self.api.side_effect = [self.response("mmw", "v3.2.1", "arm64", "b" * 64)]
-        self.assertEqual(m.apps.release("mmw")[:2], ("v3.2.1", "b" * 64))
-
-    def test_no_silent_fallback_after_metadata_or_integrity_failure(self):
-        bad = [
-            self.response("mmw", "v0.10.1", "arm64", "b" * 64),
-            self.response("mmw", "v0.5.2", "arm64", "a" * 64),
-            self.response("mmw", "v3.2.1", "arm64", "a" * 64, prerelease=True),
-            self.response("mmw", "v3.2.1", "amd64", "a" * 64),
-            self.response("mmw", "beta/xyz", "arm64", "a" * 64),
-            self.response("mmw", "v3.2.1", "arm64", ""),
-            self.response("mmw", "v2.0.0", "arm64", "a" * 64, assets=[]),
-        ]
-        for response in bad:
-            self.api.side_effect = [response]
-            with self.assertRaisesRegex(RuntimeError, "digest"):
-                m.apps.release("mmw")
-        self.api.side_effect = urllib.error.URLError("offline")
-        self.assertEqual(m.apps.release("mmw")[0], "v0.10.1")
-        self.assertIn("verified build", self.out.getvalue())
+    def test_unknown_architecture_is_rejected_without_api(self):
+        m.platform.machine.return_value="mips"
+        with self.assertRaises(RuntimeError):
+            m.apps.release("mmw")
+        self.api.assert_not_called()
 
     def test_panel_domains_are_valid_distinct_names_and_retry_one_field(self):
         for pair in (dict(SITES, mmw="www.example.org"), dict(SITES, komari=SITES["mmw"])):
@@ -98,7 +72,7 @@ class Panels(unittest.TestCase):
     def stage(self):
         def fake_download(url, digest, path):
             path.write_bytes(b"fixture")
-        self.mock(m, "download", side_effect=fake_download)
+        self.mock(m, "bundled_file", side_effect=fake_download)
         self.mock(m.apps, "release", return_value=("1.7.0", hashlib.sha256(b"fixture").hexdigest(), "url"))
         self.mock(m, "manual_ports", return_value={("TCP", 22000)})
         candidates = self.mock(m, "random_high_port", side_effect=[23456, 23457])
@@ -241,7 +215,7 @@ class Panels(unittest.TestCase):
 
     def test_error_output_does_not_disclose_node_token(self):
         target = ("https://status.example.org", TOKEN)
-        self.mock(m, "download", side_effect=lambda u, s, f: f.write_bytes(b"fixture"))
+        self.mock(m, "bundled_file", side_effect=lambda u, s, f: f.write_bytes(b"fixture"))
         self.mock(m.apps, "release", return_value=("1.7.0", hashlib.sha256(b"fixture").hexdigest(), "url"))
         state = m.apps.stage(self.node, "monitor", target=target)
         self.assertNotIn(TOKEN, json.dumps(state) + self.out.getvalue())
@@ -256,7 +230,7 @@ class Panels(unittest.TestCase):
             m.apps.check_binary("monitor", "komari-agent", state["komari-agent"])
 
     def agent_fixture(self, control=False):
-        self.mock(m, "download", side_effect=lambda u, s, f: f.write_bytes(b"fixture"))
+        self.mock(m, "bundled_file", side_effect=lambda u, s, f: f.write_bytes(b"fixture"))
         self.mock(m.apps, "release", return_value=("1.7.0", hashlib.sha256(b"fixture").hexdigest(), "url"))
         self.mock(m, "feed", return_value=None)
         self.mock(m.system, "enabled", return_value=True)

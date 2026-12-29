@@ -430,7 +430,7 @@ class Profiles(unittest.TestCase):
         self.assertIn("udp dport { " + ", ".join(map(str, expected_udp)) + " }", text)
         self.assertNotIn("flush ruleset", text)
         self.assertNotIn("18443", text)
-        self.assertIn("ipv6-icmp", text)
+        self.assertIn("meta l4proto { 1, 58 } accept", text)
         self.assertNotIn("443", m.ruleset({2222}, None))
 
     def test_realm_routes(self):

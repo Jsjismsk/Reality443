@@ -1,0 +1,56 @@
+# Reality443 v1.12.0 软件清单
+
+## 上传一个文件
+
+下载 [Reality443-v1.12.0-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/Reality443-v1.12.0-offline.run)，上传到服务器后，在文件所在目录用 root 执行。安装包同时包含 x86_64 与 ARM64，自动选择本机版本。
+
+```sh
+sh Reality443-v1.12.0-offline.run
+```
+
+默认安装管理器和应用缓存，然后在交互终端打开菜单。只需这一个文件。无需提前解压、赋予执行权限或另传 install.sh。建议先将文件的 SHA-256 与[发布校验清单](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/SHA256SUMS)核对，包内校验用于发现文件损坏。
+
+## 本版固定应用
+
+| 上游版本与源码 | 包内程序 | 何时使用 |
+|---|---|---|
+| [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/tree/v26.12.22) | xray | 代理节点与协议自检 |
+| [Caddy v2.11.9](https://github.com/caddyserver/caddy/tree/v2.11.9) | caddy | 网站、HTTPS、面板反代、静态项目及反向代理 |
+| [Shadowsocks Rust v1.25.0](https://github.com/shadowsocks/shadowsocks-rust/tree/v1.25.0) | ssserver、sslocal | SS2022 监听和 SS 落地 |
+| [Realm v2.9.6](https://github.com/zhboner/realm/tree/v2.9.6) | realm | TCP 和 UDP 中转 |
+| [妙妙屋 v0.10.1](https://github.com/iluobei/miaomiaowu/tree/v0.10.1) | mmw | 主节点订阅面板 |
+| [Komari 1.7.1](https://github.com/komari-monitor/komari/tree/1.7.1) | komari | 主节点监控面板 |
+| [Komari Agent 1.7.10](https://github.com/komari-monitor/komari-agent/tree/1.7.10) | komari-agent | 主机与从节点监控 |
+
+这 7 个项目使用上游稳定发布的原始可执行文件。构建时核对官方资产的 SHA-256，提取后再锁定每个程序的大小和校验值。服务器安装、启用可选功能和更新均使用本地文件，不访问 GitHub 查版本。应用本身的独立更新按钮和联网行为由各应用控制。
+
+另含 R4 自有的证书恢复工具 r4-acme 与网站流量防护工具 r4-siteguard。它们是随 R4 构建的应用程序，不包含任何服务器证书、私钥或用户配置。证书工具使用 [acmez v3.2.0](https://github.com/mholt/acmez/tree/v3.2.0)，本版使用 Go 1.27.5 编译，相关 Go 依赖版本在 [go.mod](../tools/acme-recovery/go.mod) 和 [go.sum](../tools/acme-recovery/go.sum) 中。内置网站仍附带本地字体、图片与域名后缀规则。域名后缀规则来自 [Public Suffix List](https://publicsuffix.org/list/)，字体使用 DM Sans 与 Newsreader，图片出处随网站列出。Mihomo 只用于开发验证，不在服务器上部署。
+
+[锁定清单](../src/components.json) 包含两个架构的原始文件名、上游发布文件摘要和程序摘要。安装后可用 `r4 software --all` 查看。本地清单位于 `/opt/r4-offline/components.json`，许可说明位于 `/opt/r4-offline/licenses/`。上表各链接指向对应版本的公开源码。
+
+## 宿主机提供的能力
+
+| 系统 | 基本环境 | 按功能需要 |
+|---|---|---|
+| Debian | systemd、Python 3.9 及以上、标准命令、系统 CA 信任库、passwd | iproute2、nftables、可用文本编辑器、OpenSSH、Fail2ban 和 python3-systemd |
+| Alpine Linux | OpenRC、Python 3.9 及以上、BusyBox、系统 CA 信任库、libcap-setcap | iproute2、iproute2-ss、iproute2-tc、nftables、OpenSSH、Fail2ban、fail2ban-openrc、GNU grep、系统日志服务 |
+
+不打包内核、Python、证书库、操作系统软件包或软件源，不执行 apt、apk 或远程安装脚本。可用 `sh Reality443-v1.12.0-offline.run --check` 查看宿主环境。缺少必要条件时请先通过系统自己的方式准备。可选依赖只影响对应的功能。
+
+离线范围是软件分发与安装。节点启动时核对程序归属和实际监听端口。域名解析、正式证书签发和续期、外部 REALITY 目标、远端落地、主从注册及 `r4 check` 公网测试仍需相应网络连接。安装包不会伪造证书或把本地测试当成公网验证。
+
+## 检查与更新
+
+| 命令 | 作用 |
+|---|---|
+| `sh Reality443-v1.12.0-offline.run --list` | 安装前显示固定版本。 |
+| `sh Reality443-v1.12.0-offline.run --verify` | 检查两个架构的归档，仅读取。 |
+| `sh Reality443-v1.12.0-offline.run --menu-only` | 安装管理器和应用缓存，不打开菜单。 |
+| `r4 software` | 对比包内版本与当前部署版本。 |
+| `r4 software --all` | 另列宿主工具状态。 |
+| `r4 software --verify --json` | 复核本机缓存并输出机器可读清单。 |
+| `r4 update` | 从本机缓存更新已经部署且版本不同的应用。 |
+
+下次更新时，上传新版本的完整 .run 文件。执行 `sh 新版本文件名.run --upgrade` 可以同时更新管理器、应用缓存和已部署的组件。也可先运行新包的 `--menu-only`，再在主菜单按 **E → 3** 应用组件更新。相同程序不会重启，未部署的面板和服务不会被额外启用。
+
+更新会短暂重启相关服务。请从独立 SSH 会话操作，升级前将关键数据备份到脚本目录之外。变更面板程序时先停止对应服务并临时备份工作目录。校验或启动失败会尝试恢复先前的程序、面板数据和运行状态。恢复结果无法确认时会保留私有备份并报告位置。卸载会删除 R4 的应用缓存，保留系统软件和自行上传的安装包。

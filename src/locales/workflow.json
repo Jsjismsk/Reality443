@@ -41,7 +41,6 @@
   "Compare the HTTPS subscription with the local file": ["比对 HTTPS 订阅和本地文件", "Сверка подписки HTTPS с локальным файлом"],
   "DNS lookup failed. Check the domain, A/AAAA records and local resolver.": ["DNS 查询失败。请检查域名、A/AAAA 记录和本机解析服务。", "Ошибка DNS. Проверьте домен, записи A/AAAA и локальный DNS."],
   "Check the host, ports and service accounts": ["检查系统、端口与服务账号", "Проверка системы, портов и учётных записей служб"],
-  "Download and verify service binaries": ["下载并校验服务程序", "Загрузка и проверка программ"],
   "Build and validate node files": ["生成并校验节点配置", "Создание и проверка конфигурации узла"],
   "Install files, permissions and services": ["安装文件，设置权限并注册服务", "Установка файлов, прав доступа и служб"],
   "Start services and test the node": ["启动服务并验证节点", "Запуск служб и проверка узла"],

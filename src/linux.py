@@ -137,94 +137,44 @@ class Linux:
             name,
         ]
 
-    def package_commands(self, feature):
-        if self.id == "alpine":
-            pkgs = {
-                "caps": ["libcap-setcap"],
-                "tc": ["iproute2-tc"],
-                "guard": ["nftables", "iproute2-ss"],
-                # Fail2ban's nftables action uses grep -P when removing a
-                # jail. BusyBox grep cannot safely clean up shared tables.
-                "ban": ["fail2ban", "fail2ban-openrc", "nftables", "grep"],
-            }[feature]
-            # The Fail2ban OpenRC unit requires a logger provider. Minimal
-            # Alpine images may only include the BusyBox executable.
-            if feature == "ban" and not Path("/dev/log").exists() and not any(
-                    self.exists(name) for name in ("syslog", "rsyslog", "syslog-ng", "socklog")):
-                pkgs.append("busybox-openrc")
-            return [["apk", "add", "--no-cache", *pkgs]]
-        if self.deb:
-            pkgs = {
-                "caps": ["libcap2-bin"],
-                "tc": ["iproute2"],
-                "guard": ["nftables", "iproute2"],
-                "ban": ["fail2ban", "python3-systemd", "nftables"],
-            }[feature]
-            return [
-                ["apt-get", "update"],
-                ["apt-get", "install", "-y", "--no-install-recommends", *pkgs],
-            ]
-        if self.rpm:
-            pkgs = {
-                "epel": ["epel-release"],
-                "caps": ["libcap"],
-                "tc": ["iproute-tc"],
-                "guard": ["nftables"],
-                "ban": [
-                    "fail2ban-server",
-                    "fail2ban-systemd",
-                    "nftables",
-                    "python3-systemd",
-                ],
-            }[feature]
-            return [["dnf", "install", "-y", *pkgs]]
-        raise RuntimeError(self.translate("Unsupported package manager."))
+    def host_tools(self):
+        programs = ["python3", "ip", "tc", "ss", "nft", "sshd", "fail2ban-client"]
+        programs.extend(["systemctl", "groupadd", "useradd"] if self.systemd
+                        else ["rc-service", "rc-update", "setcap", "addgroup", "adduser"])
+        return {name: bool(shutil.which(name)) for name in programs}
 
-    def install(self, feature):
-        commands = self.package_commands(feature)
-        label = {
-            "epel": "EPEL repository support",
-            "caps": "port binding tools",
-            "tc": "traffic control tools",
-            "guard": "nftables",
-            "ban": "Fail2ban and nftables",
+    def check_tools(self, feature):
+        """Check only. Host package managers are never invoked by R4."""
+        if self.id not in ("debian","alpine"):
+            raise RuntimeError(self.translate("Unsupported distribution. Check /etc/os-release."))
+        names = {"caps":["setcap"], "tc":["ip","tc"], "guard":["nft","ss"],
+                 "ban":["fail2ban-client","nft","ss"]}[feature]
+        missing = [name for name in names if not shutil.which(name)]
+        packages = {
+            "caps":"libcap2-bin" if self.systemd else "libcap-setcap",
+            "tc":"iproute2" if self.systemd else "iproute2 iproute2-tc",
+            "guard":"nftables iproute2" if self.systemd else "nftables iproute2-ss",
+            "ban":("fail2ban python3-systemd nftables iproute2" if self.systemd else
+                   "fail2ban fail2ban-openrc nftables iproute2-ss grep"),
         }[feature]
-        tr = self.translate
-        manager = commands[0][0]
-        message = tr("Installing {label} with {manager}...")
-        print("  " + message.format(label=tr(label), manager=manager), flush=True)
-        env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-        for command in commands:
-            # Repository and proxy URLs in package logs can contain credentials.
-            try:
-                code = subprocess.run(
-                    command,
-                    env=env,
-                    timeout=420,
-                    capture_output=True,
-                    stdin=subprocess.DEVNULL,
-                ).returncode
-            except subprocess.TimeoutExpired:
-                raise RuntimeError(
-                    tr("{manager} timed out. Check repository access.").format(manager=manager)
-                ) from None
-            except OSError:
-                raise RuntimeError(tr("Could not run {manager}.").format(manager=manager)) from None
-            if code == -9:
-                raise RuntimeError(
-                    tr("The system stopped {manager}. Check available memory and system logs.").format(manager=manager)
-                )
-            if code:
-                hint = (
-                    "Check the EPEL repository."
-                    if feature == "ban" and self.rpm
-                    else "Check your package repositories."
-                )
-                raise RuntimeError(
-                    tr("{manager} exited with code {code}. {hint}").format(
-                        manager=manager, code=code, hint=tr(hint)
-                    )
-                )
+        if feature=="ban":
+            if not self.exists("fail2ban"):
+                missing.append("fail2ban")
+            if self.systemd and not missing and subprocess.run(
+                ["/usr/bin/python3","-I","-c","import systemd.journal"],capture_output=True,timeout=5
+            ).returncode:
+                missing.append("python3-systemd")
+            if not self.systemd and subprocess.run(
+                ["grep","-P","r4"],input=b"r4\n",capture_output=True,timeout=5
+            ).returncode:
+                missing.append("grep")
+            if not self.systemd and not Path("/dev/log").exists() and not any(
+                    self.exists(name) for name in ("syslog","rsyslog","syslog-ng","socklog")):
+                missing.append("syslog")
+                packages += " busybox-openrc"
+        if missing:
+            hint = self.translate("Missing host dependencies · {tools}. Prepare them first · {packages}")
+            raise RuntimeError(hint.format(tools=", ".join(missing), packages=packages))
 
     @staticmethod
     def process(name, exe, args, user, need_web=True, *, low_port=False):

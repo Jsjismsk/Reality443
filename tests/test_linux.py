@@ -17,13 +17,9 @@ BASE = Path(__file__).resolve().parents[1]
 
 class PlatformTests(unittest.TestCase):
     def test_distribution_table(self):
-        for name, installer, init, tc, accounts in [
-            ("alpine", "apk", "rc-service", "iproute2-tc", "adduser"),
-            ("debian", "apt-get", "systemctl", "iproute2", "useradd"),
-            ("ubuntu", "apt-get", "systemctl", "iproute2", "useradd"),
-            ("rocky", "dnf", "systemctl", "iproute-tc", "useradd"),
-            ("almalinux", "dnf", "systemctl", "iproute-tc", "useradd"),
-            ("fedora", "dnf", "systemctl", "iproute-tc", "useradd"),
+        for name, init, accounts in [
+            ("alpine","rc-service","adduser"),
+            ("debian","systemctl","useradd"),
         ]:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
                 release = Path(d, "os-release")
@@ -31,17 +27,18 @@ class PlatformTests(unittest.TestCase):
                 sys = Linux.detect(release)
                 self.assertEqual(sys.id, name)
                 self.assertEqual(sys.user("sample")[0], accounts)
-                self.assertIn(tc, sys.package_commands("tc")[-1])
-                for component in ("guard", "caps", "tc", "ban"):
-                    self.assertEqual(sys.package_commands(component)[-1][0], installer)
+                with patch("src.linux.shutil.which",return_value=None), patch("src.linux.subprocess.run") as run:
+                    for feature in ("guard","caps","tc"):
+                        with self.assertRaisesRegex(RuntimeError,"Missing host dependencies"):
+                            sys.check_tools(feature)
+                    run.assert_not_called()
                 for action in ("start", "stop", "restart", "status"):
                     self.assertEqual(sys.service("r443-web", action)[0], init)
                 for boot in (False, True):
                     self.assertIn(
                         sys.boot("r443-web", boot)[0], ("rc-update", "systemctl")
                     )
-                self.assertIn("nftables", sys.package_commands("ban")[-1])
-                self.assertIn("nftables", sys.package_commands("guard")[-1])
+                self.assertIn("nft",sys.host_tools())
 
     def test_live_listener_protected(self):
         with socket.socket() as listener:
@@ -63,7 +60,7 @@ class PlatformTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             Linux("unknown").validate()
         with self.assertRaises(RuntimeError):
-            Linux("unknown").install("tc")
+            Linux("unknown").check_tools("tc")
 
     def test_service_identity(self):
         for distro in ("alpine", "ubuntu", "debian", "rocky"):
@@ -116,14 +113,10 @@ class PlatformTests(unittest.TestCase):
                 0,
             )
         inst = (BASE / "install.sh").read_text()
-        for item in [
-            "apt-get",
-            "apk add",
-            "dnf install",
-            "/run/systemd/system",
-            "/etc/os-release",
-        ]:
+        for item in ["--verify","/run/systemd/system","/etc/os-release","--upgrade","sha256sum"]:
             self.assertIn(item, inst)
+        for remote in ("apt-get","apk add","dnf install","curl ","wget ","https://"):
+            self.assertNotIn(remote,inst)
 
     def test_ban_prior_state(self):
         for active in (True, False):

@@ -18,17 +18,15 @@ import socket
 import ssl
 import subprocess as sp
 import sys
-import tarfile
 import tempfile
 import time
 import urllib.parse
-import urllib.request
 import uuid
-import zipfile
 from pathlib import Path
 
 if __package__:
     from .linux import Linux
+    from .offline import COMPONENTS, HOST_ARCH, OfflineBundle, offline_programs
     from .network import NetworkTuning
     from .reality import RealityTargets
     from .siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
@@ -39,6 +37,7 @@ if __package__:
     from .terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 else:
     from linux import Linux
+    from offline import COMPONENTS, HOST_ARCH, OfflineBundle, offline_programs
     from network import NetworkTuning
     from reality import RealityTargets
     from siteguard import SITEGUARD_BLOCK, SITEGUARD_UNIT, SiteGuard
@@ -49,7 +48,8 @@ else:
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.11.0"
+VERSION = "1.12.0"
+bundle = OfflineBundle(sys.modules[__name__])
 apps = PanelServices(sys.modules[__name__])
 targets = RealityTargets(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
@@ -1958,51 +1958,18 @@ SITEBLOCK
         check_core(d, xray, cfg)
 
 
-artifacts = {
-    "x86_64": (
-        "64",
-        "70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e",
-        "amd64",
-        "5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb",
-    ),
-    "aarch64": (
-        "arm64-v8a",
-        "8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6",
-        "arm64",
-        "5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165",
-    ),
-}
-
-
-def download(link, expected, output):
-    h = hashlib.sha256()
-    with busy("Receiving and verifying files"), urllib.request.urlopen(link, timeout=45) as r, output.open("xb") as f:
-        require(r.url.startswith("https://"), tr("Unsafe download redirect"))
-        for b in iter(lambda: r.read(262144), b""):
-            h.update(b)
-            f.write(b)
-            require(f.tell() < 180 * 1024 * 1024, tr("Invalid installation package"))
-    require(
-        h.hexdigest() == expected,
-        tr("Package checksum mismatch. Installation stopped."),
-    )
-
-
-# Official static Linux builds and the hashes of the exact extracted binaries.
-SS_VERSION = "1.25.0"
+SS_VERSION = COMPONENTS["shadowsocks"]["version"].lstrip("v")
 SS_RUNTIME = Path(__file__).with_name("ss_runtime.py").read_text()
 SS_RELEASES = {
-    "x86_64": {
-        "archive": "8439bf43c324b0fc273e663d0b1f8926fd8f666cbd1e0fd59b35096f0e778e92",
-        "ssserver": "d63836978a3d2534f0ea1206ca12502b77b965fcfed2958d327353071b6bbf91",
-        "sslocal": "370ee507bc94d05b03cebec6aa72d3bae2335a11a12d5a863a897f70acafe2ae",
-    },
-    "aarch64": {
-        "archive": "2c24915b56a05effdab5898848bacfbcb625bc277b18febafc7a3aa45f87f3b0",
-        "ssserver": "9a836be84d6dbacfe727dd22ea6b3e169b633568bb9e27171e1eba625ae1655f",
-        "sslocal": "25767d90f77346315bdcc5f243138f7e1824e600e9f3006c99af0e866f93498f",
-    },
+    machine: {k: f["sha256"] for k, f in entry["programs"].items()}
+    for machine, architecture in HOST_ARCH.items()
+    for entry in [COMPONENTS["shadowsocks"]["builds"][architecture]]
 }
+
+
+def bundled_file(name, expected, output):
+    require(offline_programs()[name]["sha256"] == expected, tr("Package checksum mismatch. Installation stopped."))
+    bundle.materialize(name, output)
 
 
 def needs_shadowsocks(cs):
@@ -2036,26 +2003,14 @@ def stage_shadowsocks(d, cs):
     binaries = ("ssserver", "sslocal")
     staged = []
     if not all(ss_binary_ok(root / name, pins[name]) for name in binaries):
-        say(tr("Downloading and verifying shadowsocks-rust {version}.").format(version=SS_VERSION))
-        filename = f"shadowsocks-v{SS_VERSION}.{arch}-unknown-linux-musl.tar.xz"
-        with tempfile.TemporaryDirectory(dir=d) as tmp:
-            archive = Path(tmp) / filename
-            download(
-                f"https://github.com/shadowsocks/shadowsocks-rust/releases/download/v{SS_VERSION}/{filename}",
-                pins["archive"], archive,
-            )
-            with tarfile.open(archive, "r:xz") as tar:
-                for name in binaries:
-                    entry = tar.getmember(name)
-                    require(entry.isfile() and 0 < entry.size <= 64 * 1024**2, tr("Invalid installation package"))
-                    binary = d / name
-                    with tar.extractfile(entry) as src, binary.open("xb") as dst:
-                        shutil.copyfileobj(src, dst)
-                    binary.chmod(0o755)
-                    require(ss_binary_ok(binary, pins[name]), tr("Package checksum mismatch. Installation stopped."))
-                    require(sub([binary, "-V"]).strip().split()[-1:] == [SS_VERSION],
-                            tr("Unexpected shadowsocks-rust version."))
-                    staged.append(name)
+        say(tr("Verifying bundled {app} {version}.").format(app="shadowsocks-rust", version=SS_VERSION))
+        for name in binaries:
+            binary = d / name
+            bundled_file(name, pins[name], binary)
+            require(ss_binary_ok(binary, pins[name]), tr("Package checksum mismatch. Installation stopped."))
+            require(sub([binary, "-V"]).strip().split()[-1:] == [SS_VERSION],
+                    tr("Unexpected shadowsocks-rust version."))
+            staged.append(name)
     text(d / "ss_runtime.py", SS_RUNTIME, 0o644)
     if not (d / "xray").exists():
         # Temporary preflight only. The symlink is never installed.
@@ -2079,45 +2034,15 @@ def check_core(d, xray, cfg):
 
 
 def fetch_xray(d):
-    x, xh, _, _ = artifacts[platform.machine()]
-    with tempfile.TemporaryDirectory() as tmp:
-        z = Path(tmp) / "x.zip"
-        say(tr("Downloading and verifying Xray 26.12.22."))
-        download(
-            "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-"
-            + x
-            + ".zip",
-            xh,
-            z,
-        )
-        with (
-            zipfile.ZipFile(z) as a,
-            a.open("xray") as src,
-            (d / "xray").open("xb") as dst,
-        ):
-            shutil.copyfileobj(src, dst)
-    (d / "xray").chmod(0o755)
+    spec = offline_programs()["xray"]
+    say(tr("Verifying bundled {app} {version}.").format(app="Xray",version=spec["version"]))
+    bundled_file("xray", spec["sha256"], d / "xray")
 
 
 def fetch_caddy(d):
-    _, _, c, ch = artifacts[platform.machine()]
-    with tempfile.TemporaryDirectory(dir=d) as tmp:
-        tg = Path(tmp) / "c.tar.gz"
-        say(tr("Downloading and verifying Caddy 2.11.9."))
-        download(
-            "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_"
-            + c
-            + ".tar.gz",
-            ch,
-            tg,
-        )
-        tmp_bin = Path(tmp) / "caddy"
-        with tarfile.open(tg) as a:
-            member = next(m for m in a if m.name in ("caddy", "./caddy") and m.isfile())
-            with a.extractfile(member) as src, tmp_bin.open("xb") as dst:
-                shutil.copyfileobj(src, dst)
-        tmp_bin.chmod(0o755)
-        os.replace(tmp_bin, d / "caddy")
+    spec = offline_programs()["caddy"]
+    say(tr("Verifying bundled {app} {version}.").format(app="Caddy",version=spec["version"]))
+    bundled_file("caddy", spec["sha256"], d / "caddy")
 
 
 def fetch(d, need_web=True):
@@ -2716,6 +2641,68 @@ def outbound(cfg):
     return {"protocol": "vless", "settings": target, "streamSettings": stream}
 
 
+def local_listener_map():
+    """Only count sockets actually held by the local R4 binaries."""
+    programs = {}
+    for name in ("xray", "ssserver", "caddy"):
+        binary = root / name
+        if binary.is_file() and not binary.is_symlink():
+            st = binary.stat()
+            programs[st.st_dev, st.st_ino] = name
+    sockets = {}
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        with contextlib.suppress(OSError):
+            st = (proc / "exe").stat()
+            name = programs.get((st.st_dev, st.st_ino))
+            if not name:
+                continue
+            for fd in (proc / "fd").iterdir():
+                with contextlib.suppress(OSError):
+                    inode = os.readlink(fd)
+                    if inode.startswith("socket:["):
+                        sockets[inode] = name
+    active = set()
+    for transport, state in (("tcp", "0A"), ("udp", "07")):
+        for family in ("", "6"):
+            path = Path("/proc/net") / (transport + family)
+            if not path.is_file():
+                continue
+            with path.open() as table:
+                for line in table:
+                    fields = line.split()
+                    if len(fields) < 10 or fields[3] != state:
+                        continue
+                    name = sockets.get("socket:[" + fields[9] + "]")
+                    if name:
+                        active.add((name, transport, int(fields[1].split(":")[1], 16)))
+    return active
+
+
+def check_local_listeners():
+    # Direct outbound rules intentionally block connections to loopback and
+    # private destinations. Never weaken that policy to manufacture a test.
+    expected = set()
+    for c in clients(root):
+        kind, port = profile(c), int(c["port"])
+        name = {"ss2022":"ssserver", "xhttp":"caddy"}.get(kind, "xray")
+        expected.add((name, "udp" if kind=="hy2" else "tcp", port))
+        if kind=="ss2022" and ss_udp(c):
+            expected.add((name, "udp", port))
+    for inbound in json.loads((root / "xray.json").read_bytes())["inbounds"]:
+        if inbound.get("listen")=="127.0.0.1" and type(inbound.get("port")) is int:
+            expected.add(("xray","tcp",inbound["port"]))
+    for attempt in range(24):
+        missing = expected - local_listener_map()
+        if not missing:
+            ok("Local service listeners verified. Run r4 check to test the public route.")
+            return
+        time.sleep(0.25)
+    raise RuntimeError(tr("Missing local listeners") + " · " +
+                       ", ".join(f"{name} {proto.upper()} {port}" for name,proto,port in sorted(missing)))
+
+
 def check_proxy():
     local = clients(root)
     failures = []
@@ -2868,7 +2855,7 @@ LE_ISSUER = "acme-v02.api.letsencrypt.org-directory"
 
 
 def acme_helper():
-    name = "r4-acme-linux-" + artifacts[platform.machine()][2]
+    name = "r4-acme-linux-" + HOST_ARCH[platform.machine()]
     expected = ACME_HASHES[name]
     target = root / "r4-acme"
     if (
@@ -2877,21 +2864,9 @@ def acme_helper():
         and hashlib.sha256(target.read_bytes()).hexdigest() == expected
     ):
         return target
-    local = Path(__file__).resolve().parent / name
     with tempfile.TemporaryDirectory(dir=root) as td:
         tmp = Path(td) / name
-        if (
-            local.is_file()
-            and hashlib.sha256(local.read_bytes()).hexdigest() == expected
-        ):
-            shutil.copyfile(local, tmp)
-        else:
-            say(tr("Downloading and verifying the R4 certificate helper."))
-            download(
-                f"https://github.com/Jsjismsk/Reality443/releases/download/v{VERSION}/{name}",
-                expected,
-                tmp,
-            )
+        bundled_file("r4-acme",expected,tmp)
         tmp.chmod(0o755)
         os.replace(tmp, target)
     system.restore_labels(target)
@@ -3073,7 +3048,7 @@ def resume_node(*, from_relay=False):
         apps.auto_monitor()
 
 
-def gates(domain):
+def gates(domain, *, activation=False):
     has_web = web_enabled(root)
     has_feed = bool(feed(root))
     total = 2 + int(has_web) + int(has_feed)
@@ -3087,12 +3062,16 @@ def gates(domain):
                 waitweb(domain, port, 6)
                 check_h2(domain, port)
             apps.check_panels()
-    with phase(2 + int(has_web), total, "Test each proxy and configured exit"):
+    with phase(2 + int(has_web), total,
+               "Verify local service listeners" if activation else "Test each proxy and configured exit"):
         for c in clients(root):
             if c.get(targets.external):
                 targets.check_fallback(c)
                 ok(tr("Browser TLS fallback verified on TCP {port}.").format(port=c["port"]))
-        check_proxy()
+        if activation:
+            check_local_listeners()
+        else:
+            check_proxy()
     if has_feed:
         with phase(total, total, "Compare the HTTPS subscription with the local file"):
             verify_feed(root)
@@ -3131,14 +3110,14 @@ def launch():
         )
     apps.start_agent()
     time.sleep(0.6)
-    gates(domain)
+    gates(domain, activation=True)
     for name in node_units(root):
         if not system.enabled(name):
             sub(system.boot(name, True))
     ok(
-        tr("Certificate, website and active protocols verified.")
+        tr("Certificate, website and local listeners verified.")
         if has_web
-        else tr("Active protocols verified.")
+        else tr("Local services are ready.")
     )
 
 
@@ -3185,7 +3164,7 @@ def install(
     with phase(1, 5, "Check the host, ports and service accounts"):
         system.validate()
         require(
-            platform.machine() in artifacts,
+            platform.machine() in HOST_ARCH,
             tr("Supported architectures are x86_64 and aarch64."),
         )
         require(
@@ -3214,8 +3193,10 @@ def install(
         if primary:
             apps.check_available("panels")
             apps.check_domains(domain, panel_domains)
-        if not system.systemd and not shutil.which("setcap"):
-            system.install("caps")
+        if (can_manage_nftables() and not (guard / "disabled").exists()) or hop_range:
+            system.check_tools("guard")
+        if not system.systemd and (need_web or port < 1024) and not shutil.which("setcap"):
+            system.check_tools("caps")
         if not root.parent.exists():
             root.parent.mkdir()
             root.parent.chmod(0o755)
@@ -3224,7 +3205,7 @@ def install(
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         d = Path(tmp) / "service"
         d.mkdir()
-        with phase(2, 5, "Download and verify service binaries"):
+        with phase(2, 5, "Unpack and verify local applications"):
             fetch(d, need_web=need_web)
             config = apps.stage(d, "panels", domains=panel_domains, exclude={port}) if primary else {}
         with phase(3, 5, "Build and validate node files"):
@@ -6440,9 +6421,10 @@ def ruleset(ssh, cs, forward=None, web=None, manual=(), *, scoped=False, private
         "  type filter hook input priority 0; policy " + ("accept" if scoped else "drop") + ";",
         '  iifname "lo" accept',
         "  ct state established,related accept",
-        "  meta l4proto { icmp, ipv6-icmp } accept",
-        "  ip protocol udp udp sport 67 udp dport 68 accept",
-        "  ip6 nexthdr udp udp sport 547 udp dport 546 accept",
+        # Minimal Debian images may not have netbase's /etc/protocols.
+        "  meta l4proto { 1, 58 } accept",
+        "  ip protocol 17 udp sport 67 udp dport 68 accept",
+        "  ip6 nexthdr 17 udp sport 547 udp dport 546 accept",
         "  ct state invalid drop",
         *blocked,
     ]
@@ -6808,7 +6790,7 @@ def sync_hy2_hop():
     )
     require(has_file or not os.path.lexists(hf), tr("Refusing to overwrite ") + hf.name)
     if not shutil.which("nft"):
-        system.install("guard")
+        system.check_tools("guard")
     if not has_unit and not has_file:
         require(
             "table inet r4_hy2_hop" not in sub(["nft", "list", "tables"]).splitlines(),
@@ -7141,7 +7123,7 @@ def install_guard(*, scoped):
         field("SSH · TCP", ", ".join(map(str, sorted(ssh))))
     with phase(2, 2, "Apply and save the firewall rules"):
         if not shutil.which("nft") or not shutil.which("ss"):
-            system.install("guard")
+            system.check_tools("guard")
             ssh = detect_ssh_ports(system.systemd) if scoped else ssh_ports()
             new = manual_exceptions(old, ssh, inputs)
             data = ruleset(ssh, *inputs, manual=new, scoped=scoped, private=private_ports(inputs))
@@ -7410,17 +7392,14 @@ def protect(allowlist=None):
             "running": existing and rc("fail2ban", "status", True) == 0,
             "installed": existing,
         }
-        if (system.id in ("rocky", "almalinux", "centos") and not existing
-                and sp.run(["rpm", "-q", "epel-release"], capture_output=True).returncode):
-            system.install("epel")
-        system.install("ban")
+        system.check_tools("ban")
         system.reload()
     else:
         state = dict(previous)
         if system.id == "alpine" and sp.run(
             ["grep", "-P", "r4"], input=b"r4\n", capture_output=True, timeout=5
         ).returncode:
-            system.install("ban")
+            system.check_tools("ban")
     # Configure the distro SSH jail in a reversible drop-in. A second copy
     # would still ban allowlisted users under the distribution's defaults.
     state["section"] = "sshd"
@@ -7721,10 +7700,6 @@ def security_menu():
             firewall_status()
 
 
-REALM_HASH = {
-    "x86_64": "b1cc335547bea8bb2a88178bef12ec7f2363e36200e7ea1d4e1e67627929bf65",
-    "aarch64": "f4c0318dd86854da483dcb7645b4f39cae2cc3f91c688fef969d53220b949488",
-}
 RELAY_INIT = """#!/sbin/openrc-run
 # R4 relay
 command="/opt/r4-relay/realm"
@@ -7844,29 +7819,18 @@ def provision_relay():
         return
     arch = platform.machine()
     require(
-        arch in REALM_HASH and not system.exists("r4-relay"),
+        arch in HOST_ARCH and not system.exists("r4-relay"),
         tr("Unsupported architecture or conflicting service."),
     )
     setupuser("r4relay")
     if not system.systemd and not shutil.which("setcap"):
-        system.install("caps")
+        system.check_tools("caps")
     if not relay.parent.exists():
         relay.parent.mkdir()
         relay.parent.chmod(0o755)
     with tempfile.TemporaryDirectory(dir=relay.parent) as tmp:
         d = Path(tmp)
-        download(
-            "https://github.com/zhboner/realm/releases/download/v2.9.6/realm-"
-            + arch
-            + "-unknown-linux-musl.tar.gz",
-            REALM_HASH[arch],
-            d / "realm.tar.gz",
-        )
-        with tarfile.open(d / "realm.tar.gz") as a:
-            member = next(m for m in a if m.isfile() and Path(m.name).name == "realm")
-            with a.extractfile(member) as f, (d / "realm").open("xb") as out:
-                shutil.copyfileobj(f, out)
-        (d / "realm").chmod(0o755)
+        bundled_file("realm", offline_programs(arch)["realm"]["sha256"], d / "realm")
         sub([d / "realm", "-v"])
         sub(system.group("r4relay"))
         made_user = made_dir = made_unit = False
@@ -8287,7 +8251,7 @@ def _check_uninstall():
 def removal_inventory(installed_units, folders):
     """Record what must disappear before removing the management command."""
     services = set(installed_units)
-    paths = {root, guard, relay, projects.base, *folders, *tuner().removal_paths()}
+    paths = {root, guard, relay, projects.base, *folders, *tuner().removal_paths(), *bundle.removal_paths()}
     tables = set()
     if node_ready():
         for group in ("panels", "monitor"):
@@ -8449,6 +8413,7 @@ def _remove_installation(installed_units, inventory):
             remove_user("r4relay")
         system.reload()
     with phase(4, 4, "Verify service files, startup links and firewall cleanup"):
+        bundle.remove()
         verify_removal(*inventory)
         alias = Path("/usr/local/bin/r4")
         target = Path("/usr/local/bin/r443")
@@ -8469,7 +8434,8 @@ def _remove_installation(installed_units, inventory):
         if (
             boot.is_file()
             and not boot.is_symlink()
-            and boot.read_bytes().startswith(b"#!/bin/sh\n# Reality443 | ")
+            and boot.stat().st_size < 65536
+            and boot.read_bytes().startswith(b"#!/bin/sh\n# Reality443 | Linux\n")
         ):
             boot.unlink()
         if (
@@ -8735,6 +8701,7 @@ def main_choices():
     if not node_ready() or front_active():
         sections["M"] = "System"
     entries["M"] = ("misc", "Miscellaneous · Caddy projects")
+    entries["E"] = ("software", "Offline software and updates")
     entries["F"] = ("security", "Firewall, Fail2ban and website limits")
     if "2" not in entries or entries["2"][0] != "help":
         entries["H"] = ("help", "Requirements and commands")
@@ -8807,6 +8774,7 @@ def node_menu(entries, sections, subtitle):
         "network": "Network tuning", "stop": "Stop node", "peers": "Subscriptions",
         "panels": "Panels and Agent", "links": "Copy full links", "status": "Node overview",
         "domain": "Change address", "site": "Website", "link-ip": "XHTTP IPv4 test",
+        "software": "Offline software",
         "refresh": "Rebuild and restart", "relay": "Realm relay", "security": "Security",
         "help": "Help", "lang": "Language", "uninstall": "Uninstall", "quit": "Exit",
         "misc": "Miscellaneous",
@@ -8857,6 +8825,9 @@ def menu():
                 return
             if name == "lang":
                 set_language()
+                continue
+            if name == "software":
+                bundle.menu()
                 continue
             if name == "network":
                 option = network_menu()
@@ -8911,6 +8882,9 @@ def help_text():
             ("r4 security", tr("Firewall, Fail2ban and website limits")),
             ("r4 web-guard", "Website traffic protection"),
             ("r4 misc", "Miscellaneous · Caddy projects"),
+            ("r4 software [--all] [--json]", "Offline software"),
+            ("r4 software --verify", "Verify local files"),
+            ("r4 update", "Update installed components from this bundle"),
             ("r4 uninstall", tr("Uninstall")),
             ("r4 install", tr("Setup wizard")),
             ("r4 panels", "Panels, links and monitoring"),
@@ -8999,6 +8973,17 @@ def main(args):
         if not tuner().run(options, boot=name == "tune-boot"):
             raise SystemExit(1)
         return
+    if name == "_install-bundle":
+        require(len(args) in (2,3) and (len(args)==2 or args[2]=="--upgrade"),tr("Run r4 help to see commands."))
+        with locked():
+            return bundle.activate(Path(args[1]),upgrade=len(args)==3)
+    if name == "software":
+        require(set(args[1:]) <= {"--all","--json","--verify"},tr("Run r4 help to see commands."))
+        return bundle.inventory(all_packages="--all" in args, as_json="--json" in args,verify="--verify" in args)
+    if name == "update":
+        require(len(args)==1,tr("Run r4 help to see commands."))
+        with locked():
+            return bundle.upgrade()
     if name == "generate" and len(args) == 5:
         domain = host(args[1])
         d = Path(args[2]).resolve()

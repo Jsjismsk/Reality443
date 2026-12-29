@@ -7,7 +7,6 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import platform
 import pwd
 import re
 import secrets
@@ -15,31 +14,13 @@ import shutil
 import socket
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 
 
 MONITOR_RUNTIME = Path(__file__).with_name("monitor_runtime.py").read_text()
 LOCAL_ENROLLMENT = Path(__file__).with_name("komari_local.py").read_text()
 SETUP_PENDING = "Waiting for Komari setup"
-# A release lookup is made only at install time. A pinned, verified build
-# remains available if anonymous GitHub API access is rate-limited.
-PANEL_BINARIES = {
-    "mmw": ("iluobei/miaomiaowu", "v0.10.1", {
-        "amd64": "363096f7acea908634c1e0d65ce04f65538dd4a7d222b774ce4ff07671d6deeb",
-        "arm64": "c37f11fe9425644ef24d36b1e8f6f3add40b86bdcfce808f05f9e461c87feff7",
-    }),
-    "komari": ("komari-monitor/komari", "1.7.0", {
-        "amd64": "86d29588d92c0346caf2cdc90c325f4912d18d6813a5a39109769b3850bf1a4d",
-        "arm64": "adf7f25aa5c4a0d5cc35902ecfdf56bcfc472e741672942a2ed5da0241899ee8",
-    }),
-    "komari-agent": ("komari-monitor/komari-agent", "1.7.0", {
-        "amd64": "e30eb797f02c5850b6ba04d792e405ce5fb4ba12a8b0fb3d8bae7b71ed982187",
-        "arm64": "82f385e36b60916c3c480ae589cee5e72d9415b8772ff43cf29e5a73a02ca046",
-    }),
-}
 PANEL_LABEL = {"mmw": "Miaomiaowu", "komari": "Komari", "komari-agent": "Komari Agent"}
 PANEL_USER = {"mmw": "r443mmw", "komari": "r443kom", "komari-agent": "r443mon"}
 PANEL_GROUPS = {"panels": ("mmw", "komari"), "monitor": ("komari-agent",)}
@@ -50,8 +31,8 @@ MONITOR_INVALID = "Enter the HTTPS Komari address or a complete R4 pairing link.
 TOKEN_INVALID = "Use the node token from Komari, not the administrator password."
 
 
-class LocalAgentDownloadError(RuntimeError):
-    """A recoverable download failure before local enrollment."""
+class LocalAgentFileError(RuntimeError):
+    """A recoverable local file error before local enrollment."""
 
 
 class PanelServices:
@@ -95,42 +76,8 @@ class PanelServices:
                 self.m.check_dns(name)
 
     def release(self, key):
-        m = self.m
-        repo, pinned, hashes = PANEL_BINARIES[key]
-        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
-        self.require(arch in hashes, "Supported architectures are x86_64 and aarch64.")
-        file = f"{key}-linux-{arch}"
-        url = f"https://api.github.com/repos/{repo}/releases/latest"
-        request = urllib.request.Request(url, headers={
-            "Accept": "application/vnd.github+json", "User-Agent": "Reality443/" + m.VERSION,
-        })
-        error = "Could not verify the official panel release or its SHA-256 digest."
-        try:
-            with urllib.request.urlopen(request, timeout=18) as response:
-                self.require(response.url == url, error)
-                body = response.read(2 * 1024**2 + 1)
-        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
-            m.warn(m.tr("Release API unavailable. Using the verified build {version}.").format(version=pinned))
-            return pinned, hashes[arch], f"https://github.com/{repo}/releases/download/{pinned}/{file}"
-        self.require(len(body) <= 2 * 1024**2, error)
-        try:
-            info = json.loads(body)
-            version = info["tag_name"]
-            self.require(info["prerelease"] is False and info["draft"] is False
-                         and re.fullmatch(PANEL_TAG, version), error)
-            def number(s):
-                return tuple(map(int, s.lstrip("v").split(".")))
-            self.require(number(version) >= number(pinned), error)
-            asset, = [a for a in info["assets"] if a["name"] == file]
-            link = f"https://github.com/{repo}/releases/download/{version}/{file}"
-            self.require(asset["browser_download_url"] == link and asset["state"] == "uploaded"
-                         and re.fullmatch("sha256:[a-f0-9]{64}", asset["digest"]), error)
-            digest = asset["digest"][7:]
-            if number(version) == number(pinned):
-                self.require(digest == hashes[arch], error)
-            return version, digest, link
-        except (TypeError, KeyError, ValueError):
-            raise RuntimeError(m.tr(error)) from None
+        spec = self.m.offline_programs()[key]
+        return spec["version"], spec["sha256"], key
 
     def check_available(self, group):
         m = self.m
@@ -157,16 +104,16 @@ class PanelServices:
             dest.mkdir(mode=0o755)
             dest.chmod(0o755)
             (dest / "work").mkdir(mode=0o700)
-            version, digest, link = self.release(key)
+            version, digest, component = self.release(key)
             label = m.tr(PANEL_LABEL[key])
-            m.say(m.tr("Downloading and checking {app} {version}.").format(app=label, version=version))
+            m.say(m.tr("Verifying bundled {app} {version}.").format(app=label, version=version))
             try:
-                m.download(link, digest, dest / "program")
-            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+                m.bundled_file(component, digest, dest / "program")
+            except OSError:
                 if not local:
                     raise
-                raise LocalAgentDownloadError(m.tr(
-                    "Komari Agent download failed. Check GitHub access, then retry with P → 5."
+                raise LocalAgentFileError(m.tr(
+                    "The local Agent file is unavailable. Restore the offline bundle and retry with P → 5."
                 )) from None
             (dest / "program").chmod(0o755)
             info = config[key] = {"version": version, "sha256": digest}
@@ -688,11 +635,11 @@ umask 077
         return self.connect(None, local=True)
 
     def auto_monitor(self):
-        # A failed optional download must not revoke a working subscription.
+        # A failed optional extraction must not revoke a working subscription.
         try:
             if self.active(self.m.root):
                 self.monitor_primary()
-        except LocalAgentDownloadError as exc:
+        except LocalAgentFileError as exc:
             self.m.warn(str(exc))
         except (OSError, RuntimeError, ValueError, KeyError, self.m.sp.SubprocessError) as exc:
             self.m.warn(self.m.human_error(exc))

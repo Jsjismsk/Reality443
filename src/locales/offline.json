@@ -1,0 +1,150 @@
+{
+  "Offline software": [
+    "离线软件",
+    "Локальные программы"
+  ],
+  "Offline software and updates": [
+    "离线软件与更新",
+    "Программы и обновления"
+  ],
+  "Software": [
+    "软件",
+    "Программа"
+  ],
+  "Bundled": [
+    "包内版本",
+    "В пакете"
+  ],
+  "Installed": [
+    "已部署",
+    "Установлено"
+  ],
+  "Host tools": [
+    "系统工具",
+    "Системные инструменты"
+  ],
+  "Missing": [
+    "缺少",
+    "Отсутствует"
+  ],
+  "Another program owns the r4 command.": [
+    "r4 命令已被其他程序占用。",
+    "Команда r4 занята другой программой."
+  ],
+  "Installing an older R4 package is blocked.": [
+    "检测到较旧的安装包，已阻止降级。",
+    "Установка более старой версии отменена."
+  ],
+  "A component or its service has changed outside R4. No update was applied.": [
+    "程序或服务已被外部修改，已停止更新。",
+    "Файл или служба изменены вне R4. Обновление остановлено."
+  ],
+  "The offline package is missing or damaged. Run the complete .run installer again.": [
+    "离线组件缺失或损坏。请重新执行完整的 .run 安装包。",
+    "Локальный пакет отсутствует или повреждён. Повторите запуск установщика .run."
+  ],
+  "Component checksum mismatch. No network fallback was attempted.": [
+    "组件校验失败，已停止，未尝试联网下载。",
+    "Контрольная сумма не совпадает. Сетевой загрузки не было."
+  ],
+  "All bundled application checksums match.": [
+    "所有本地应用的 SHA-256 校验均通过。",
+    "Контрольные суммы приложений совпадают."
+  ],
+  "Service startup failed during the component update.": [
+    "组件更新后服务未能正常启动。",
+    "Не удалось запустить службу после обновления."
+  ],
+  "Installed R4 components already match this package.": [
+    "已部署的组件与本包版本一致，无需更新或重启。",
+    "Установленные версии совпадают. Перезапуск не требуется."
+  ],
+  "Components to update": [
+    "待更新组件",
+    "Обновляемые компоненты"
+  ],
+  "Cannot stop an affected service. Update cancelled.": [
+    "无法停止相关服务，已取消更新。",
+    "Не удалось остановить службу. Обновление отменено."
+  ],
+  "Private recovery directory": [
+    "私有备份目录",
+    "Закрытая резервная копия"
+  ],
+  "Component rollback needs attention. Keep the private backup.": [
+    "组件恢复未完成，请保留上述私有备份并检查服务状态。",
+    "Откат не завершён. Сохраните резервную копию и проверьте службы."
+  ],
+  "The update failed. Earlier components and running services were restored.": [
+    "更新失败，已恢复原程序及服务运行状态。",
+    "Обновление не удалось. Предыдущие программы и службы восстановлены."
+  ],
+  "R4 component update complete.": [
+    "R4 组件更新完成。",
+    "Обновление компонентов R4 завершено."
+  ],
+  "Check host dependencies": [
+    "检查系统依赖",
+    "Системные зависимости"
+  ],
+  "Verify local files": [
+    "校验包内文件",
+    "Проверить локальные файлы"
+  ],
+  "Update installed components from this bundle": [
+    "用本地包更新已部署的组件",
+    "Обновить из локального пакета"
+  ],
+  "Only affected services will restart. Back up important panel data first.": [
+    "只会重启需要更新的相关服务，请先备份重要面板数据。",
+    "Перезапустятся только затронутые службы. Сохраните важные данные панелей."
+  ],
+  "Apply update": [
+    "确认更新",
+    "Применить обновление"
+  ],
+  "Missing host dependencies · {tools}. Prepare them first · {packages}": [
+    "系统缺少 {tools}。请先准备系统包 · {packages}",
+    "Отсутствует {tools}. Необходимые пакеты · {packages}"
+  ],
+  "Verifying bundled {app} {version}.": [
+    "正在校验本地程序 {app} {version}。",
+    "Проверка локального файла {app} {version}."
+  ],
+  "The local Agent file is unavailable. Restore the offline bundle and retry with P → 5.": [
+    "找不到本地探针文件。请重新执行离线安装包，再用 P → 5 重试。",
+    "Файл агента недоступен. Восстановите пакет и повторите через P → 5."
+  ],
+  "Checking the bundled website protection service.": [
+    "正在校验内置网站流量防护程序。",
+    "Проверка встроенной защиты сайта."
+  ],
+  "Unpack and verify local applications": [
+    "解压并校验本地程序",
+    "Распаковка и проверка программ"
+  ],
+  "Verify local service listeners": [
+    "核对实际监听端口与服务归属",
+    "Проверка портов и служб"
+  ],
+  "Missing local listeners": [
+    "缺少本地监听",
+    "Нет прослушивания"
+  ],
+  "Local service listeners verified. Run r4 check to test the public route.": [
+    "本机服务监听已核对。公网连接请运行 r4 check 验证。",
+    "Порты проверены локально. Для внешней проверки запустите r4 check."
+  ],
+  "Certificate, website and local listeners verified.": [
+    "证书、网站和本地监听已核对。",
+    "Сертификат, сайт и локальные порты проверены."
+  ],
+  "Local services are ready.": [
+    "本机服务已就绪。",
+    "Локальные службы готовы."
+  ],
+  "The monitoring agent did not reconnect.": [
+    "监控探针未能重新连接。",
+    "Агент мониторинга не смог подключиться повторно."
+  ]
+}

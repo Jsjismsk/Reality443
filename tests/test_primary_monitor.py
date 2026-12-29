@@ -102,7 +102,7 @@ class LocalMonitor(unittest.TestCase):
         self.mock(m, "clients", return_value=[])
         self.mock(m.projects, "active", return_value=[])
         self.mock(m.sp, "run", side_effect=AssertionError("No real service commands"))
-        self.mock(m, "download", side_effect=lambda u, check, p: p.write_bytes(b"test"))
+        self.mock(m, "bundled_file", side_effect=lambda u, check, p: p.write_bytes(b"test"))
         self.mock(m.apps, "release", return_value=("1.7.0", m.hashlib.sha256(b"test").hexdigest(), "url"))
         self.mock(m, "manual_ports", return_value=[])
         self.mock(m, "check_port")
@@ -141,22 +141,22 @@ class LocalMonitor(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             m.apps.load(self.root, "monitor")
 
-    def test_interrupted_download_is_retryable_before_enrollment(self):
+    def test_interrupted_unpack_is_retryable_before_enrollment(self):
         self.mock(m.apps, "check_available")
         self.mock(m, "ask", return_value="5")
-        m.download.side_effect = panels.urllib.error.URLError("private network details")
-        with self.assertRaisesRegex(RuntimeError, "GitHub.*P → 5") as error:
+        m.bundled_file.side_effect = OSError("private network details")
+        with self.assertRaisesRegex(RuntimeError, "offline bundle.*P → 5") as error:
             m.apps.menu()
         self.assertNotIn("private network details", str(error.exception))
         self.output.truncate(0)
         self.output.seek(0)
         m.apps.auto_monitor()
-        self.assertIn("GitHub", self.output.getvalue())
+        self.assertIn("offline bundle", self.output.getvalue())
         self.assertEqual(self.output.getvalue().count("P → 5"), 1)
         self.assertNotIn("private network details", self.output.getvalue())
         m.apps.local_target.assert_not_called()
         self.assertFalse((self.root / "monitor").exists())
-        m.download.side_effect = RuntimeError("Package checksum mismatch")
+        m.bundled_file.side_effect = RuntimeError("Package checksum mismatch")
         with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
             m.apps.monitor_primary()
 

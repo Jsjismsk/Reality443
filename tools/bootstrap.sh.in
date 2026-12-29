@@ -1,141 +1,156 @@
 #!/bin/sh
-# Reality443 | Linux
+# Reality443 | Offline installer. Run this file with sh, without piping stdin.
 set -eu
+umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-umask 077
 version='@VERSION@'
-digest='@SHA256@'
-url="https://raw.githubusercontent.com/Jsjismsk/Reality443/v$version/r443"
-fallback_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/r443"
-target=/usr/local/bin/r443
-local_file=no
-menu_only=no
+manager_sha='@SHA256@'
+amd64_payload=''
+arm64_payload=''
 language=${R4_LANG:-}
 if [ -z "$language" ] && [ -f /etc/r4-language ] && [ ! -L /etc/r4-language ]; then
   IFS= read -r language < /etc/r4-language || :
 fi
-
-lowercase_option() { printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
-language=$(lowercase_option "$language")
-
+case "$language" in en|ru) ;; *) language=zh ;; esac
 msg() {
-  if [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-}" != dumb ]; then
-    printf '\033[1;36m R4 \033[0m  \033[1;32m%s\033[0m\n' "$*"
-  else
-    printf ' R4   %s\n' "$*"
+  case "$language" in zh) printf '  %s\n' "$1" ;; ru) printf '  %s\n' "$3" ;; *) printf '  %s\n' "$2" ;; esac
+}
+die() { msg "$@" >&2; exit 1; }
+bad() {
+  die '安装包损坏或不完整，已停止。' 'Damaged or incomplete offline installer.' 'Неполный или повреждённый установщик.'
+}
+usage() {
+  printf 'Usage · Reality443 v%s  /  Linux amd64 + arm64\n' "$version"
+  printf 'sh Reality443-v%s-offline.run [--menu-only | --upgrade | --verify | --list | --check]\n' "$version"
+}
+unpack() {
+  # Every segment starts on a 1 KiB boundary. Copy only this CPU's files.
+  dd if="$0" bs=1024 skip="$1" count="$2" 2>/dev/null
+}
+check_part() {
+  computed=$(unpack "$1" "$2" | sha256sum)
+  [ "${computed%% *}" = "$3" ] || bad
+}
+cleanup() {
+  if [ -n "${stage:-}" ] && [ -d "$stage" ] && [ ! -L "$stage" ]; then
+    if [ -d "$stage/previous" ]; then
+      printf 'R4 recovery folder: %s\n' "$stage" >&2
+    else
+      rm -r "$stage"
+    fi
   fi
 }
-die() { msg "$*" >&2; exit 1; }
-step() {
-  case "$language" in
-    zh) msg "[$1/4] $3" ;;
-    ru) msg "[$1/4] $4" ;;
-    *)  msg "[$1/4] $2" ;;
-  esac
-}
-packages() {
-  # Keep repository credentials and package progress out of terminal output.
-  "$@" </dev/null >/dev/null 2>&1 ||
-    die "$1 failed. Check package repositories and available memory."
-}
-
-usage='Usage  sh install.sh [--local] [--menu-only]'
-case "$(lowercase_option "${1:-}")" in
-  --help|-h) echo "$usage"; exit 0 ;;
-  --version) echo "$version"; exit 0 ;;
-esac
-for arg in "$@"; do
-  case "$(lowercase_option "$arg")" in
-    --local) [ "$local_file" = no ] || die "$usage"; local_file=yes ;;
-    --menu-only) [ "$menu_only" = no ] || die "$usage"; menu_only=yes ;;
-    *) die "$usage" ;;
+mode=menu
+seen_local=no
+for token in "$@";do
+  arg=$(printf '%s' "$token" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+  case "$arg" in
+    --help|-h) usage; exit 0 ;;
+    --version) echo "$version"; exit 0 ;;
+    --local) [ "$seen_local" = no ] || { usage >&2; exit 2; };seen_local=yes ;;
+    --menu-only|--upgrade|--verify|--list|--check)
+      [ "$mode" = menu ] || { usage >&2;exit 2; }
+      mode=${arg#--} ;;
+    *) usage >&2; exit 2 ;;
   esac
 done
-if [ "$(id -u)" != 0 ] || [ ! -r /etc/os-release ]; then
-  die 'Run as root on Linux.'
+if [ "$mode" = list ]; then
+  printf '%s\n' '@COMPONENTS@'
+  exit 0
 fi
-. /etc/os-release
-case "${ID:-}" in
-  alpine) command -v rc-service >/dev/null || die 'Alpine requires OpenRC.' ;;
-  debian|ubuntu|rocky|almalinux|centos|rhel|fedora)
-    [ -d /run/systemd/system ] || die 'This distribution needs a running systemd instance.' ;;
-  *) die 'Unsupported distribution. Check /etc/os-release.' ;;
-esac
-if [ -L "$target" ] || { [ -e "$target" ] && { [ ! -f "$target" ] || ! head -n 2 "$target" | grep -q '^# Reality443 standalone'; }; }; then
-  die "Another program owns $target. No files changed."
-fi
-if [ -e /usr/local/bin/r4 ] || [ -L /usr/local/bin/r4 ]; then
-  [ "$(readlink /usr/local/bin/r4)" = "$target" ] || die 'The r4 command is already in use. No files changed.'
-fi
-msg "v$version  /  $ID"
-step 1 'Check dependencies' '检查系统依赖' 'Проверка зависимостей'
-umask 022
-case "$ID" in
-  alpine) packages apk add --no-cache python3 ca-certificates curl iproute2 iproute2-ss iproute2-tc ;;
-  debian|ubuntu)
-    export DEBIAN_FRONTEND=noninteractive
-    packages apt-get update
-    packages apt-get install -y --no-install-recommends python3 ca-certificates curl passwd iproute2 ;;
-  *)
-    if ! rpm -q python3 ca-certificates shadow-utils policycoreutils >/dev/null 2>&1; then
-      packages dnf install -y python3 ca-certificates shadow-utils policycoreutils
-    fi
-    command -v curl >/dev/null || packages dnf install -y curl ;;
-esac
-/usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3,9))' || die 'Python 3.9 or later is required.'
-umask 077
-if [ ! -d /usr/local/bin ]; then (umask 022; mkdir -p /usr/local/bin); fi
-stage=$(mktemp -d /usr/local/bin/.r443.XXXXXXXX)
-tmp="$stage/manager"
-pending=no
-cleanup() {
-  if [ "$pending" = yes ] && [ ! -e "$tmp" ]; then
-    if [ -f "$stage/previous" ]; then
-      mv -f "$stage/previous" "$target" || die "Restore the previous manager from $stage/previous."
-    else
-      rm -f "$target"
-    fi
+if [ -z "$amd64_payload" ] && [ "$mode" != check ]; then
+  run=$(dirname "$0")/Reality443-v$version-offline.run
+  if [ -f "$run" ] && [ ! -L "$run" ];then
+    exec /bin/sh "$run" "$@"
   fi
-  rm -f "$tmp" "$stage/previous"
-  rmdir "$stage"
-}
+  usage
+  die "请上传完整的 Reality443-v$version-offline.run 文件。" 'Upload the complete offline .run file.' 'Загрузите полный файл .run.'
+fi
+for tool in dd sha256sum;do command -v "$tool" >/dev/null || die "$tool 缺失" "Missing $tool" "Нет $tool";done
+if [ "$mode" = verify ];then
+  # The generator supplies only space-separated integers and a hex digest.
+  # shellcheck disable=SC2086
+  check_part $amd64_payload
+  # shellcheck disable=SC2086
+  check_part $arm64_payload
+  msg '两个架构的安装包内容均已通过校验。' 'Both CPU payloads verified.' 'Оба архива проверены.'
+  exit 0
+fi
+case "$(uname -m)" in
+ x86_64) payload=$amd64_payload ;;
+ aarch64) payload=$arm64_payload ;;
+ *) die '仅支持 Linux x86_64 和 aarch64。' 'Requires Linux x86_64 or aarch64.' 'Нужен Linux x86_64 или aarch64.' ;;
+esac
+[ -r /etc/os-release ] || die '找不到系统信息。' 'Missing OS information.' 'Не найдена информация об ОС.'
+. /etc/os-release
+case "$ID" in
+ debian) [ -d /run/systemd/system ] || die 'Debian 需要 systemd。' 'Debian needs systemd.' 'Для Debian нужен systemd.'
+  packages='python3 ca-certificates passwd iproute2 nftables'
+  tools='systemctl groupadd useradd' ;;
+ alpine) packages='python3 ca-certificates iproute2 iproute2-ss iproute2-tc nftables libcap-setcap'
+  tools='rc-service rc-update adduser addgroup' ;;
+ *) die '仅支持 Debian 与 Alpine Linux。' 'Requires Debian or Alpine Linux.' 'Нужна Debian или Alpine Linux.' ;;
+esac
+msg "[1/4] 检查系统环境 · $ID" "[1/4] Checking host · $ID" "[1/4] Проверка системы · $ID"
+missing=''
+for tool in tar mktemp python3 $tools;do
+  command -v "$tool" >/dev/null || missing="$missing $tool"
+done
+if ! /usr/bin/python3 -I -c 'import sys, ssl, gzip, ctypes, sqlite3; sys.exit(sys.version_info < (3,9))' 2>/dev/null; then
+  missing="$missing /usr/bin/python3>=3.9"
+fi
+optional=''
+opt_tools='ip ss tc nft fail2ban-client'
+if [ "$ID" = alpine ];then opt_tools="$opt_tools setcap";fi
+for tool in $opt_tools;do
+  command -v "$tool" >/dev/null || optional="$optional $tool"
+done
+if [ -n "$missing$optional" ];then
+  if [ -n "$missing" ];then
+    msg "缺少必要工具 ·$missing" "Missing prerequisites ·$missing" "Отсутствуют обязательные компоненты ·$missing"
+  fi
+  if [ -n "$optional" ];then
+    msg "部分功能需要 ·$optional" "Required by some features ·$optional" "Требуется для некоторых функций ·$optional"
+  fi
+  if [ -n "$missing" ] || [ "$optional" != " fail2ban-client" ];then
+    msg "相关系统包 · $packages" "Host packages · $packages" "Системные пакеты · $packages"
+  fi
+  if ! command -v fail2ban-client >/dev/null;then
+    msg 'Fail2ban 仅用于 SSH 与网站封禁，可按需准备。' 'Fail2ban is optional for SSH and website bans.' 'Fail2ban нужен только для блокировок.'
+  fi
+fi
+[ -z "$missing" ] || die '请先准备必要系统依赖，未联网安装。' 'Prepare host prerequisites first. Nothing was downloaded.' 'Сначала подготовьте системные зависимости. Загрузок не было.'
+if [ "$mode" = check ];then exit 0;fi
+[ "$(id -u)" = 0 ] || die '请以 root 运行。' 'Run as root.' 'Запустите от root.'
+[ -f "$0" ] || bad
+[ ! -L /opt ] || bad
+if [ ! -d /opt ];then (umask 022;mkdir /opt);fi
+if [ ! -d /usr/local/bin ];then (umask 022;mkdir -p /usr/local/bin);fi
+stage=$(mktemp -d /opt/.r4-unpack.XXXXXXXX)
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-if [ "$local_file" = yes ]; then
-  step 2 'Read the local manager' '读取本地管理器' 'Чтение локального файла'
-  cp "$(dirname "$0")/r443" "$tmp" || die 'Place r443 next to install.sh and retry.'
-else
-  step 2 'Download the manager from GitHub' '从 GitHub 下载管理器' 'Загрузка программы с GitHub'
-  curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 90 --retry 3 "$url" -o "$tmp" || {
-    msg 'Primary download failed; retrying from GitHub Releases...'
-    curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 90 --retry 3 "$fallback_url" -o "$tmp" ||
-      die 'Download failed. Check access to GitHub.'
-  }
+msg '[2/4] 校验并展开本机应用' '[2/4] Checking and unpacking applications' '[2/4] Проверка и распаковка приложений'
+# shellcheck disable=SC2086
+set -- $payload
+unpack "$1" "$2" > "$stage/archive.tar"
+printf '%s  %s\n' "$3" "$stage/archive.tar" | sha256sum -c - >/dev/null || bad
+tar -xf "$stage/archive.tar" -C "$stage" || bad
+rm "$stage/archive.tar"
+printf '%s  %s\n' "$manager_sha" "$stage/r443" | sha256sum -c - >/dev/null || bad
+[ "$(/usr/bin/python3 -I "$stage/r443" version)" = "$version" ] || bad
+msg '[3/4] 安装 R4 并核验组件' '[3/4] Installing R4 and verifying components' '[3/4] Установка и проверка компонентов'
+set -- _install-bundle "$stage/bundle"
+if [ "$mode" = upgrade ];then set -- "$@" --upgrade;fi
+R4_LANG="$language" /usr/bin/python3 -I "$stage/r443" "$@"
+if [ ! -e /etc/r4-language ] && [ ! -L /etc/r4-language ];then
+  /usr/local/bin/r443 lang "$language" >/dev/null
 fi
-step 3 'Verify SHA-256 and version' '核验 SHA-256 和版本号' 'Проверка SHA-256 и версии'
-printf '%s  %s\n' "$digest" "$tmp" | sha256sum -c - >/dev/null 2>&1 || die 'SHA-256 mismatch. Installation stopped.'
-[ "$(/usr/bin/python3 -I "$tmp" version)" = "$version" ] || die 'Version mismatch. Installation stopped.'
-chmod 755 "$tmp"
-step 4 'Install r443 and the r4 shortcut' '安装 r443 和 r4 快捷命令' 'Установка r443 и команды r4'
-if [ -f "$target" ]; then ln "$target" "$stage/previous"; fi
-pending=yes
-mv -f "$tmp" "$target"
-if command -v restorecon >/dev/null; then
-  restorecon "$target" >/dev/null 2>&1 || die "Could not restore the SELinux label for $target."
-fi
-[ -L /usr/local/bin/r4 ] || ln -s "$target" /usr/local/bin/r4
-pending=no
 cleanup
 trap - EXIT HUP INT TERM
-if [ "$menu_only" = yes ] && [ -t 1 ] && [ "${TERM:-}" != dumb ]; then
-  "$target" logo
+msg "[4/4] R4 v$version 已就绪。运行 r4 进入菜单。" "[4/4] R4 v$version ready. Run r4 for the menu." "[4/4] R4 v$version готов. Запустите r4."
+if [ "$mode" = menu ] && [ -t 0 ];then
+  export R4_LANG="$language"
+  exec /usr/local/bin/r443
 fi
-case "$language" in
-  zh) msg '管理器已安装并验证。运行 r4 打开菜单。' ;;
-  ru) msg 'Программа установлена и проверена. Выполните r4 для открытия меню.' ;;
-  *) msg 'Manager installed and verified. Run r4 to open the menu.' ;;
-esac
-[ "$menu_only" = no ] || exit 0
-if [ -t 0 ]; then exec "$target"; fi
-if ( : </dev/tty ) 2>/dev/null; then exec "$target" </dev/tty; fi
+exit 0

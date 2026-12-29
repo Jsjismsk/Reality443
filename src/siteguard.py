@@ -148,7 +148,7 @@ depend() {{
 """
 
     def binary(self):
-        arch = self.m.artifacts[platform.machine()][2]
+        arch = self.m.HOST_ARCH[platform.machine()]
         name = f"r4-siteguard-linux-{arch}"
         return name, SITEGUARD_PROGRAMS[name]
 
@@ -165,13 +165,8 @@ depend() {{
             d = Path(tmp) / "bundle"
             d.mkdir()
             program = d / "program"
-            local = Path(m.__file__).resolve().parent / name
-            if local.is_file() and not local.is_symlink() and m.hashlib.sha256(local.read_bytes()).hexdigest() == expected:
-                shutil.copyfile(local, program)
-            else:
-                m.say("Downloading and verifying the website traffic service.")
-                m.download(f"https://github.com/Jsjismsk/Reality443/releases/download/v{m.VERSION}/{name}",
-                           expected, program)
+            m.say("Checking the bundled website protection service.")
+            m.bundled_file("r4-siteguard", expected, program)
             program.chmod(0o755)
             self.require(m.verified_executable(program, expected))
             (d / "run").mkdir(mode=0o700)

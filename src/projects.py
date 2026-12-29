@@ -382,7 +382,7 @@ depend() {{
         self.require(not m.system.exists(SITES_UNIT) and not os.path.lexists(self.base / "caddy"))
         m.setupuser(SITES_USER)
         if not m.system.systemd and not shutil.which("setcap"):
-            m.system.install("caps")
+            m.system.check_tools("caps")
         m.fetch_caddy(self.base)
         group = user = installed = False
         try:

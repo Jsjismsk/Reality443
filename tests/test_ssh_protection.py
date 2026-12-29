@@ -35,7 +35,7 @@ class SSHProtection(unittest.TestCase):
         self.patch(m.sp, "Popen", side_effect=AssertionError("Unexpected process"))
         self.patch(m.sp, "run", side_effect=self.run_command)
         self.patch(m, "system", m.Linux("debian"))
-        self.patch(m.system, "install")
+        self.patch(m.system, "check_tools")
         self.patch(m.system, "reload")
         self.patch(m.system, "exists", side_effect=lambda name: self.installed)
         self.patch(m.system, "enabled", side_effect=lambda name: self.boot)
@@ -199,7 +199,7 @@ class SSHProtection(unittest.TestCase):
         self.assertEqual(self.bans["sshd"], ["198.51.100.16"])
         self.assertEqual(len(self.unbanned), 3)
         self.assertEqual(m._ban_state()["allowlist"], ["192.0.2.16/31", "2001:db8::1"])
-        m.system.install.assert_called_once_with("ban")
+        m.system.check_tools.assert_called_once_with("ban")
         m.unprotect()
         self.assertTrue(self.running and self.boot)
 
@@ -219,9 +219,9 @@ class SSHProtection(unittest.TestCase):
         self.assertNotIn("%(known/ignoreip)s", self.current["sshd"]["ignoreip"])
         self.assertEqual(self.bans["sshd-ddos"], ["203.0.113.8"])
         self.assertIn("enabled = false", m.ssh_jail_text({22}, {"running": False, "allowlist": []}, set()))
-        m.system.install.reset_mock()
+        m.system.check_tools.reset_mock()
         m.protect(["192.0.2.9"])
-        m.system.install.assert_called_once_with("ban")
+        m.system.check_tools.assert_called_once_with("ban")
 
     def test_nested_allowlist_falls_back_to_existing_resolved_tokens(self):
         self.inherited["sshd"] = ["203.0.113.1", "2001:db8:1::/64", "trusted.example.org"]
@@ -359,7 +359,7 @@ class SSHProtection(unittest.TestCase):
         with self.assertRaises(m.Cancelled):
             m.protection_menu()
         self.assertFalse(m.jail.exists() or self.state.exists())
-        m.system.install.assert_not_called()
+        m.system.check_tools.assert_not_called()
         m.sub.assert_not_called()
 
     def test_single_unban_is_separate_from_allowlist(self):

@@ -11,10 +11,6 @@
     "请检查云安全组和 NAT 映射是否已放行新端口。",
     "Проверьте облачный файрвол и настройки NAT для нового порта."
   ],
-  "Downloading and verifying shadowsocks-rust {version}.": [
-    "正在下载并校验 shadowsocks-rust {version}。",
-    "Загрузка и проверка shadowsocks-rust {version}."
-  ],
   "Edit HY2 hopping range": [
     "修改 HY2 跳跃端口范围",
     "Изменить диапазон портов HY2"

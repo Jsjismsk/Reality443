@@ -2,14 +2,14 @@
 
 import contextlib
 import hashlib
-import io
+import gzip
 from pathlib import Path
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from src import manager as m
+from src import offline
 
 
 def digest(data):
@@ -31,25 +31,19 @@ class RustInstall(unittest.TestCase):
         self.patch(m, "say")
         self.patch(m.platform, "machine", return_value="x86_64")
         self.version = self.patch(m, "sub", return_value="shadowsocks " + m.SS_VERSION)
-        self.fetch = self.patch(m.urllib.request, "urlopen", side_effect=self.response)
+        home = self.base / "cache"
+        home.mkdir(mode=0o700)
+        (home / "programs").mkdir(mode=0o700)
+        self.patch(m, "bundle", offline.OfflineBundle(m, home))
         files = {"ssserver": b"server", "sslocal": b"local"}
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:xz") as archive:
-            for name, data in files.items():
-                member = tarfile.TarInfo(name)
-                member.size = len(data)
-                archive.addfile(member, io.BytesIO(data))
-        self.package = buf.getvalue()
-        self.pins = {name: digest(data) for name, data in files.items()}
-        self.pins["archive"] = digest(self.package)
+        self.pins = {key: digest(body) for key, body in files.items()}
         self.patch(m, "SS_RELEASES", {"x86_64": self.pins})
-
-    def response(self, url, timeout):
-        self.assertEqual(url, "https://github.com/shadowsocks/shadowsocks-rust/releases/"
-                         f"download/v{m.SS_VERSION}/shadowsocks-v{m.SS_VERSION}.x86_64-unknown-linux-musl.tar.xz")
-        stream = io.BytesIO(self.package)
-        stream.url = url
-        return stream
+        specs = {k: dict(sha256=digest(b), size=len(b)) for k, b in files.items()}
+        self.patch(m, "offline_programs", return_value=specs)
+        self.patch(offline, "offline_programs", return_value=specs)
+        for key, data in files.items():
+            (home / "programs" / (key + ".gz")).write_bytes(gzip.compress(data))
+        self.fetch = self.patch(m.bundle, "materialize", wraps=m.bundle.materialize)
 
     def test_install_on_demand_and_reuse_verified_files(self):
         self.assertEqual(m.stage_shadowsocks(self.stage, [{"type": "vless"}]), [])
@@ -65,15 +59,15 @@ class RustInstall(unittest.TestCase):
         cached = self.base / "cached"
         cached.mkdir()
         self.assertEqual(m.stage_shadowsocks(cached, clients), ["ss_runtime.py"])
-        self.fetch.assert_called_once()
+        self.assertEqual(self.fetch.call_count, 2)
         (self.root / "sslocal").write_bytes(b"modified")
         self.assertEqual(m.stage_shadowsocks(self.stage, clients), names)
-        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(self.fetch.call_count, 4)
         self.assertEqual((self.root / "sslocal").read_bytes(), b"modified")
         self.assertEqual((self.stage / "sslocal").read_bytes(), b"local")
 
     def test_archive_digest_checked_before_extracting(self):
-        self.package += b"wrong"
+        (self.base / "cache/programs/ssserver.gz").write_bytes(gzip.compress(b"wrong"))
         with self.assertRaisesRegex(RuntimeError, "checksum"):
             m.stage_shadowsocks(self.stage, [{"type": "ss"}])
         self.version.assert_not_called()

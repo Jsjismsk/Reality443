@@ -315,10 +315,6 @@
     "\u8bf7\u5148\u542f\u7528 syslog\u3002",
     "\u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 syslog."
   ],
-  "Fail2ban needs EPEL. Install epel-release? [y/N]": [
-    "Fail2ban \u9700\u8981 EPEL\uff0c\u5b89\u88c5 epel-release\uff1f[y/N]",
-    "\u0414\u043b\u044f Fail2ban \u043d\u0443\u0436\u0435\u043d EPEL. \u0423\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c epel-release? [y/N]"
-  ],
   "Cancelled.": [
     "\u5df2\u53d6\u6d88\u3002",
     "\u041e\u0442\u043c\u0435\u043d\u0435\u043d\u043e."
