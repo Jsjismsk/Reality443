@@ -1,14 +1,24 @@
-# Reality443 v1.12.0 软件清单
+# Reality443 v1.12.1 软件清单
 
-## 上传一个文件
+## 在线安装
 
-下载 [Reality443-v1.12.0-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/Reality443-v1.12.0-offline.run)，上传到服务器后，在文件所在目录用 root 执行。安装包同时包含 x86_64 与 ARM64，自动选择本机版本。
+在服务器的 root 终端直接执行，无需手动上传安装包。
 
 ```sh
-sh Reality443-v1.12.0-offline.run
+curl -fsSL --retry 3 https://github.com/Jsjismsk/Reality443/releases/latest/download/install.sh -o /root/r4-install.sh && sh /root/r4-install.sh
 ```
 
-默认安装管理器和应用缓存，然后在交互终端打开菜单。只需这一个文件。无需提前解压、赋予执行权限或另传 install.sh。建议先将文件的 SHA-256 与[发布校验清单](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/SHA256SUMS)核对，包内校验用于发现文件损坏。
+在线安装和离线安装使用相同的 R4 版本清单。在线脚本会优先下载当前 CPU 对应的归档段并核对 SHA-256。若收到整包，会先校验整包再提取。在线升级在最后的 `sh /root/r4-install.sh` 后加 `--upgrade`。
+
+## 离线安装
+
+下载 [Reality443-v1.12.1-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run)，上传到服务器后，在文件所在目录用 root 执行。安装包同时包含 x86_64 与 ARM64，自动选择本机版本。
+
+```sh
+sh Reality443-v1.12.1-offline.run
+```
+
+默认安装管理器和应用缓存，然后在交互终端打开菜单。只需这一个文件。无需提前解压、赋予执行权限或另传 install.sh。建议先将文件的 SHA-256 与[发布校验清单](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/SHA256SUMS)核对，包内校验用于发现文件损坏。
 
 ## 本版固定应用
 
@@ -35,7 +45,7 @@ sh Reality443-v1.12.0-offline.run
 | Debian | systemd、Python 3.9 及以上、标准命令、系统 CA 信任库、passwd | iproute2、nftables、可用文本编辑器、OpenSSH、Fail2ban 和 python3-systemd |
 | Alpine Linux | OpenRC、Python 3.9 及以上、BusyBox、系统 CA 信任库、libcap-setcap | iproute2、iproute2-ss、iproute2-tc、nftables、OpenSSH、Fail2ban、fail2ban-openrc、GNU grep、系统日志服务 |
 
-不打包内核、Python、证书库、操作系统软件包或软件源，不执行 apt、apk 或远程安装脚本。可用 `sh Reality443-v1.12.0-offline.run --check` 查看宿主环境。缺少必要条件时请先通过系统自己的方式准备。可选依赖只影响对应的功能。
+两种安装方式都不打包内核、Python、证书库或系统软件包。在线脚本按需从系统现有的软件源补齐缺少的基础工具。离线包和 `install.sh --local` 不运行 apt 或 apk。可用 `sh Reality443-v1.12.1-offline.run --check` 查看宿主环境。缺少必要条件时请先通过系统自己的方式准备。可选依赖只影响对应的功能。
 
 离线范围是软件分发与安装。节点启动时核对程序归属和实际监听端口。域名解析、正式证书签发和续期、外部 REALITY 目标、远端落地、主从注册及 `r4 check` 公网测试仍需相应网络连接。安装包不会伪造证书或把本地测试当成公网验证。
 
@@ -43,14 +53,16 @@ sh Reality443-v1.12.0-offline.run
 
 | 命令 | 作用 |
 |---|---|
-| `sh Reality443-v1.12.0-offline.run --list` | 安装前显示固定版本。 |
-| `sh Reality443-v1.12.0-offline.run --verify` | 检查两个架构的归档，仅读取。 |
-| `sh Reality443-v1.12.0-offline.run --menu-only` | 安装管理器和应用缓存，不打开菜单。 |
+| `sh install.sh --verify` | 在线校验本机架构的归档，不安装软件。同目录有同版本离线包时，优先校验本地文件。 |
+| `sh install.sh --local` | 只使用同目录的同版本离线包，找不到时停止。 |
+| `sh Reality443-v1.12.1-offline.run --list` | 安装前显示固定版本。 |
+| `sh Reality443-v1.12.1-offline.run --verify` | 检查两个架构的归档，仅读取。 |
+| `sh Reality443-v1.12.1-offline.run --menu-only` | 安装管理器和应用缓存，不打开菜单。 |
 | `r4 software` | 对比包内版本与当前部署版本。 |
 | `r4 software --all` | 另列宿主工具状态。 |
 | `r4 software --verify --json` | 复核本机缓存并输出机器可读清单。 |
 | `r4 update` | 从本机缓存更新已经部署且版本不同的应用。 |
 
-下次更新时，上传新版本的完整 .run 文件。执行 `sh 新版本文件名.run --upgrade` 可以同时更新管理器、应用缓存和已部署的组件。也可先运行新包的 `--menu-only`，再在主菜单按 **E → 3** 应用组件更新。相同程序不会重启，未部署的面板和服务不会被额外启用。
+选择离线更新时，上传新版本的完整 .run 文件。执行 `sh 新版本文件名.run --upgrade` 可以同时更新管理器、应用缓存和已部署的组件。也可先运行新包的 `--menu-only`，再在主菜单按 **E → 3** 应用组件更新。相同程序不会重启，未部署的面板和服务不会被额外启用。
 
 更新会短暂重启相关服务。请从独立 SSH 会话操作，升级前将关键数据备份到脚本目录之外。变更面板程序时先停止对应服务并临时备份工作目录。校验或启动失败会尝试恢复先前的程序、面板数据和运行状态。恢复结果无法确认时会保留私有备份并报告位置。卸载会删除 R4 的应用缓存，保留系统软件和自行上传的安装包。

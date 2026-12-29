@@ -1,0 +1,17 @@
+{
+  "version": "1.12.1",
+  "manager": "4784a5a3ad82a4a4c5770a632a2f3b367e9d120c3bc5fd070f6b03c5fee7ce52",
+  "parts": {
+    "amd64": {
+      "start": 16,
+      "blocks": 86830,
+      "sha256": "7909194593a98157248163f0d74e2d3bbf0e2403fc62ce52f29d1dd030cf0447"
+    },
+    "arm64": {
+      "start": 86846,
+      "blocks": 79640,
+      "sha256": "dcf265e454e27c7c1f28bc5eb2998994d930378ebada6110ce01cd7efd0f9abd"
+    }
+  },
+  "sha256": "e46407cfe261a0e60d953e8f6aaa07a0b826b8f6ba39bc679badf07d3ade92ac"
+}

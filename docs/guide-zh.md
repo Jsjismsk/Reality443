@@ -1,22 +1,44 @@
-# R4 v1.12.0 个人节点使用指南
+# R4 v1.12.1 个人节点使用指南
 
-[项目首页](../README.md) · [完整安装包](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/Reality443-v1.12.0-offline.run) · [软件清单与版本](components-zh.md)
+[项目首页](../README.md) · [完整安装包](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run) · [软件清单与版本](components-zh.md)
 
-## 全新安装
+## 在线一键安装
 
-在电脑上下载 **Reality443-v1.12.0-offline.run**，上传这一个文件到服务器。在文件所在目录用 root 执行以下命令。
+在 Debian 或 Alpine Linux 的 root 终端执行下面的命令，自动下载 R4 最新正式版的安装脚本并打开菜单。
 
 ```sh
-sh Reality443-v1.12.0-offline.run
+curl -fsSL --retry 3 https://github.com/Jsjismsk/Reality443/releases/latest/download/install.sh -o /root/r4-install.sh && sh /root/r4-install.sh
 ```
 
-安装完成后自动打开菜单，按 **1** 进入节点向导。再次打开菜单只需输入 `r4`。不必另传 install.sh、源码 ZIP 或各软件压缩包。
+也可沿用原来的仓库入口，直接在交互终端运行。
 
-- **支持环境** Debian 的 systemd 和 Alpine Linux 的 OpenRC。安装包同时包含 x86_64 和 ARM64，只展开本机应用。
-- **系统依赖** 使用主机已有的 Python 3.9 及以上版本、系统信任库、网络工具和安全服务。先用 `sh Reality443-v1.12.0-offline.run --check` 检查。缺少工具时会明确提示，脚本不联网补装。
-- **离线范围** 本地安装、可选应用的提取、组件升级和修复均从本机读取应用文件。域名验证、公开证书、外部目标和监控连接需要正常的业务网络。直出节点安装会检查进程与监听，另用 `r4 check` 验证公网链路。
-- **后续更新** 上传新版本的 .run 文件并带 `--upgrade` 执行。也可以用 `--menu-only` 只更新管理器和本地缓存，然后按 **E → 3** 更新已部署的应用。
+```sh
+curl -fsSL https://raw.githubusercontent.com/Jsjismsk/Reality443/main/install.sh | sh
+```
 
+脚本识别 x86_64 或 ARM64，优先只下载本机架构需要的应用。网络端不支持分段时，会校验完整文件再提取。脚本只在缺少基础依赖时调用系统软件源，不向各应用上游查询最新版本。若缺少 curl，Debian 先执行 `apt-get update && apt-get install -y ca-certificates curl`，Alpine 先执行 `apk add --no-cache ca-certificates curl`。
+
+## 离线安装
+
+下载 [Reality443-v1.12.1-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run)，只上传这一个文件，在文件所在目录执行。
+
+```sh
+sh Reality443-v1.12.1-offline.run
+```
+
+离线包不访问 GitHub 或系统软件源。主机需要有 Python 3.9+ 和相应的系统工具。可先用 `sh Reality443-v1.12.1-offline.run --check` 检查。两个文件都在同一目录时，`sh install.sh --local` 会强制使用本版离线包，缺少文件时直接停止。
+
+## 安装后与升级
+
+两种安装方式使用相同的固定组件。按 **1** 进入节点向导，之后用 `r4` 打开菜单。只安装管理器和缓存时加 `--menu-only`。域名验证、证书签发和远端连接仍需要相应网络。
+
+在线升级时请从独立 SSH 终端运行以下命令。
+
+```sh
+curl -fsSL --retry 3 https://github.com/Jsjismsk/Reality443/releases/latest/download/install.sh -o /root/r4-install.sh && sh /root/r4-install.sh --upgrade
+```
+
+离线升级时上传新版 .run 文件，带 `--upgrade` 执行。使用 `--menu-only` 更新缓存后，也可以按 **E → 3** 更新已部署的应用。
 
 - **新服务器**运行 `r4 install`。只给自己用、无需聚合订阅时，选从节点即可。需要统一订阅时，选主节点。
 - **本机监控** 在主节点按 **P → 5** 补装或检查本机探针。按 **S** 查看运行状态和证书自动续期状态。

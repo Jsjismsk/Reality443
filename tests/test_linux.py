@@ -113,10 +113,10 @@ class PlatformTests(unittest.TestCase):
                 0,
             )
         inst = (BASE / "install.sh").read_text()
-        for item in ["--verify","/run/systemd/system","/etc/os-release","--upgrade","sha256sum"]:
+        for item in ["--verify","/run/systemd/system","/etc/os-release","--upgrade","sha256sum",
+                     "apt-get install","apk add","--range","--local"]:
             self.assertIn(item, inst)
-        for remote in ("apt-get","apk add","dnf install","curl ","wget ","https://"):
-            self.assertNotIn(remote,inst)
+        self.assertNotIn("releases/latest",inst)
 
     def test_ban_prior_state(self):
         for active in (True, False):

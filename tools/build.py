@@ -1,10 +1,8 @@
 """Build standalone manager and pinned installer from the checked-in sources."""
 
 import base64
-import hashlib
 import io
 import json
-import re
 from pathlib import Path
 import sys
 import zipfile
@@ -62,12 +60,6 @@ body = (
     + "\n\n"
     + body[body.index("def preferred_language()") :]
 )
-version = re.search(r'^VERSION = "([\d.]+)"$', body, re.M)[1]
-components = json.loads((src / "components.json").read_text())
-inventory = "\n".join(
-    f'{name:<17} {entry["version"] if entry["version"] != "R4" else version:<12} {entry["repo"]}'
-    for name, entry in components.items()
-)
 for name in ("components.json", "siteguard-sha256.json", "siteguard_action.py", "acme-sha256.json", "ss_runtime.py", "monitor_runtime.py", "komari_local.py"):
     expression = f'Path(__file__).with_name("{name}").read_text()'
     assert body.count(expression) == 1
@@ -77,15 +69,10 @@ code = (
     + body
 )
 compile(code, "r443", "exec")
-digest = hashlib.sha256(code.encode()).hexdigest()
-bootstrap = (
-    (base / "tools/bootstrap.sh.in")
-    .read_text()
-    .replace("@VERSION@", version)
-    .replace("@SHA256@", digest)
-    .replace("@COMPONENTS@", inventory)
-)
-for name, text in (("r443", code), ("install.sh", bootstrap)):
-    target = base / name
-    target.write_text(text)
-    target.chmod(0o755)
+target = base / "r443"
+target.write_text(code)
+target.chmod(0o755)
+if sys.argv[1:] != ["--manager-only"]:
+    from installers import INDEX, write_online
+
+    write_online(json.loads(INDEX.read_text()))

@@ -1,6 +1,6 @@
 """Produce one shell installer containing only the pinned Linux applications.
 
-Run python3 tools/build.py before packing. No OS packages or private node files
+The manager and online entry are regenerated. No OS packages or private node files
 are accepted as inputs. The builder does not need root.
 """
 
@@ -10,16 +10,15 @@ import io
 import os
 from pathlib import Path
 import re
+import json
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 
-from offline_components import BASE, MACHINES, prepare
-
-
-HEADER = 16384
+from offline_components import BASE, prepare
+from installers import ARCHES, BLOCK, HEADER, INDEX, manager_info, render, write_online
 
 
 def add_file(archive, name, raw, mode=0o600):
@@ -51,31 +50,29 @@ def payload(cache, lock, arch, path):
             add_file(archive, "bundle/licenses/" + notice.name, notice.read_bytes())
         add_file(archive, "bundle/components.json", (BASE / "src/components.json").read_bytes())
         add_file(archive, "bundle/README.md", (BASE / "docs/components-zh.md").read_bytes())
-    if path.stat().st_size % 1024:
+    if path.stat().st_size % BLOCK:
         raise ValueError("Unaligned tar")
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def pack(cache, dest):
     lock = prepare(cache)
-    subprocess.run([sys.executable, BASE / "tools/build.py"], check=True)
-    header = (BASE / "install.sh").read_text()
-    version = re.search(r"(?m)^version='(\d+\.\d+\.\d+)'$", header)[1]
+    subprocess.run([sys.executable, BASE / "tools/build.py", "--manager-only"], check=True)
+    version, digest = manager_info()
+    index = {"version": version, "manager": digest, "parts": {}}
     out = dest / f"Reality443-v{version}-offline.run"
     dest.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         chunks = []
-        offset = HEADER // 1024
-        for arch in MACHINES:
+        offset = HEADER // BLOCK
+        for arch in ARCHES:
             file = Path(tmp) / (arch + ".tar")
             checksum = payload(cache, lock, arch, file)
-            length = file.stat().st_size // 1024
-            header = header.replace(
-                f"{arch}_payload=''", f"{arch}_payload='{offset} {length} {checksum}'"
-            )
+            length = file.stat().st_size // BLOCK
+            index["parts"][arch] = {"start": offset, "blocks": length, "sha256": checksum}
             offset += length
             chunks.append(file)
-        code = header.encode()
+        code = render(index, online=False).encode()
         if len(code) + 2 > HEADER:
             raise ValueError("Header too long")
         result = Path(tmp) / "release"
@@ -86,6 +83,13 @@ def pack(cache, dest):
                     shutil.copyfileobj(stream, f)
         result.chmod(0o755)
         subprocess.run(["sh", result, "--verify"], check=True)
+        whole = hashlib.sha256()
+        with result.open("rb") as src:
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                whole.update(block)
+        index["sha256"] = whole.hexdigest()
+        write_online(index)
+        INDEX.write_text(json.dumps(index, indent=2) + "\n")
         os.replace(result, out)
     print(out.name, out.stat().st_size, "bytes")
     return out

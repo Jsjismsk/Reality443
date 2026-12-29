@@ -209,11 +209,11 @@ class Audit(unittest.TestCase):
 
 
 class Bootstrap(unittest.TestCase):
-    def test_plain_installer_requires_the_local_bundle(self):
+    def test_local_flag_requires_an_adjacent_bundle_without_downloading(self):
         with tempfile.TemporaryDirectory() as td:
             script = Path(td) / "install.sh"
             shutil.copyfile(BASE / "install.sh",script)
-            result = subprocess.run(["sh",str(script),"--menu-only"],
+            result = subprocess.run(["sh",str(script),"--local","--menu-only"],
                                      capture_output=True,env={"R4_LANG":"en"})
             self.assertNotEqual(result.returncode,0)
             self.assertIn(b"offline .run",result.stderr)

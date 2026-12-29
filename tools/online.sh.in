@@ -1,0 +1,100 @@
+# This provider is only included in install.sh. The self-extracting .run
+# contains no package manager calls, release URLs or network download code.
+download_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/Reality443-v$version-offline.run"
+full_sha='@FULL_SHA@'
+full_size='@FULL_SIZE@'
+
+select_source() {
+  adjacent=$(dirname "$0")/Reality443-v$version-offline.run
+  if [ "$seen_local" = yes ] || { [ -f "$0" ] && [ -f "$adjacent" ]; }; then
+    if [ ! -f "$adjacent" ] || [ -L "$adjacent" ];then
+      die "未找到同目录的 Reality443-v$version-offline.run，未联网。" \
+          'Missing local offline .run file. No download attempted.' \
+          'Локальный файл .run отсутствует. Сетевая загрузка отключена.'
+    fi
+    # Never run shell code from a neighboring file. Read its pinned data only.
+    source_file=$adjacent
+    return
+  fi
+  source_file=''
+}
+
+install_missing() {
+  if [ -n "$source_file" ] || [ "$mode" = check ];then return 0;fi
+  set --
+  python_ready || set -- "$@" python3
+  [ -s /etc/ssl/certs/ca-certificates.crt ] || set -- "$@" ca-certificates
+  command -v curl >/dev/null || set -- "$@" curl
+  command -v tar >/dev/null || set -- "$@" tar
+  command -v nft >/dev/null || set -- "$@" nftables
+  if [ "$ID" = alpine ]; then
+    ip -j link show lo >/dev/null 2>&1 || set -- "$@" iproute2
+    command -v ss >/dev/null || set -- "$@" iproute2-ss
+    command -v tc >/dev/null || set -- "$@" iproute2-tc
+    command -v setcap >/dev/null || set -- "$@" libcap-setcap
+  else
+    if ! command -v useradd >/dev/null || ! command -v groupadd >/dev/null;then
+      set -- "$@" passwd
+    fi
+    if ! command -v ip >/dev/null || ! command -v ss >/dev/null || ! command -v tc >/dev/null;then
+      set -- "$@" iproute2
+    fi
+  fi
+  [ "$#" -gt 0 ] || return 0
+  msg "在线补齐系统依赖 · $*" "Installing missing system packages · $*" "Установка недостающих пакетов · $*"
+  (
+    umask 022
+    if [ "$ID" = alpine ];then
+      apk add --no-cache "$@"
+    else
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update && apt-get install -y --no-install-recommends --no-remove "$@"
+    fi
+  ) </dev/null >/dev/null 2>&1 || die \
+    "系统依赖安装失败。请检查软件源 · $*" \
+    "Host package installation failed. Check the system repositories · $*" \
+    "Ошибка установки. Проверьте системные репозитории · $*"
+}
+
+download_failed() {
+  die "下载失败。请检查 GitHub 连接，或上传 Reality443-v$version-offline.run 离线安装。" \
+      "Download failed. Check GitHub access or upload Reality443-v$version-offline.run." \
+      "Не удалось скачать. Проверьте GitHub или загрузите Reality443-v$version-offline.run."
+}
+
+fetch_http() {
+  curl -q -fsL --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time 1200 --retry 3 --max-filesize "$full_size" \
+    --output "$stage/transfer" --write-out '%{http_code}' "$@" "$download_url" </dev/null
+}
+
+fetch_archive() {
+  if [ -n "$source_file" ];then
+    unpack "$1" "$2" > "$stage/archive.tar"
+    return
+  fi
+  command -v curl >/dev/null || download_failed
+  start=$(($1 * 1024))
+  end=$((start + $2 * 1024 - 1))
+  msg "下载已锁定的应用 · $arch · $((($2 + 1023) / 1024)) MiB" \
+      "Downloading pinned applications · $arch · $((($2 + 1023) / 1024)) MiB" \
+      "Загрузка зафиксированных версий · $arch · $((($2 + 1023) / 1024)) MiB"
+  status=$(fetch_http --range "$start-$end") || {
+    # Some gateways explicitly refuse ranges. Retry the same official asset
+    # without a range, never switch sources on a checksum error.
+    case "$status" in
+      400|416|501) status=$(fetch_http) || download_failed ;;
+      *) download_failed ;;
+    esac
+  }
+  case "$status" in
+    206) mv "$stage/transfer" "$stage/archive.tar" ;;
+    200)
+      printf '%s  %s\n' "$full_sha" "$stage/transfer" | sha256sum -c - >/dev/null || bad
+      source_file=$stage/transfer
+      unpack "$1" "$2" > "$stage/archive.tar"
+      rm "$source_file"
+      ;;
+    *) download_failed ;;
+  esac
+}

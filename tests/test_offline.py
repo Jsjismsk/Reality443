@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 from src import manager as m
 from src import offline as off
+from tools.installers import INDEX, render
 
 BASE = Path(__file__).resolve().parents[1]
 
@@ -263,7 +264,7 @@ class ReleaseContract(unittest.TestCase):
         for key, spec in off.COMPONENTS.items():
             self.assertIn(key, actual)
             self.assertIn(spec["version"] if spec["version"] != "R4" else m.VERSION, actual)
-        source = (BASE / "install.sh").read_text()
+        source = render(json.loads(INDEX.read_bytes()), online=False)
         for forbidden in ("curl ", "wget ", "https://", "apt-get ", "apk add ", "dnf install "):
             self.assertNotIn(forbidden, source)
 

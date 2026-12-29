@@ -1,20 +1,38 @@
-# R4 · Reality443 v1.12.0
+# R4 · Reality443 v1.12.1
 
-**[Download the complete Linux installer](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/Reality443-v1.12.0-offline.run)** · [SHA-256](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.12.0)
+**[Online installer](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/install.sh)** · **[Offline installer](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run)** · [SHA-256](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.12.1)
 
 [中文安装与操作指南](docs/guide-zh.md) · [完整软件清单、系统依赖和升级说明](docs/components-zh.md)
 
-## Install from one file
+## Online installation
 
-Upload **Reality443-v1.12.0-offline.run** to your VPS and run the following command as root in the upload directory.
+Run this command in a root shell on Debian or Alpine Linux. It downloads the latest published R4 installer and starts the interactive menu.
 
 ```sh
-sh Reality443-v1.12.0-offline.run
+curl -fsSL --retry 3 https://github.com/Jsjismsk/Reality443/releases/latest/download/install.sh -o /root/r4-install.sh && sh /root/r4-install.sh
 ```
 
-The same file supports Linux x86_64 and ARM64. R4 picks the right binaries, verifies them and keeps the compressed applications under `/opt/r4-offline` for later use. The normal installer opens the menu. Choose **1** to set up a node. Use `--menu-only` to install the manager and cache without opening the menu. No separate install.sh, source ZIP or executable permission is required.
+For a piped installation with a controlling terminal, the original repository entry also works.
 
-The target host does not need access to GitHub or a package mirror for application installation. The host provides Python 3.9 or newer at `/usr/bin/python3`, standard shell tools and the distribution's service manager. Run `sh Reality443-v1.12.0-offline.run --check` to check the host before installation. R4 never runs apt, apk, a remote bootstrap script or a release API on the server.
+```sh
+curl -fsSL https://raw.githubusercontent.com/Jsjismsk/Reality443/main/install.sh | sh
+```
+
+The script checks the Linux architecture and fetches the corresponding part of the pinned R4 release over HTTPS. It verifies SHA-256 before unpacking. If the server returns the entire file, the script verifies the full file and then the selected part. It never asks the individual application projects for newer versions.
+
+Online installation uses apt or apk only for missing host prerequisites such as Python, the CA store, curl, iproute2 and nftables. Fail2ban remains optional. If curl is missing, prepare it first with `apt-get update && apt-get install -y ca-certificates curl` on Debian or `apk add --no-cache ca-certificates curl` on Alpine.
+
+## Offline installation
+
+Upload just [Reality443-v1.12.1-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run) and run it as root from its directory.
+
+```sh
+sh Reality443-v1.12.1-offline.run
+```
+
+The .run file includes both CPU variants and never contacts a package mirror. It needs Python 3.9+ at `/usr/bin/python3` and the appropriate host tools. Run it with `--check` to inspect prerequisites. If you already have both files together, `sh install.sh --local` explicitly requires the adjacent matching .run file and stops if it is missing. A saved install.sh also prefers this matching local file by default.
+
+Both methods verify and install the same manager and application cache. Use **1** to set up a node. `--menu-only` installs without opening the menu. Run `r4` to reopen it later.
 
 | Supported host | Host-managed tools and optional features |
 |---|---|
@@ -39,12 +57,18 @@ Two R4 helpers for certificate recovery and website rate protection ship in the 
 
 Use **E** or `r4 software` to compare installed versions with the local bundle. **E → 2** or `r4 software --verify` verifies the cached applications. `--all` includes host tools. `--json` returns a machine-readable inventory.
 
-To upgrade, upload the new .run file and run it with **`--upgrade`** from an independent console. Alternatively install the new bundle with `--menu-only`, then choose **E → 3** or run `r4 update`. R4 updates only deployed applications with changed binaries. It stops affected services, backs up affected panel data, verifies the new programs and restarts only the services that were running. It attempts to restore the previous installation if checks fail. Keep a separate backup of important panel data.
+To upgrade online from an independent console, download the new installer and pass `--upgrade`. For an offline upgrade, upload the new .run file and run it with the same flag.
+
+```sh
+curl -fsSL --retry 3 https://github.com/Jsjismsk/Reality443/releases/latest/download/install.sh -o /root/r4-install.sh && sh /root/r4-install.sh --upgrade
+```
+
+Alternatively install the new bundle with `--menu-only`, then choose **E → 3** or run `r4 update`. R4 updates only deployed applications with changed binaries. It stops affected services, backs up affected panel data, verifies the new programs and restarts only the services that were running. It attempts to restore the previous installation if checks fail. Keep a separate backup of important panel data.
 
 
 ## Language
 
-The offline installer starts in Chinese by default. Press **L** or run `r4 lang` to choose English, Chinese or Russian. You can also set the language directly with `r4 lang en`, `r4 lang zh` or `r4 lang ru`. R4 remembers the selection.
+Both installers start in Chinese by default. Press **L** or run `r4 lang` to choose English, Chinese or Russian. You can also set the language directly with `r4 lang en`, `r4 lang zh` or `r4 lang ru`. R4 remembers the selection.
 
 ## Using the menu
 
@@ -374,7 +398,7 @@ The editable sources are in `src/`, `tools/acme-recovery/` and `tools/siteguard/
 (cd tools/siteguard && go test -race ./...)
 sh tools/build-acme.sh
 sh tools/build-siteguard.sh
-python3 tools/build.py
+python3 tools/pack.py --cache dist/cache
 python3 -m unittest discover -s tests
 ```
 
@@ -382,7 +406,7 @@ With local Caddy, Xray and OpenSSL executables, run `python3 tools/check-local.p
 
 With Mihomo supplied, the offline checks additionally use curl to transfer the local HTTPS page through each Vision profile. They verify that omitting the required flow on a TCP + ENC client fails. Tested with [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36).
 
-### Build the offline release
+### Build the online and offline release together
 
 The release workstation uses Go, Python 3, curl and GitHub CLI. Rebuild the two helpers with the release Go version (1.27.5 for this release) before packaging. The ACME helper uses [acmez v3.2.0](https://github.com/mholt/acmez/tree/v3.2.0). Build-time dependencies are recorded in its go.mod and go.sum.
 
@@ -392,4 +416,4 @@ sh tools/build-siteguard.sh
 python3 tools/pack.py --cache dist/cache
 ```
 
-The default pack command uses the committed release lock and produces a single .run file under dist. For an intentional update on the release workstation, run `python3 tools/offline_components.py --refresh --cache dist/cache`, review the lock, upstream licenses and compatibility, update the manager version and documentation, then repack. The resolver only accepts official non-prerelease assets with matching GitHub digests. The installer never contacts this resolver.
+The pack command uses the committed component lock. It generates the complete .run file under dist, records both architecture ranges and SHA-256 digests in `tools/release-payloads.json`, then renders `install.sh`. Publish install.sh and the matching .run file together. Do not replace just one of these assets in a published version. For an intentional update on the release workstation, run `python3 tools/offline_components.py --refresh --cache dist/cache`, review the lock, upstream licenses and compatibility, update the manager version and documentation, then repack. The resolver only accepts official non-prerelease assets with matching GitHub digests. The installer never contacts this resolver. To build a manager for development without release metadata, use `python3 tools/build.py --manager-only`. To reproduce the checked-in scripts from the published lock, run `python3 tools/build.py`.

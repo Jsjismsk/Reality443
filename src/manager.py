@@ -48,7 +48,7 @@ else:
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.12.0"
+VERSION = "1.12.1"
 bundle = OfflineBundle(sys.modules[__name__])
 apps = PanelServices(sys.modules[__name__])
 targets = RealityTargets(sys.modules[__name__])
