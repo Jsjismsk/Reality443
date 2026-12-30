@@ -145,13 +145,13 @@ class LocalMonitor(unittest.TestCase):
         self.mock(m.apps, "check_available")
         self.mock(m, "ask", return_value="5")
         m.bundled_file.side_effect = OSError("private network details")
-        with self.assertRaisesRegex(RuntimeError, "offline bundle.*P → 5") as error:
+        with self.assertRaisesRegex(RuntimeError, "online installer.*--upgrade.*P → 5") as error:
             m.apps.menu()
         self.assertNotIn("private network details", str(error.exception))
         self.output.truncate(0)
         self.output.seek(0)
         m.apps.auto_monitor()
-        self.assertIn("offline bundle", self.output.getvalue())
+        self.assertIn("--upgrade", self.output.getvalue())
         self.assertEqual(self.output.getvalue().count("P → 5"), 1)
         self.assertNotIn("private network details", self.output.getvalue())
         m.apps.local_target.assert_not_called()

@@ -34,6 +34,7 @@ type fakeCA struct {
 	orders, finals, gets, missing int
 	private                       *ecdsa.PrivateKey
 	root                          *x509.Certificate
+	tlsRoot                       *x509.Certificate
 	chain                         []byte
 }
 
@@ -81,7 +82,9 @@ func (f *fakeCA) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		enc.Encode(map[string]any{"status": a, "identifier": map[string]string{"type": "dns", "value": "example.org"}, "challenges": []map[string]string{{"type": "http-01", "status": a, "token": "exampletoken", "url": f.host + "/check"}}})
 	case "/check":
-		resp, e := http.Get("http://" + f.ln.Addr().String() + "/.well-known/acme-challenge/exampletoken")
+		req, _ := http.NewRequest("GET", "http://"+f.ln.Addr().String()+"/.well-known/acme-challenge/exampletoken", nil)
+		req.Host = "example.org"
+		resp, e := http.DefaultClient.Do(req)
 		if e != nil {
 			f.t.Error(e)
 			w.WriteHeader(400)
@@ -146,6 +149,7 @@ func trial(t *testing.T) (*fakeCA, func() *job) {
 	server := httptest.NewTLSServer(http.HandlerFunc(ca.handle))
 	t.Cleanup(server.Close)
 	ca.host = server.URL
+	ca.tlsRoot = server.Certificate()
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.root)
 	base := t.TempDir()

@@ -37,6 +37,8 @@ body = (
     body[: body.index("if __package__:")]
     + tune_source
     + (src / "offline.py").read_text() + "\n"
+    + (src / "updates.py").read_text() + "\n"
+    + (src / "certificates.py").read_text() + "\n"
     + (src / "linux.py").read_text()
     + "\n"
     + (src / "terminal.py").read_text()

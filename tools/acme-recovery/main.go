@@ -446,6 +446,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--refresh" {
+		os.Exit(refreshCommand(os.Args[2]))
+	}
 	if len(os.Args) != 3 || !domainName.MatchString(os.Args[1]) || strings.Contains(os.Args[1], "..") {
 		os.Exit(2)
 	}

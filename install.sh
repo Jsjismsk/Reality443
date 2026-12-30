@@ -4,10 +4,11 @@ set -eu
 umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-version='1.12.1'
-manager_sha='4784a5a3ad82a4a4c5770a632a2f3b367e9d120c3bc5fd070f6b03c5fee7ce52'
-amd64_payload='16 86830 7909194593a98157248163f0d74e2d3bbf0e2403fc62ce52f29d1dd030cf0447'
-arm64_payload='86846 79640 dcf265e454e27c7c1f28bc5eb2998994d930378ebada6110ce01cd7efd0f9abd'
+version='1.13.0'
+manager_sha='e8445e291d19a118621648ce823b3ddde863a3a6c36c821ac2a9a4e3626f53ab'
+components_sha='64549268b984453a41851355c895b8b075c431519d5f49c6b05767adf770ddb0'
+amd64_payload='16 87520 f498d34d11d1ace4490107e43dfadcd13824fe106feed40f5af4539c0ec4348d'
+arm64_payload='87536 80250 e22d1f03e10ffadd42b1d75e41855a3b0131e4833d830fc72a7ba657eaf7335e'
 language=${R4_LANG:-}
 if [ -z "$language" ] && [ -f /etc/r4-language ] && [ ! -L /etc/r4-language ]; then
   IFS= read -r language < /etc/r4-language || :
@@ -20,8 +21,92 @@ die() { msg "$@" >&2; exit 1; }
 bad() {
   die '安装包损坏或不完整，已停止。' 'Damaged or incomplete installation package.' 'Неполный или повреждённый установщик.'
 }
+# One probe before installation and the same probe after apt/apk completes.
+# Keep this POSIX sh. Minimal images often lack a downloader or Python.
 python_ready() {
-  /usr/bin/python3 -I -c 'import sys, ssl, gzip, ctypes, sqlite3; sys.exit(sys.version_info < (3,9))' 2>/dev/null
+  [ -x /usr/bin/python3 ] && /usr/bin/python3 -I -c '
+import sys
+if sys.version_info < (3,9): raise SystemExit(1)
+import ctypes, fcntl, grp, gzip, hashlib, ipaddress, json, pwd, socket, sqlite3, ssl
+import subprocess, tempfile, urllib.request, zipfile, zlib
+assert ssl.HAS_TLSv1_3 and hasattr(ssl._ssl, "_test_decode_cert")
+assert sqlite3.connect(":memory:").execute("select 1").fetchone() == (1,)
+' </dev/null >/dev/null 2>&1
+}
+need_package() {
+  missing="$missing $2"
+  case " $packages " in *" $1 "*) ;; *) packages="$packages $1" ;; esac
+}
+need_tools() {
+  package=$1
+  shift
+  for tool in "$@";do
+    command -v "$tool" >/dev/null 2>&1 || need_package "$package" "$tool"
+  done
+}
+probe_host() {
+  missing=''
+  packages=''
+  if python_ready;then
+    python_ok=yes
+  else
+    python_ok=no
+    need_package python3 'Python3.9+/ssl/sqlite3/ctypes'
+  fi
+  if [ ! -s /etc/ssl/certs/ca-certificates.crt ] || { [ "$python_ok" = yes ] && ! trusted_ca; };then
+    need_package ca-certificates 'CA'
+  fi
+  if [ "$delivery" = online ];then
+    check_download_tool
+  fi
+  if [ "$ID" = alpine ];then basic=busybox;else basic=coreutils;fi
+  need_tools "$basic" dd sha256sum mktemp mkdir mv rm chmod tr id uname
+  need_tools tar tar
+  need_tools nftables nft
+  if [ "$ID" = alpine ];then
+    ip -j link show lo >/dev/null 2>&1 || need_package iproute2 'ip/JSON'
+    need_tools iproute2-ss ss
+    need_tools iproute2-tc tc
+    need_tools libcap-setcap setcap
+    need_tools openrc rc-service rc-update start-stop-daemon
+    need_tools busybox adduser addgroup deluser delgroup
+  else
+    need_tools passwd useradd groupadd userdel groupdel
+    need_tools systemd systemctl systemd-run
+    need_tools iproute2 ss tc
+    ip -j link show lo >/dev/null 2>&1 || need_package iproute2 'ip/JSON'
+  fi
+}
+trusted_ca() {
+  /usr/bin/python3 -I -c 'import ssl,sys; sys.exit(not ssl.create_default_context().get_ca_certs())' </dev/null >/dev/null 2>&1
+}
+check_host() {
+  probe_host
+  if [ -n "$missing" ] && [ "$delivery" = online ] && [ "$mode" != check ];then
+    msg "正在补齐系统依赖 ·$packages" "Installing missing system packages ·$packages" "Установка недостающих пакетов ·$packages"
+    # All package names are fixed in probe_host.
+    # shellcheck disable=SC2086
+    install_missing $packages
+    hash -r 2>/dev/null || :
+    probe_host
+  fi
+  if [ -n "$missing" ];then
+    msg "缺失或不可用 ·$missing" "Missing or unusable ·$missing" "Отсутствуют или не работают ·$missing"
+    die "请检查这些系统包 ·$packages" "Check these host packages ·$packages" "Проверьте системные пакеты ·$packages"
+  fi
+  python_ver=$(/usr/bin/python3 -I -c 'import platform;print(platform.python_version())')
+  msg "依赖检查通过 · Python $python_ver · CA 信任库 · 服务管理 · 网络工具" \
+      "Prerequisites verified · Python $python_ver · CA store · services · network tools" \
+      "Проверка пройдена · Python $python_ver · хранилище CA · службы · сеть"
+  if [ "$ID" = alpine ] && [ -x /etc/init.d/networking ] && [ ! -s /etc/network/interfaces ] \
+      && ! rc-service networking status >/dev/null 2>&1;then
+    msg 'OpenRC 的 networking 尚未配置。请确认已有服务提供 net，否则 Caddy 等服务可能无法启动。' \
+        'OpenRC networking is unconfigured. Check that a service provides net before starting Caddy.' \
+        'Сеть OpenRC не настроена. Для запуска Caddy нужна служба, предоставляющая net.'
+  fi
+  if ! command -v fail2ban-client >/dev/null;then
+    msg '未安装可选的 Fail2ban，仅 SSH 和网站封禁需要它。' 'Fail2ban is optional for SSH and website bans.' 'Fail2ban нужен только для блокировок SSH и сайта.'
+  fi
 }
 usage() {
   printf 'Usage · Reality443 v%s  /  Linux amd64 + arm64\n' "$version"
@@ -47,12 +132,13 @@ cleanup() {
 # This provider is only included in install.sh. The self-extracting .run
 # contains no package manager calls, release URLs or network download code.
 download_url="https://github.com/Jsjismsk/Reality443/releases/download/v$version/Reality443-v$version-offline.run"
-full_sha='e46407cfe261a0e60d953e8f6aaa07a0b826b8f6ba39bc679badf07d3ade92ac'
-full_size='170481664'
+full_sha='c334c1e2f2505a59ac5d496f93e1bc7de4d7decd1cf3609c1f8204cc5d78bd38'
+full_size='171812864'
 
 select_source() {
-  adjacent=$(dirname "$0")/Reality443-v$version-offline.run
-  if [ "$seen_local" = yes ] || { [ -f "$0" ] && [ -f "$adjacent" ]; }; then
+  adjacent=./Reality443-v$version-offline.run
+  case "$0" in */*) adjacent=${0%/*}/Reality443-v$version-offline.run ;; esac
+  if [ "$seen_local" = yes ] || { [ "$mode" = verify ] && [ -f "$0" ] && [ -f "$adjacent" ]; }; then
     if [ ! -f "$adjacent" ] || [ -L "$adjacent" ];then
       die "未找到同目录的 Reality443-v$version-offline.run，未联网。" \
           'Missing local offline .run file. No download attempted.' \
@@ -65,36 +151,24 @@ select_source() {
   source_file=''
 }
 
+check_download_tool() {
+    case "$(curl -q --version 2>/dev/null || :)" in
+      *" https "*) ;;
+      *) need_package curl 'curl/HTTPS' ;;
+    esac
+}
+
 install_missing() {
-  if [ -n "$source_file" ] || [ "$mode" = check ];then return 0;fi
-  set --
-  python_ready || set -- "$@" python3
-  [ -s /etc/ssl/certs/ca-certificates.crt ] || set -- "$@" ca-certificates
-  command -v curl >/dev/null || set -- "$@" curl
-  command -v tar >/dev/null || set -- "$@" tar
-  command -v nft >/dev/null || set -- "$@" nftables
-  if [ "$ID" = alpine ]; then
-    ip -j link show lo >/dev/null 2>&1 || set -- "$@" iproute2
-    command -v ss >/dev/null || set -- "$@" iproute2-ss
-    command -v tc >/dev/null || set -- "$@" iproute2-tc
-    command -v setcap >/dev/null || set -- "$@" libcap-setcap
-  else
-    if ! command -v useradd >/dev/null || ! command -v groupadd >/dev/null;then
-      set -- "$@" passwd
-    fi
-    if ! command -v ip >/dev/null || ! command -v ss >/dev/null || ! command -v tc >/dev/null;then
-      set -- "$@" iproute2
-    fi
-  fi
   [ "$#" -gt 0 ] || return 0
-  msg "在线补齐系统依赖 · $*" "Installing missing system packages · $*" "Установка недостающих пакетов · $*"
+  if [ "$ID" = alpine ];then manager=apk;else manager=apt-get;fi
+  command -v "$manager" >/dev/null || die "找不到 $manager" "Cannot find $manager" "Не найден $manager"
   (
     umask 022
     if [ "$ID" = alpine ];then
       apk add --no-cache "$@"
     else
       export DEBIAN_FRONTEND=noninteractive
-      apt-get update && apt-get install -y --no-install-recommends --no-remove "$@"
+      apt-get -o Acquire::Retries=3 update && apt-get install -o Acquire::Retries=3 -y --no-install-recommends --no-remove "$@"
     fi
   ) </dev/null >/dev/null 2>&1 || die \
     "系统依赖安装失败。请检查软件源 · $*" \
@@ -146,6 +220,7 @@ fetch_archive() {
 }
 
 main() {
+delivery=online
 source_file=$0
 mode=menu
 seen_local=no
@@ -169,12 +244,18 @@ realm             v2.9.6       zhboner/realm
 mmw               v0.10.1      iluobei/miaomiaowu
 komari            1.7.1        komari-monitor/komari
 komari-agent      1.7.10       komari-monitor/komari-agent
-r4-acme           1.12.1       Jsjismsk/Reality443
-r4-siteguard      1.12.1       Jsjismsk/Reality443'
+r4-acme           1.13.0       Jsjismsk/Reality443
+r4-siteguard      1.13.0       Jsjismsk/Reality443'
   exit 0
 fi
+if [ "$mode" = upgrade ] && { [ "$delivery" = local ] || [ "$seen_local" = yes ]; };then
+  die '更新仅支持在线方式。请运行 r4 update。' 'Updates require an online release. Run r4 update.' 'Для обновления нужен интернет. Запустите r4 update.'
+fi
 if [ "$mode" != check ];then select_source;fi
-for tool in dd sha256sum;do command -v "$tool" >/dev/null || die "$tool 缺失" "Missing $tool" "Нет $tool";done
+if [ "$seen_local" = yes ];then delivery=local;fi
+if [ "$mode" = verify ];then
+  for tool in dd sha256sum;do command -v "$tool" >/dev/null || die "$tool 缺失" "Missing $tool" "Нет $tool";done
+fi
 if [ "$mode" = verify ] && [ -n "$source_file" ];then
   # The generator supplies only space-separated integers and a hex digest.
   # shellcheck disable=SC2086
@@ -201,48 +282,22 @@ if [ "$mode" = verify ];then
   exit 0
 fi
 [ -r /etc/os-release ] || die '找不到系统信息。' 'Missing OS information.' 'Не найдена информация об ОС.'
+# shellcheck disable=SC1091
 . /etc/os-release
 case "$ID" in
  debian) [ -d /run/systemd/system ] || die 'Debian 需要 systemd。' 'Debian needs systemd.' 'Для Debian нужен systemd.'
-  packages='python3 ca-certificates passwd iproute2 nftables'
-  tools='systemctl groupadd useradd' ;;
- alpine) packages='python3 ca-certificates iproute2 iproute2-ss iproute2-tc nftables libcap-setcap'
-  tools='rc-service rc-update adduser addgroup' ;;
+  ;;
+ alpine) ;;
  *) die '仅支持 Debian 与 Alpine Linux。' 'Requires Debian or Alpine Linux.' 'Нужна Debian или Alpine Linux.' ;;
 esac
 msg "[1/4] 检查系统环境 · $ID" "[1/4] Checking host · $ID" "[1/4] Проверка системы · $ID"
 if [ "$mode" != check ];then
   [ "$(id -u)" = 0 ] || die '请以 root 运行。' 'Run as root.' 'Запустите от root.'
-  install_missing
-fi
-missing=''
-for tool in tar mktemp $tools;do
-  command -v "$tool" >/dev/null || missing="$missing $tool"
-done
-if ! python_ready;then
-  missing="$missing /usr/bin/python3>=3.9"
-fi
-optional=''
-opt_tools='ip ss tc nft fail2ban-client'
-if [ "$ID" = alpine ];then opt_tools="$opt_tools setcap";fi
-for tool in $opt_tools;do
-  command -v "$tool" >/dev/null || optional="$optional $tool"
-done
-if [ -n "$missing$optional" ];then
-  if [ -n "$missing" ];then
-    msg "缺少必要工具 ·$missing" "Missing prerequisites ·$missing" "Отсутствуют обязательные компоненты ·$missing"
-  fi
-  if [ -n "$optional" ];then
-    msg "部分功能需要 ·$optional" "Required by some features ·$optional" "Требуется для некоторых функций ·$optional"
-  fi
-  if [ -n "$missing" ] || [ "$optional" != " fail2ban-client" ];then
-    msg "相关系统包 · $packages" "Host packages · $packages" "Системные пакеты · $packages"
-  fi
-  if ! command -v fail2ban-client >/dev/null;then
-    msg 'Fail2ban 仅用于 SSH 与网站封禁，可按需准备。' 'Fail2ban is optional for SSH and website bans.' 'Fail2ban нужен только для блокировок.'
+  if [ "$delivery" = local ] && { [ -e /usr/local/bin/r443 ] || [ -e /opt/r4-offline ]; };then
+    die '本机已安装 R4。请运行 r4 update 在线更新。' 'R4 is installed. Run r4 update to upgrade online.' 'R4 уже установлен. Обновите через r4 update.'
   fi
 fi
-[ -z "$missing" ] || die '请先准备缺少的必要系统依赖。' 'Prepare the missing host prerequisites first.' 'Сначала подготовьте системные зависимости.'
+check_host
 if [ "$mode" = check ];then exit 0;fi
 if [ -n "$source_file" ];then [ -f "$source_file" ] || bad;fi
 [ ! -L /opt ] || bad
@@ -259,10 +314,13 @@ printf '%s  %s\n' "$3" "$stage/archive.tar" | sha256sum -c - >/dev/null || bad
 tar -xf "$stage/archive.tar" -C "$stage" || bad
 rm "$stage/archive.tar"
 printf '%s  %s\n' "$manager_sha" "$stage/r443" | sha256sum -c - >/dev/null || bad
+printf '%s  %s\n' "$components_sha" "$stage/bundle/components.json" | sha256sum -c - >/dev/null || bad
 [ "$(/usr/bin/python3 -I "$stage/r443" version)" = "$version" ] || bad
 msg '[3/4] 安装 R4 并核验组件' '[3/4] Installing R4 and verifying components' '[3/4] Установка и проверка компонентов'
 set -- _install-bundle "$stage/bundle"
-if [ "$mode" = upgrade ];then set -- "$@" --upgrade;fi
+if [ "$delivery" = online ] && { [ "$mode" = upgrade ] || [ -e /usr/local/bin/r443 ] || [ -e /opt/r4-offline ]; };then
+  set -- "$@" --upgrade
+fi
 R4_LANG="$language" /usr/bin/python3 -I "$stage/r443" "$@"
 if [ ! -e /etc/r4-language ] && [ ! -L /etc/r4-language ];then
   /usr/local/bin/r443 lang "$language" >/dev/null

@@ -1,0 +1,238 @@
+{
+  "Software and online updates": [
+    "软件与在线更新",
+    "Программы и обновления"
+  ],
+  "Software updates": [
+    "软件更新",
+    "Обновления"
+  ],
+  "Check for online updates": [
+    "检查在线更新",
+    "Проверить обновления"
+  ],
+  "Current R4": [
+    "当前版本",
+    "Текущая версия R4"
+  ],
+  "Latest stable R4": [
+    "最新稳定版",
+    "Стабильная версия R4"
+  ],
+  "Latest bundle": [
+    "新版内置",
+    "В новом выпуске"
+  ],
+  "Bundle only": [
+    "未部署",
+    "Не установлено"
+  ],
+  "Update": [
+    "更新",
+    "Обновить"
+  ],
+  "Unchanged": [
+    "无变化",
+    "Без изменений"
+  ],
+  "The local R4 version is newer. Downgrades are blocked.": [
+    "本机版本更高，已阻止降级。",
+    "Локальная версия новее. Понижение версии запрещено."
+  ],
+  "R4 and installed components are up to date.": [
+    "脚本和已部署组件均为当前稳定版。",
+    "Установлены актуальные версии R4 и компонентов."
+  ],
+  "Online update": [
+    "在线更新",
+    "Онлайн-обновление"
+  ],
+  "Update R4 and installed components": [
+    "一键更新脚本和已部署组件",
+    "Обновить R4 и установленные компоненты"
+  ],
+  "Keep configuration and data. Only affected services restart. Back up important data first.": [
+    "保留配置和数据，仅重启受影响的服务。建议先备份重要数据。",
+    "Настройки и данные сохранятся. Перезапустятся только затронутые службы. Сохраните копию важных данных."
+  ],
+  "Online update failed. Check the preceding messages.": [
+    "在线更新失败，请查看上方提示。",
+    "Не удалось обновить. Проверьте сообщения выше."
+  ],
+  "Cannot verify the installed version. Run r4 version and r4 software --verify.": [
+    "未能核实已安装版本。请执行 r4 version 和 r4 software --verify。",
+    "Не удалось проверить версию. Запустите r4 version и r4 software --verify."
+  ],
+  "R4 version and bundled files verified.": [
+    "脚本版本和内置应用校验通过。",
+    "Версия R4 и файлы пакета проверены."
+  ],
+  "The release metadata or checksum is invalid. No update was started.": [
+    "版本信息或校验值不匹配，未执行更新。",
+    "Некорректные данные выпуска или контрольная сумма. Обновление не начато."
+  ],
+  "Cannot reach the official release. Check your network and retry.": [
+    "无法连接官方发布页。请检查网络后重试。",
+    "Нет доступа к странице выпуска. Проверьте сеть и повторите попытку."
+  ],
+  "Certificates and renewal": [
+    "证书管理与续期",
+    "Сертификаты и продление"
+  ],
+  "Certificates": [
+    "证书管理",
+    "Сертификаты"
+  ],
+  "Certificate": [
+    "证书状态",
+    "Состояние"
+  ],
+  "Refresh a certificate": [
+    "手动刷新证书",
+    "Обновить сертификат"
+  ],
+  "Refresh this domain now": [
+    "立即刷新该域名的证书",
+    "Обновить для этого домена"
+  ],
+  "Use": [
+    "用途",
+    "Назначение"
+  ],
+  "Static site": [
+    "静态网站",
+    "Статический сайт"
+  ],
+  "Expires (UTC)": [
+    "到期时间 (UTC)",
+    "Истекает (UTC)"
+  ],
+  "Remaining": [
+    "剩余",
+    "Осталось"
+  ],
+  "{days} days": [
+    "{days} 天",
+    "{days} дн."
+  ],
+  "< 1d": [
+    "不足 1 天",
+    "< 1 дн."
+  ],
+  "Expired": [
+    "已过期",
+    "Истёк"
+  ],
+  "In use": [
+    "使用中",
+    "Активен"
+  ],
+  "On disk": [
+    "仅磁盘",
+    "На диске"
+  ],
+  "Saved copy": [
+    "保存的副本",
+    "Копия"
+  ],
+  "Untrusted": [
+    "验证失败",
+    "Не проверен"
+  ],
+  "Auto-renew": [
+    "自动续期",
+    "Автопродление"
+  ],
+  "Unconfirmed": [
+    "未确认",
+    "Не подтверждено"
+  ],
+  "Paused": [
+    "已暂停",
+    "Приостановлено"
+  ],
+  "No local R4 certificates.": [
+    "暂无 R4 管理的本机证书。",
+    "Нет локальных сертификатов R4."
+  ],
+  "Select one active R4 domain with confirmed automatic renewal.": [
+    "请选择一个已确认开启自动续期、正在使用的 R4 域名。",
+    "Выберите активный домен R4 с подтверждённым автопродлением."
+  ],
+  "Check the certificate, DNS, TCP 80 and Caddy logs.": [
+    "请核查证书、DNS 记录、TCP 80 和 Caddy 日志。",
+    "Проверьте сертификат, DNS, порт TCP 80 и журнал Caddy."
+  ],
+  "The served certificate differs from storage.": [
+    "当前提供的证书与磁盘证书不同。",
+    "Активный сертификат отличается от сохранённого."
+  ],
+  "A manual renewal uses a CA order and briefly restarts Caddy and dependent services. Avoid repeated requests.": [
+    "手动刷新会向签发机构申请证书，并短暂重启 Caddy 和依赖它的服务。频繁申请可能触发限流。",
+    "Будет отправлен запрос в центр сертификации. Caddy и зависимые службы ненадолго перезапустятся. Не повторяйте запросы часто."
+  ],
+  "An ACME order is already pending. No duplicate order was placed.": [
+    "已有签发订单正在处理，未重复申请。",
+    "Заявка ACME уже обрабатывается. Повторного запроса не было."
+  ],
+  "Certificate storage changed or is incomplete. Check the certificate list again.": [
+    "证书文件已变化或不完整，请重新查看证书列表。",
+    "Файлы сертификата изменились или неполны. Обновите список."
+  ],
+  "Certificate issuance failed. Check DNS, TCP 80 and the CA. Existing certificates were kept.": [
+    "证书签发失败，原证书已保留。请检查 DNS、TCP 80 和签发机构状态。",
+    "Сертификат не выпущен. Сохранены прежние файлы. Проверьте DNS, TCP 80 и центр сертификации."
+  ],
+  "Could not activate and verify the new certificate.": [
+    "新证书启用或验证失败。",
+    "Не удалось активировать и проверить новый сертификат."
+  ],
+  "Cannot confirm rollback. Check the Caddy certificate files and service status.": [
+    "无法确认是否已回退，请检查 Caddy 证书文件和服务状态。",
+    "Не удалось подтвердить откат. Проверьте файлы и состояние Caddy."
+  ],
+  "The previous certificate files were restored.": [
+    "已恢复刷新前的证书文件。",
+    "Прежние файлы сертификата восстановлены."
+  ],
+  "A newer certificate is already on disk. Loading it without another CA order.": [
+    "磁盘上已有更新的证书，正在加载，不重复申请。",
+    "На диске есть более новый сертификат. Загружаем без повторного запроса."
+  ],
+  "Requesting and verifying a new certificate": [
+    "正在申请并验证新证书",
+    "Запрос и проверка нового сертификата"
+  ],
+  "The live TLS certificate was verified.": [
+    "已通过 TLS 握手确认当前使用的证书。",
+    "Активный сертификат подтверждён через TLS."
+  ],
+  "Updates require an online release. Run r4 update.": [
+    "请运行 r4 update 在线更新。",
+    "Для обновления нужен интернет. Запустите r4 update."
+  ],
+  "Application cache repair required.": [
+    "应用缓存不完整，需要从远程重新获取。",
+    "Необходимо восстановить кэш приложений из выпуска."
+  ],
+  "Checking release and installed components": [
+    "正在核对稳定版和已部署组件",
+    "Проверка выпуска и установленных компонентов"
+  ],
+  "No certificate is ready for manual renewal. Check the active site and Caddy first.": [
+    "暂无可手动刷新的证书，请先检查站点和 Caddy 的运行状态。",
+    "Нет сертификатов для ручного обновления. Проверьте сайт и состояние Caddy."
+  ],
+  "Issuing": [
+    "签发中",
+    "Выпуск"
+  ],
+  "Renewing": [
+    "续期中",
+    "Продление"
+  ],
+  "Caddy is processing the order. Check again later.": [
+    "Caddy 正在处理签发订单，请稍后查看，无须重复申请。",
+    "Caddy обрабатывает заявку. Проверьте позже."
+  ]
+}

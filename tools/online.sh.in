@@ -5,8 +5,9 @@ full_sha='@FULL_SHA@'
 full_size='@FULL_SIZE@'
 
 select_source() {
-  adjacent=$(dirname "$0")/Reality443-v$version-offline.run
-  if [ "$seen_local" = yes ] || { [ -f "$0" ] && [ -f "$adjacent" ]; }; then
+  adjacent=./Reality443-v$version-offline.run
+  case "$0" in */*) adjacent=${0%/*}/Reality443-v$version-offline.run ;; esac
+  if [ "$seen_local" = yes ] || { [ "$mode" = verify ] && [ -f "$0" ] && [ -f "$adjacent" ]; }; then
     if [ ! -f "$adjacent" ] || [ -L "$adjacent" ];then
       die "未找到同目录的 Reality443-v$version-offline.run，未联网。" \
           'Missing local offline .run file. No download attempted.' \
@@ -19,36 +20,24 @@ select_source() {
   source_file=''
 }
 
+check_download_tool() {
+    case "$(curl -q --version 2>/dev/null || :)" in
+      *" https "*) ;;
+      *) need_package curl 'curl/HTTPS' ;;
+    esac
+}
+
 install_missing() {
-  if [ -n "$source_file" ] || [ "$mode" = check ];then return 0;fi
-  set --
-  python_ready || set -- "$@" python3
-  [ -s /etc/ssl/certs/ca-certificates.crt ] || set -- "$@" ca-certificates
-  command -v curl >/dev/null || set -- "$@" curl
-  command -v tar >/dev/null || set -- "$@" tar
-  command -v nft >/dev/null || set -- "$@" nftables
-  if [ "$ID" = alpine ]; then
-    ip -j link show lo >/dev/null 2>&1 || set -- "$@" iproute2
-    command -v ss >/dev/null || set -- "$@" iproute2-ss
-    command -v tc >/dev/null || set -- "$@" iproute2-tc
-    command -v setcap >/dev/null || set -- "$@" libcap-setcap
-  else
-    if ! command -v useradd >/dev/null || ! command -v groupadd >/dev/null;then
-      set -- "$@" passwd
-    fi
-    if ! command -v ip >/dev/null || ! command -v ss >/dev/null || ! command -v tc >/dev/null;then
-      set -- "$@" iproute2
-    fi
-  fi
   [ "$#" -gt 0 ] || return 0
-  msg "在线补齐系统依赖 · $*" "Installing missing system packages · $*" "Установка недостающих пакетов · $*"
+  if [ "$ID" = alpine ];then manager=apk;else manager=apt-get;fi
+  command -v "$manager" >/dev/null || die "找不到 $manager" "Cannot find $manager" "Не найден $manager"
   (
     umask 022
     if [ "$ID" = alpine ];then
       apk add --no-cache "$@"
     else
       export DEBIAN_FRONTEND=noninteractive
-      apt-get update && apt-get install -y --no-install-recommends --no-remove "$@"
+      apt-get -o Acquire::Retries=3 update && apt-get install -o Acquire::Retries=3 -y --no-install-recommends --no-remove "$@"
     fi
   ) </dev/null >/dev/null 2>&1 || die \
     "系统依赖安装失败。请检查软件源 · $*" \

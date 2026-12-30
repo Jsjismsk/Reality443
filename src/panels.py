@@ -113,7 +113,7 @@ class PanelServices:
                 if not local:
                     raise
                 raise LocalAgentFileError(m.tr(
-                    "The local Agent file is unavailable. Restore the offline bundle and retry with P → 5."
+                    "The Agent file is unavailable. Run the online installer with --upgrade, then retry with P → 5."
                 )) from None
             (dest / "program").chmod(0o755)
             info = config[key] = {"version": version, "sha256": digest}

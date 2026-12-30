@@ -1,6 +1,6 @@
-# R4 · Reality443 v1.12.1
+# R4 · Reality443 v1.13.0
 
-**[Online installer](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/install.sh)** · **[Offline installer](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run)** · [SHA-256](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.12.1)
+**[Online installer](https://github.com/Jsjismsk/Reality443/releases/download/v1.13.0/install.sh)** · **[Offline installer](https://github.com/Jsjismsk/Reality443/releases/download/v1.13.0/Reality443-v1.13.0-offline.run)** · [SHA-256](https://github.com/Jsjismsk/Reality443/releases/download/v1.13.0/SHA256SUMS) · [Release notes](https://github.com/Jsjismsk/Reality443/releases/tag/v1.13.0)
 
 [中文安装与操作指南](docs/guide-zh.md) · [完整软件清单、系统依赖和升级说明](docs/components-zh.md)
 
@@ -20,17 +20,17 @@ curl -fsSL https://raw.githubusercontent.com/Jsjismsk/Reality443/main/install.sh
 
 The script checks the Linux architecture and fetches the corresponding part of the pinned R4 release over HTTPS. It verifies SHA-256 before unpacking. If the server returns the entire file, the script verifies the full file and then the selected part. It never asks the individual application projects for newer versions.
 
-Online installation uses apt or apk only for missing host prerequisites such as Python, the CA store, curl, iproute2 and nftables. Fail2ban remains optional. If curl is missing, prepare it first with `apt-get update && apt-get install -y ca-certificates curl` on Debian or `apk add --no-cache ca-certificates curl` on Alpine.
+Before unpacking, the online installer checks Python 3.9+ at `/usr/bin/python3` and required modules including TLS, SQLite, gzip and ctypes. It checks the CA store, HTTPS downloader, account and service utilities, archive tools, iproute2 and nftables. It asks apt or apk for missing packages and repeats the checks before activating R4. Use `sh install.sh --check` for a read-only report. Fail2ban remains optional. If curl is missing, prepare it first with `apt-get update && apt-get install -y ca-certificates curl` on Debian or `apk add --no-cache ca-certificates curl` on Alpine.
 
-## Offline installation
+## Offline first installation
 
-Upload just [Reality443-v1.12.1-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run) and run it as root from its directory.
+Upload just [Reality443-v1.13.0-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.13.0/Reality443-v1.13.0-offline.run) and run it as root from its directory.
 
 ```sh
-sh Reality443-v1.12.1-offline.run
+sh Reality443-v1.13.0-offline.run
 ```
 
-The .run file includes both CPU variants and never contacts a package mirror. It needs Python 3.9+ at `/usr/bin/python3` and the appropriate host tools. Run it with `--check` to inspect prerequisites. If you already have both files together, `sh install.sh --local` explicitly requires the adjacent matching .run file and stops if it is missing. A saved install.sh also prefers this matching local file by default.
+The .run file includes both CPU variants and never contacts a package mirror. It needs Python 3.9+ at `/usr/bin/python3` and the appropriate host tools. Run it with `--check` to inspect prerequisites. If you already have both files together, `sh install.sh --local` explicitly requires the adjacent matching .run file and stops if it is missing. An ordinary online installation always uses the remote package. Offline packages only support a first installation.
 
 Both methods verify and install the same manager and application cache. Use **1** to set up a node. `--menu-only` installs without opening the menu. Run `r4` to reopen it later.
 
@@ -57,13 +57,19 @@ Two R4 helpers for certificate recovery and website rate protection ship in the 
 
 Use **E** or `r4 software` to compare installed versions with the local bundle. **E → 2** or `r4 software --verify` verifies the cached applications. `--all` includes host tools. `--json` returns a machine-readable inventory.
 
-To upgrade online from an independent console, download the new installer and pass `--upgrade`. For an offline upgrade, upload the new .run file and run it with the same flag.
+### Online updates
+
+Choose **E → 3** to compare the running R4 version and installed programs with the latest stable R4 release. Select **1** to apply it. **0** cancels. The check is opt-in. It downloads release metadata and the program catalog without sending local configuration or inventory. The terminal equivalent is `r4 check-update [--json]` to preview and `r4 update` to apply.
+
+The manager verifies the installer and uses the exact release shown in the preview. It checks the new manager, cached applications and installed binary hashes after activation. With a healthy current installation it skips the package download. The selected component versions come from the R4 release. System packages remain under the host's package manager.
+
+On versions without this menu, run the latest online installer once from an independent root SSH session or console.
 
 ```sh
 curl -fsSL --retry 3 https://github.com/Jsjismsk/Reality443/releases/latest/download/install.sh -o /root/r4-install.sh && sh /root/r4-install.sh --upgrade
 ```
 
-Alternatively install the new bundle with `--menu-only`, then choose **E → 3** or run `r4 update`. R4 updates only deployed applications with changed binaries. It stops affected services, backs up affected panel data, verifies the new programs and restarts only the services that were running. It attempts to restore the previous installation if checks fail. Keep a separate backup of important panel data.
+Updates preserve configuration, service accounts, certificates and data. R4 replaces only deployed application binaries that have changed. It stops affected services, backs up affected panel data, verifies the new programs and restarts only the services that were running. It attempts to restore the previous installation if checks fail. Keep a separate backup of important panel data.
 
 
 ## Language
@@ -231,6 +237,10 @@ For initial issuance and domain changes, R4 verifies the release helper's SHA-25
 
 **Automatic renewal is enabled by default** for the website, panels and enabled Caddy projects. Caddy schedules renewals and retries. Keep DNS pointed at the server, Caddy running and TCP 80 reachable for HTTP-01. [Caddy's `disable_redirects` option](https://caddyserver.com/docs/caddyfile/options#auto-https) leaves certificate management active.
 
+Use **T** or `r4 certs` to see each managed domain, its UTC expiry, time remaining, certificate source and renewal status. `r4 certs --json` includes the leaf fingerprint. R4 checks the certificate served over loopback with SNI and distinguishes stored copies, untrusted certificates, stopped services and unconfirmed configurations. External targets and proxy upstreams are outside this inventory.
+
+To refresh one active domain, choose **T → domain → 1** or run `r4 certs refresh www.example.org` with your own host. A newer certificate already on disk is loaded first. Otherwise the helper requests one certificate using HTTP-01 and Caddy's shared CertMagic storage. It validates the chain, host and key before switching files. Caddy and its running dependent service may briefly restart. A trusted local TLS handshake must return the new fingerprint. Failed activation triggers rollback. Manual orders are subject to [CA rate limits](https://letsencrypt.org/docs/rate-limits/).
+
 Use `r4 status`, `r4 web` or `r4 check` to see the live renewal status. R4 compares the saved configuration and Caddy's autosave, checks ACME coverage and reports the number of managed names. HTTPS checks warn about certificates in the final 10% of their lifetime with at most seven days remaining. Standalone projects have their own HTTPS check in **M**.
 
 HY2 reloads its certificate from disk. Caddy manages renewal for HTTPS sites.
@@ -368,7 +378,11 @@ The manager stores private state in `/etc/r4-tuning/`. The `r4-tune` boot servic
 
 | Command | Purpose |
 |---|---|
-| `r4 status` | List enabled protocols and services. |
+| `r4 status` | List enabled protocols, services and certificate expiry. |
+| `r4 check-update [--json]` | Compare with the latest stable R4 release. |
+| `r4 update` | Apply the online update to R4 and its managed software. |
+| `r4 certs [--json]` | Inspect local certificates and per-host automatic renewal. |
+| `r4 certs refresh DOMAIN` | Request and verify a manual renewal for one managed domain. |
 | `r4 check` | Check the site, each local proxy, landing exits and any active subscription. |
 | `r4 refresh` | Rebuild managed configurations and restart with rollback on failed checks. |
 | `r4 tune --help` | Review passive sampling, optional measurements and exclusions. |
@@ -391,7 +405,7 @@ Independent applications, reverse-proxy backends, shared system packages, system
 
 ## Development
 
-The editable sources are in `src/`, `tools/acme-recovery/` and `tools/siteguard/`. The site is compiled from `src/index.html`, `src/site_build.py` and the resources in `src/site/`. Build the optional static preview with `python3 tools/preview-site.py www.pineatlas.example dist/preview`. Build the helpers with Go 1.26.4, then regenerate the manager and installer. The test CA runs locally.
+The editable sources are in `src/`, `tools/acme-recovery/` and `tools/siteguard/`. The site is compiled from `src/index.html`, `src/site_build.py` and the resources in `src/site/`. Build the optional static preview with `python3 tools/preview-site.py www.pineatlas.example dist/preview`. Build the helpers with Go 1.27.5, then regenerate the manager and installer. The test CA runs locally.
 
 ```sh
 (cd tools/acme-recovery && go test ./...)
@@ -408,7 +422,7 @@ With Mihomo supplied, the offline checks additionally use curl to transfer the l
 
 ### Build the online and offline release together
 
-The release workstation uses Go, Python 3, curl and GitHub CLI. Rebuild the two helpers with the release Go version (1.27.5 for this release) before packaging. The ACME helper uses [acmez v3.2.0](https://github.com/mholt/acmez/tree/v3.2.0). Build-time dependencies are recorded in its go.mod and go.sum.
+The release workstation uses Go, Python 3, curl and GitHub CLI. Rebuild the two helpers with the release Go version (1.27.5 for this release) before packaging. The ACME helper uses [CertMagic v0.25.6](https://github.com/caddyserver/certmagic/tree/v0.25.6) and [acmez v3.2.0](https://github.com/mholt/acmez/tree/v3.2.0). Build-time dependencies are recorded in its go.mod and go.sum.
 
 ```sh
 sh tools/build-acme.sh

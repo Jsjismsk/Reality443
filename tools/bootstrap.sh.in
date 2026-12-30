@@ -6,6 +6,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 version='@VERSION@'
 manager_sha='@SHA256@'
+components_sha='@CATALOG_SHA@'
 amd64_payload='@AMD64@'
 arm64_payload='@ARM64@'
 language=${R4_LANG:-}
@@ -20,12 +21,10 @@ die() { msg "$@" >&2; exit 1; }
 bad() {
   die '安装包损坏或不完整，已停止。' 'Damaged or incomplete installation package.' 'Неполный или повреждённый установщик.'
 }
-python_ready() {
-  /usr/bin/python3 -I -c 'import sys, ssl, gzip, ctypes, sqlite3; sys.exit(sys.version_info < (3,9))' 2>/dev/null
-}
+@PREREQS@
 usage() {
   printf 'Usage · Reality443 v%s  /  Linux amd64 + arm64\n' "$version"
-  printf '%s\n' 'sh @USAGE@ [--menu-only | --upgrade | --verify | --list | --check]'
+  printf '%s\n' 'sh @USAGE@ [--menu-only | @UPGRADE@--verify | --list | --check]'
 }
 unpack() {
   # Every segment starts on a 1 KiB boundary. Copy only this CPU's files.
@@ -47,6 +46,7 @@ cleanup() {
 @PROVIDER@
 
 main() {
+delivery=@DELIVERY@
 source_file=$0
 mode=menu
 seen_local=no
@@ -66,8 +66,14 @@ if [ "$mode" = list ]; then
   printf '%s\n' '@COMPONENTS@'
   exit 0
 fi
+if [ "$mode" = upgrade ] && { [ "$delivery" = local ] || [ "$seen_local" = yes ]; };then
+  die '更新仅支持在线方式。请运行 r4 update。' 'Updates require an online release. Run r4 update.' 'Для обновления нужен интернет. Запустите r4 update.'
+fi
 if [ "$mode" != check ];then select_source;fi
-for tool in dd sha256sum;do command -v "$tool" >/dev/null || die "$tool 缺失" "Missing $tool" "Нет $tool";done
+if [ "$seen_local" = yes ];then delivery=local;fi
+if [ "$mode" = verify ];then
+  for tool in dd sha256sum;do command -v "$tool" >/dev/null || die "$tool 缺失" "Missing $tool" "Нет $tool";done
+fi
 if [ "$mode" = verify ] && [ -n "$source_file" ];then
   # The generator supplies only space-separated integers and a hex digest.
   # shellcheck disable=SC2086
@@ -94,48 +100,22 @@ if [ "$mode" = verify ];then
   exit 0
 fi
 [ -r /etc/os-release ] || die '找不到系统信息。' 'Missing OS information.' 'Не найдена информация об ОС.'
+# shellcheck disable=SC1091
 . /etc/os-release
 case "$ID" in
  debian) [ -d /run/systemd/system ] || die 'Debian 需要 systemd。' 'Debian needs systemd.' 'Для Debian нужен systemd.'
-  packages='python3 ca-certificates passwd iproute2 nftables'
-  tools='systemctl groupadd useradd' ;;
- alpine) packages='python3 ca-certificates iproute2 iproute2-ss iproute2-tc nftables libcap-setcap'
-  tools='rc-service rc-update adduser addgroup' ;;
+  ;;
+ alpine) ;;
  *) die '仅支持 Debian 与 Alpine Linux。' 'Requires Debian or Alpine Linux.' 'Нужна Debian или Alpine Linux.' ;;
 esac
 msg "[1/4] 检查系统环境 · $ID" "[1/4] Checking host · $ID" "[1/4] Проверка системы · $ID"
 if [ "$mode" != check ];then
   [ "$(id -u)" = 0 ] || die '请以 root 运行。' 'Run as root.' 'Запустите от root.'
-  install_missing
-fi
-missing=''
-for tool in tar mktemp $tools;do
-  command -v "$tool" >/dev/null || missing="$missing $tool"
-done
-if ! python_ready;then
-  missing="$missing /usr/bin/python3>=3.9"
-fi
-optional=''
-opt_tools='ip ss tc nft fail2ban-client'
-if [ "$ID" = alpine ];then opt_tools="$opt_tools setcap";fi
-for tool in $opt_tools;do
-  command -v "$tool" >/dev/null || optional="$optional $tool"
-done
-if [ -n "$missing$optional" ];then
-  if [ -n "$missing" ];then
-    msg "缺少必要工具 ·$missing" "Missing prerequisites ·$missing" "Отсутствуют обязательные компоненты ·$missing"
-  fi
-  if [ -n "$optional" ];then
-    msg "部分功能需要 ·$optional" "Required by some features ·$optional" "Требуется для некоторых функций ·$optional"
-  fi
-  if [ -n "$missing" ] || [ "$optional" != " fail2ban-client" ];then
-    msg "相关系统包 · $packages" "Host packages · $packages" "Системные пакеты · $packages"
-  fi
-  if ! command -v fail2ban-client >/dev/null;then
-    msg 'Fail2ban 仅用于 SSH 与网站封禁，可按需准备。' 'Fail2ban is optional for SSH and website bans.' 'Fail2ban нужен только для блокировок.'
+  if [ "$delivery" = local ] && { [ -e /usr/local/bin/r443 ] || [ -e /opt/r4-offline ]; };then
+    die '本机已安装 R4。请运行 r4 update 在线更新。' 'R4 is installed. Run r4 update to upgrade online.' 'R4 уже установлен. Обновите через r4 update.'
   fi
 fi
-[ -z "$missing" ] || die '请先准备缺少的必要系统依赖。' 'Prepare the missing host prerequisites first.' 'Сначала подготовьте системные зависимости.'
+check_host
 if [ "$mode" = check ];then exit 0;fi
 if [ -n "$source_file" ];then [ -f "$source_file" ] || bad;fi
 [ ! -L /opt ] || bad
@@ -152,10 +132,13 @@ printf '%s  %s\n' "$3" "$stage/archive.tar" | sha256sum -c - >/dev/null || bad
 tar -xf "$stage/archive.tar" -C "$stage" || bad
 rm "$stage/archive.tar"
 printf '%s  %s\n' "$manager_sha" "$stage/r443" | sha256sum -c - >/dev/null || bad
+printf '%s  %s\n' "$components_sha" "$stage/bundle/components.json" | sha256sum -c - >/dev/null || bad
 [ "$(/usr/bin/python3 -I "$stage/r443" version)" = "$version" ] || bad
 msg '[3/4] 安装 R4 并核验组件' '[3/4] Installing R4 and verifying components' '[3/4] Установка и проверка компонентов'
 set -- _install-bundle "$stage/bundle"
-if [ "$mode" = upgrade ];then set -- "$@" --upgrade;fi
+if [ "$delivery" = online ] && { [ "$mode" = upgrade ] || [ -e /usr/local/bin/r443 ] || [ -e /opt/r4-offline ]; };then
+  set -- "$@" --upgrade
+fi
 R4_LANG="$language" /usr/bin/python3 -I "$stage/r443" "$@"
 if [ ! -e /etc/r4-language ] && [ ! -L /etc/r4-language ];then
   /usr/local/bin/r443 lang "$language" >/dev/null

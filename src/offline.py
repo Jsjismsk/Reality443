@@ -18,7 +18,7 @@ COMPONENTS = json.loads(Path(__file__).with_name("components.json").read_text())
 HOST_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 OFFLINE_HOME = Path("/opt/r4-offline")
 OFFLINE_UNIT_ERROR = "A component or its service has changed outside R4. No update was applied."
-OFFLINE_ERROR = "The offline package is missing or damaged. Run the complete .run installer again."
+OFFLINE_ERROR = "The application cache is missing or damaged. Run the online installer with --upgrade."
 OFFLINE_CHECKSUM = "Component checksum mismatch. No network fallback was attempted."
 PROGRAM_LABELS = {
     "xray": "Xray-core",
@@ -304,11 +304,10 @@ class OfflineBundle:
                 targets.append((key, m.root / group / key / "program", "r4-" + key, group))
         return [(k, p, s, g) for k, p, s, g in targets if os.path.lexists(p)]
 
-    def inventory(self, *, all_packages=False, as_json=False, verify=False):
+    def inventory_data(self, *, verify=False):
         m = self.m
         tools = offline_programs()
         installed = {}
-        versions = m.system.host_tools()
         available = os.path.lexists(self.folder)
         history = {}
         if available:
@@ -324,7 +323,8 @@ class OfflineBundle:
                         version = tools[key]["version"]
                 else:
                     version = "unknown"
-                installed.setdefault(key, []).append(dict(unit=unit, version=version))
+                    digest = None
+                installed.setdefault(key, []).append(dict(unit=unit, version=version, sha256=digest))
         rows = []
         for name, tool in tools.items():
             version = tool["version"] if tool["version"] != "R4" else m.VERSION
@@ -339,6 +339,12 @@ class OfflineBundle:
                     installed=installed.get(name, []),
                 )
             )
+        return available, rows
+
+    def inventory(self, *, all_packages=False, as_json=False, verify=False):
+        m = self.m
+        available, rows = self.inventory_data(verify=verify)
+        versions = m.system.host_tools() if all_packages or as_json else {}
         if as_json:
             print(
                 json.dumps(
@@ -354,7 +360,7 @@ class OfflineBundle:
                 )
             )
         else:
-            m.banner("Offline software")
+            m.banner("Software and online updates")
             if not available:
                 m.warn(OFFLINE_ERROR)
             m.table(
@@ -587,11 +593,11 @@ class OfflineBundle:
         m = self.m
         self.inventory()
         op = m.choose(
-            "Offline software",
+            "Software and online updates",
             {
                 "1": "Check host dependencies",
                 "2": "Verify local files",
-                "3": "Update installed components from this bundle",
+                "3": "Check for online updates",
                 "0": "Back",
             },
         )
@@ -600,12 +606,4 @@ class OfflineBundle:
         elif op == "2":
             self.inventory(verify=True)
         elif op == "3":
-            m.warn("Only affected services will restart. Back up important panel data first.")
-            if (
-                m.choose(
-                    "Update installed components from this bundle", {"1": "Apply update", "0": "Back"}
-                )
-                == "1"
-            ):
-                with m.locked():
-                    self.upgrade()
+            m.updates.run(interactive=True)

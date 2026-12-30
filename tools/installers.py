@@ -13,6 +13,7 @@ ARCHES = ("amd64", "arm64")
 
 # Self-extracting packages contain no network provider.
 LOCAL = """select_source() { :; }
+check_download_tool() { :; }
 install_missing() { :; }
 fetch_archive() { unpack "$1" "$2" > "$stage/archive.tar"; }"""
 
@@ -38,7 +39,8 @@ def render(index, *, online):
         template = template.replace(f"@{arch.upper()}@", f"{offset} {length} {digest}")
     if not re.fullmatch("[0-9a-f]{64}", index["manager"]):
         raise ValueError("Invalid manager checksum")
-    programs = json.loads((BASE / "src/components.json").read_text())
+    catalog = (BASE / "src/components.json").read_bytes()
+    programs = json.loads(catalog)
     inventory = "\n".join(
         f"{name:<17} {row['version'] if row['version'] != 'R4' else version:<12} {row['repo']}"
         for name, row in programs.items()
@@ -56,9 +58,13 @@ def render(index, *, online):
     else:
         provider = LOCAL
     return (
-        template.replace("@LABEL@", "Linux" if online else "Offline installer")
+        template.replace("@PREREQS@", (BASE / "tools/prerequisites.sh.in").read_text().rstrip())
+        .replace("@DELIVERY@", "online" if online else "local")
+        .replace("@UPGRADE@", "--upgrade | " if online else "")
+        .replace("@LABEL@", "Linux" if online else "Offline installer")
         .replace("@VERSION@", version)
         .replace("@SHA256@", index["manager"])
+        .replace("@CATALOG_SHA@", hashlib.sha256(catalog).hexdigest())
         .replace("@USAGE@", "install.sh [--local]" if online else f"Reality443-v{version}-offline.run")
         .replace("@PROVIDER@", provider)
         .replace("@COMPONENTS@", inventory)

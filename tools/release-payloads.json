@@ -1,17 +1,17 @@
 {
-  "version": "1.12.1",
-  "manager": "4784a5a3ad82a4a4c5770a632a2f3b367e9d120c3bc5fd070f6b03c5fee7ce52",
+  "version": "1.13.0",
+  "manager": "e8445e291d19a118621648ce823b3ddde863a3a6c36c821ac2a9a4e3626f53ab",
   "parts": {
     "amd64": {
       "start": 16,
-      "blocks": 86830,
-      "sha256": "7909194593a98157248163f0d74e2d3bbf0e2403fc62ce52f29d1dd030cf0447"
+      "blocks": 87520,
+      "sha256": "f498d34d11d1ace4490107e43dfadcd13824fe106feed40f5af4539c0ec4348d"
     },
     "arm64": {
-      "start": 86846,
-      "blocks": 79640,
-      "sha256": "dcf265e454e27c7c1f28bc5eb2998994d930378ebada6110ce01cd7efd0f9abd"
+      "start": 87536,
+      "blocks": 80250,
+      "sha256": "e22d1f03e10ffadd42b1d75e41855a3b0131e4833d830fc72a7ba657eaf7335e"
     }
   },
-  "sha256": "e46407cfe261a0e60d953e8f6aaa07a0b826b8f6ba39bc679badf07d3ade92ac"
+  "sha256": "c334c1e2f2505a59ac5d496f93e1bc7de4d7decd1cf3609c1f8204cc5d78bd38"
 }

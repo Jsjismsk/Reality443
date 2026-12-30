@@ -138,10 +138,26 @@ class Linux:
         ]
 
     def host_tools(self):
-        programs = ["python3", "ip", "tc", "ss", "nft", "sshd", "fail2ban-client"]
-        programs.extend(["systemctl", "groupadd", "useradd"] if self.systemd
-                        else ["rc-service", "rc-update", "setcap", "addgroup", "adduser"])
-        return {name: bool(shutil.which(name)) for name in programs}
+        programs = ["curl", "tar", "dd", "sha256sum", "mktemp", "ip", "tc", "ss",
+                    "nft", "sshd", "fail2ban-client"]
+        programs.extend(["systemctl", "systemd-run", "groupadd", "useradd", "groupdel", "userdel"]
+                        if self.systemd else ["rc-service", "rc-update", "start-stop-daemon",
+                                              "setcap", "addgroup", "adduser", "delgroup", "deluser"])
+        result = {name: bool(shutil.which(name)) for name in programs}
+        python = "/usr/bin/python3"
+        for label, command in (
+            ("python3", [python, "-I", "-c",
+                         "import sys,ssl,sqlite3,ctypes,gzip,urllib.request; "
+                         "sys.exit(sys.version_info < (3,9) or not ssl.HAS_TLSv1_3)"]),
+            ("ca-certificates", [python, "-I", "-c",
+                                 "import ssl,sys; sys.exit(not ssl.create_default_context().get_ca_certs())"]),
+            ("ip", ["ip", "-j", "link", "show", "lo"]),
+        ):
+            try:
+                result[label] = subprocess.run(command, capture_output=True, timeout=5).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                result[label] = False
+        return result
 
     def check_tools(self, feature):
         """Check only. Host package managers are never invoked by R4."""

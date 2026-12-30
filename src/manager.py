@@ -25,6 +25,8 @@ import uuid
 from pathlib import Path
 
 if __package__:
+    from .certificates import CertificateManager
+    from .updates import ReleaseUpdates
     from .linux import Linux
     from .offline import COMPONENTS, HOST_ARCH, OfflineBundle, offline_programs
     from .network import NetworkTuning
@@ -36,6 +38,8 @@ if __package__:
     from .website import create_gallery, site_brand, site_documents
     from .terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 else:
+    from certificates import CertificateManager
+    from updates import ReleaseUpdates
     from linux import Linux
     from offline import COMPONENTS, HOST_ARCH, OfflineBundle, offline_programs
     from network import NetworkTuning
@@ -48,8 +52,10 @@ else:
     from terminal import cell_width, logo_lines, plain_text, screen_width, wrap_cells
 
 system = Linux.detect()
-VERSION = "1.12.1"
+VERSION = "1.13.0"
 bundle = OfflineBundle(sys.modules[__name__])
+updates = ReleaseUpdates(sys.modules[__name__])
+certificates = CertificateManager(sys.modules[__name__])
 apps = PanelServices(sys.modules[__name__])
 targets = RealityTargets(sys.modules[__name__])
 projects = CaddyProjects(sys.modules[__name__])
@@ -2096,32 +2102,7 @@ def renewal_hosts(cfg):
 
 
 def renewal_status(base):
-    """Do not report saved settings as live when Caddy is down or out of sync."""
-    unit_name = "r443-web" if base == root else SITES_UNIT
-    unknown = "Cannot confirm automatic renewal. Check the active Caddy configuration."
-    try:
-        if (base / ".stopped").exists() or rc(unit_name, "status") != 0:
-            return False, "Paused · Caddy is not running"
-        source = base / "Caddyfile"
-        target = base / "caddy.json"
-        live = base / "state/config/caddy/autosave.json"
-        if any(p.is_symlink() or not p.is_file() for p in (source, target, live)):
-            return False, unknown
-        domains = caddy_certificate_hosts(source.read_text())
-        required = {item["domain"] for item in projects.active()}
-        if base == root and node_ready():
-            required.add(domain_of(root))
-            required.update(info["domain"] for info in apps.active(root).values())
-        if not required.issubset(domains):
-            return False, unknown
-        current = json.loads(target.read_text())
-        if live.stat().st_size > 2 * target.stat().st_size or json.loads(live.read_text()) != current:
-            return False, unknown
-        if not domains or renewal_hosts(current) != domains:
-            return False, unknown
-        return True, tr("Enabled · Caddy · {n} domains").format(n=len(domains))
-    except (OSError, KeyError, TypeError, ValueError, RuntimeError, AttributeError, sp.SubprocessError):
-        return False, unknown
+    return certificates.status(base)
 
 
 def show_renewal(base, *, verify=False):
@@ -2130,6 +2111,8 @@ def show_renewal(base, *, verify=False):
     if verify:
         require(enabled, tr(value))
         say("Keep Caddy running, DNS pointed at this host and TCP 80 reachable for HTTP-01.")
+    else:
+        certificates.show(base)
 
 
 def warn_expiring(cert, label):
@@ -8701,7 +8684,8 @@ def main_choices():
     if not node_ready() or front_active():
         sections["M"] = "System"
     entries["M"] = ("misc", "Miscellaneous · Caddy projects")
-    entries["E"] = ("software", "Offline software and updates")
+    entries["E"] = ("software", "Software and online updates")
+    entries["T"] = ("certs", "Certificates and renewal")
     entries["F"] = ("security", "Firewall, Fail2ban and website limits")
     if "2" not in entries or entries["2"][0] != "help":
         entries["H"] = ("help", "Requirements and commands")
@@ -8774,7 +8758,7 @@ def node_menu(entries, sections, subtitle):
         "network": "Network tuning", "stop": "Stop node", "peers": "Subscriptions",
         "panels": "Panels and Agent", "links": "Copy full links", "status": "Node overview",
         "domain": "Change address", "site": "Website", "link-ip": "XHTTP IPv4 test",
-        "software": "Offline software",
+        "software": "Software updates", "certs": "Certificates",
         "refresh": "Rebuild and restart", "relay": "Realm relay", "security": "Security",
         "help": "Help", "lang": "Language", "uninstall": "Uninstall", "quit": "Exit",
         "misc": "Miscellaneous",
@@ -8829,6 +8813,9 @@ def menu():
             if name == "software":
                 bundle.menu()
                 continue
+            if name == "certs":
+                certificates.menu()
+                continue
             if name == "network":
                 option = network_menu()
                 if option:
@@ -8882,9 +8869,12 @@ def help_text():
             ("r4 security", tr("Firewall, Fail2ban and website limits")),
             ("r4 web-guard", "Website traffic protection"),
             ("r4 misc", "Miscellaneous · Caddy projects"),
-            ("r4 software [--all] [--json]", "Offline software"),
+            ("r4 software [--all] [--json]", "Software and online updates"),
             ("r4 software --verify", "Verify local files"),
-            ("r4 update", "Update installed components from this bundle"),
+            ("r4 check-update [--json]", "Check for online updates"),
+            ("r4 update", "Update R4 and installed components"),
+            ("r4 certs [--json]", "Certificates and renewal"),
+            ("r4 certs refresh DOMAIN", "Refresh a certificate"),
             ("r4 uninstall", tr("Uninstall")),
             ("r4 install", tr("Setup wizard")),
             ("r4 panels", "Panels, links and monitoring"),
@@ -8973,17 +8963,27 @@ def main(args):
         if not tuner().run(options, boot=name == "tune-boot"):
             raise SystemExit(1)
         return
+    if name == "check-update":
+        require(args[1:] in ([], ["--json"]), tr("Run r4 help to see commands."))
+        return updates.run(as_json=len(args) == 2)
+    if name == "update":
+        require(args[1:] in ([], ["--online"]), tr("Run r4 help to see commands."))
+        return updates.run(apply=True)
+    if name == "certs":
+        if args[1:] in ([], ["--json"]):
+            return certificates.show(as_json=len(args) == 2)
+        require(len(args) == 3 and args[1] == "refresh", tr("Run r4 help to see commands."))
+        return certificates.refresh(host(args[2]))
     if name == "_install-bundle":
         require(len(args) in (2,3) and (len(args)==2 or args[2]=="--upgrade"),tr("Run r4 help to see commands."))
         with locked():
+            if len(args) == 2:
+                require(not os.path.lexists(bundle.bin_dir / "r443") and not os.path.lexists(bundle.folder),
+                        tr("Updates require an online release. Run r4 update."))
             return bundle.activate(Path(args[1]),upgrade=len(args)==3)
     if name == "software":
         require(set(args[1:]) <= {"--all","--json","--verify"},tr("Run r4 help to see commands."))
         return bundle.inventory(all_packages="--all" in args, as_json="--json" in args,verify="--verify" in args)
-    if name == "update":
-        require(len(args)==1,tr("Run r4 help to see commands."))
-        with locked():
-            return bundle.upgrade()
     if name == "generate" and len(args) == 5:
         domain = host(args[1])
         d = Path(args[2]).resolve()

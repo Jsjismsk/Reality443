@@ -1,0 +1,87 @@
+# One probe before installation and the same probe after apt/apk completes.
+# Keep this POSIX sh. Minimal images often lack a downloader or Python.
+python_ready() {
+  [ -x /usr/bin/python3 ] && /usr/bin/python3 -I -c '
+import sys
+if sys.version_info < (3,9): raise SystemExit(1)
+import ctypes, fcntl, grp, gzip, hashlib, ipaddress, json, pwd, socket, sqlite3, ssl
+import subprocess, tempfile, urllib.request, zipfile, zlib
+assert ssl.HAS_TLSv1_3 and hasattr(ssl._ssl, "_test_decode_cert")
+assert sqlite3.connect(":memory:").execute("select 1").fetchone() == (1,)
+' </dev/null >/dev/null 2>&1
+}
+need_package() {
+  missing="$missing $2"
+  case " $packages " in *" $1 "*) ;; *) packages="$packages $1" ;; esac
+}
+need_tools() {
+  package=$1
+  shift
+  for tool in "$@";do
+    command -v "$tool" >/dev/null 2>&1 || need_package "$package" "$tool"
+  done
+}
+probe_host() {
+  missing=''
+  packages=''
+  if python_ready;then
+    python_ok=yes
+  else
+    python_ok=no
+    need_package python3 'Python3.9+/ssl/sqlite3/ctypes'
+  fi
+  if [ ! -s /etc/ssl/certs/ca-certificates.crt ] || { [ "$python_ok" = yes ] && ! trusted_ca; };then
+    need_package ca-certificates 'CA'
+  fi
+  if [ "$delivery" = online ];then
+    check_download_tool
+  fi
+  if [ "$ID" = alpine ];then basic=busybox;else basic=coreutils;fi
+  need_tools "$basic" dd sha256sum mktemp mkdir mv rm chmod tr id uname
+  need_tools tar tar
+  need_tools nftables nft
+  if [ "$ID" = alpine ];then
+    ip -j link show lo >/dev/null 2>&1 || need_package iproute2 'ip/JSON'
+    need_tools iproute2-ss ss
+    need_tools iproute2-tc tc
+    need_tools libcap-setcap setcap
+    need_tools openrc rc-service rc-update start-stop-daemon
+    need_tools busybox adduser addgroup deluser delgroup
+  else
+    need_tools passwd useradd groupadd userdel groupdel
+    need_tools systemd systemctl systemd-run
+    need_tools iproute2 ss tc
+    ip -j link show lo >/dev/null 2>&1 || need_package iproute2 'ip/JSON'
+  fi
+}
+trusted_ca() {
+  /usr/bin/python3 -I -c 'import ssl,sys; sys.exit(not ssl.create_default_context().get_ca_certs())' </dev/null >/dev/null 2>&1
+}
+check_host() {
+  probe_host
+  if [ -n "$missing" ] && [ "$delivery" = online ] && [ "$mode" != check ];then
+    msg "正在补齐系统依赖 ·$packages" "Installing missing system packages ·$packages" "Установка недостающих пакетов ·$packages"
+    # All package names are fixed in probe_host.
+    # shellcheck disable=SC2086
+    install_missing $packages
+    hash -r 2>/dev/null || :
+    probe_host
+  fi
+  if [ -n "$missing" ];then
+    msg "缺失或不可用 ·$missing" "Missing or unusable ·$missing" "Отсутствуют или не работают ·$missing"
+    die "请检查这些系统包 ·$packages" "Check these host packages ·$packages" "Проверьте системные пакеты ·$packages"
+  fi
+  python_ver=$(/usr/bin/python3 -I -c 'import platform;print(platform.python_version())')
+  msg "依赖检查通过 · Python $python_ver · CA 信任库 · 服务管理 · 网络工具" \
+      "Prerequisites verified · Python $python_ver · CA store · services · network tools" \
+      "Проверка пройдена · Python $python_ver · хранилище CA · службы · сеть"
+  if [ "$ID" = alpine ] && [ -x /etc/init.d/networking ] && [ ! -s /etc/network/interfaces ] \
+      && ! rc-service networking status >/dev/null 2>&1;then
+    msg 'OpenRC 的 networking 尚未配置。请确认已有服务提供 net，否则 Caddy 等服务可能无法启动。' \
+        'OpenRC networking is unconfigured. Check that a service provides net before starting Caddy.' \
+        'Сеть OpenRC не настроена. Для запуска Caddy нужна служба, предоставляющая net.'
+  fi
+  if ! command -v fail2ban-client >/dev/null;then
+    msg '未安装可选的 Fail2ban，仅 SSH 和网站封禁需要它。' 'Fail2ban is optional for SSH and website bans.' 'Fail2ban нужен только для блокировок SSH и сайта.'
+  fi
+}

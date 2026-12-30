@@ -1,12 +1,4 @@
 {
-  "Offline software": [
-    "离线软件",
-    "Локальные программы"
-  ],
-  "Offline software and updates": [
-    "离线软件与更新",
-    "Программы и обновления"
-  ],
   "Software": [
     "软件",
     "Программа"
@@ -39,9 +31,9 @@
     "程序或服务已被外部修改，已停止更新。",
     "Файл или служба изменены вне R4. Обновление остановлено."
   ],
-  "The offline package is missing or damaged. Run the complete .run installer again.": [
-    "离线组件缺失或损坏。请重新执行完整的 .run 安装包。",
-    "Локальный пакет отсутствует или повреждён. Повторите запуск установщика .run."
+  "The application cache is missing or damaged. Run the online installer with --upgrade.": [
+    "应用缓存缺失或损坏。请运行在线安装脚本并加上 --upgrade。",
+    "Кэш приложений отсутствует или повреждён. Запустите онлайн-установщик с --upgrade."
   ],
   "Component checksum mismatch. No network fallback was attempted.": [
     "组件校验失败，已停止，未尝试联网下载。",
@@ -91,18 +83,6 @@
     "校验包内文件",
     "Проверить локальные файлы"
   ],
-  "Update installed components from this bundle": [
-    "用本地包更新已部署的组件",
-    "Обновить из локального пакета"
-  ],
-  "Only affected services will restart. Back up important panel data first.": [
-    "只会重启需要更新的相关服务，请先备份重要面板数据。",
-    "Перезапустятся только затронутые службы. Сохраните важные данные панелей."
-  ],
-  "Apply update": [
-    "确认更新",
-    "Применить обновление"
-  ],
   "Missing host dependencies · {tools}. Prepare them first · {packages}": [
     "系统缺少 {tools}。请先准备系统包 · {packages}",
     "Отсутствует {tools}. Необходимые пакеты · {packages}"
@@ -111,9 +91,9 @@
     "正在校验本地程序 {app} {version}。",
     "Проверка локального файла {app} {version}."
   ],
-  "The local Agent file is unavailable. Restore the offline bundle and retry with P → 5.": [
-    "找不到本地探针文件。请重新执行离线安装包，再用 P → 5 重试。",
-    "Файл агента недоступен. Восстановите пакет и повторите через P → 5."
+  "The Agent file is unavailable. Run the online installer with --upgrade, then retry with P → 5.": [
+    "找不到本地探针文件。请运行在线安装脚本并加上 --upgrade，再用 P → 5 重试。",
+    "Файл агента недоступен. Запустите онлайн-установщик с --upgrade и повторите через P → 5."
   ],
   "Checking the bundled website protection service.": [
     "正在校验内置网站流量防护程序。",

@@ -173,35 +173,42 @@ esac""",
         with self.assertRaises(ValueError):
             render(self.index, online=True)
 
-    def run_prerequisites(self, distro, missing, *, local=False, mode="menu", fail=False):
+    def run_prerequisites(self, distro, missing, *, local=False, mode="menu", fail=False, unrepaired=False):
         # Exercise the same package selection with a temporary PATH that
         # cannot invoke a real apt or apk.
-        for tool in ("ip", "tc", "nft", "useradd", "groupadd", "tar", "curl", "ss", "setcap"):
+        for tool in (
+            "ip tc nft useradd groupadd userdel groupdel tar ss setcap systemctl systemd-run "
+            "adduser deluser addgroup delgroup rc-service rc-update start-stop-daemon "
+            "dd sha256sum mktemp mkdir mv rm chmod tr id uname"
+        ).split():
             self.command(tool, "exit 0")
+        self.command("curl", "echo 'Protocols: http https ftp'")
         for tool in missing:
             if tool != "python3":
                 (self.d / tool).unlink()
         for name in ("apt-get", "apk"):
             self.command(name, 'echo "' + name + ' $*" >> "$ROOT/calls"\nexit "$FAIL"')
-        provider = (
-            (BASE / "tools/online.sh.in")
-            .read_text()
-            .replace("/etc/ssl/certs/ca-certificates.crt", "$ROOT/release")
-        )
-        script = (
-            """
+        # Exercise the real shared probe and install paths. Simulate a
+        # successful second probe only after the mock package manager ran.
+        prerequisites = (BASE / "tools/prerequisites.sh.in").read_text().replace(
+            "/etc/ssl/certs/ca-certificates.crt", "$ROOT/release"
+        ).replace("/usr/bin/python3 -I", "fake_python -I")
+        script = """
 set -eu
 PATH="$ROOT"
 msg() { :; }
 die() { exit 3; }
 version=1.2.3
+fake_python() { echo 3.13; }
+""" + prerequisites + (BASE / "tools/online.sh.in").read_text() + """
 python_ready() { return "$PYTHON_STATUS"; }
+check_host
 """
-            + provider
-            + "\ninstall_missing\n"
-        )
+        if not unrepaired:
+            script = script.replace("probe_host() {", 'probe_host() {\n  if [ -f "$ROOT/calls" ];then missing=""; packages="";return;fi')
         env = dict(
             ROOT=str(self.d),
+            delivery="local" if local else "online",
             ID=distro,
             PYTHON_STATUS=str(int("python3" in missing)),
             source_file="bundle.run" if local else "",
@@ -215,8 +222,8 @@ python_ready() { return "$PYTHON_STATUS"; }
         self.assertEqual(
             self.calls.read_text().splitlines(),
             [
-                "apt-get update",
-                "apt-get install -y --no-install-recommends --no-remove python3 iproute2",
+                "apt-get -o Acquire::Retries=3 update",
+                "apt-get install -o Acquire::Retries=3 -y --no-install-recommends --no-remove python3 iproute2",
             ],
         )
 
@@ -230,10 +237,32 @@ python_ready() { return "$PYTHON_STATUS"; }
     def test_skip_package_manager_when_ready_local_or_read_only(self):
         for distro in ("debian", "alpine"):
             self.assertEqual(self.run_prerequisites(distro, []).returncode, 0)
-            self.assertEqual(self.run_prerequisites(distro, ["python3"], local=True).returncode, 0)
-            self.assertEqual(self.run_prerequisites(distro, ["curl"], mode="check").returncode, 0)
+            self.assertEqual(self.run_prerequisites(distro, ["python3"], local=True).returncode, 3)
+            self.assertEqual(self.run_prerequisites(distro, ["curl"], mode="check").returncode, 3)
         self.assertFalse(self.calls.exists())
+
+    def test_successful_package_manager_does_not_mask_failed_probe(self):
+        self.assertEqual(self.run_prerequisites("alpine", ["python3"], unrepaired=True).returncode, 3)
+        self.assertEqual(self.calls.read_text().splitlines(), ["apk add --no-cache python3"])
+
+    def test_offline_upgrades_are_rejected(self):
+        self.local.write_text(render(self.index, online=False))
+        refused = subprocess.run(["sh", self.local, "--upgrade"], capture_output=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"r4 update", refused.stderr)
+        self.assertNotEqual(self.invoke("--local", "--upgrade").returncode, 0)
+        self.assertFalse(self.calls.exists())
+
+    def test_online_install_and_upgrade_ignore_adjacent_package(self):
+        self.local.write_bytes(self.fixture.read_bytes())
+        text = self.script.read_text().replace(
+            'if [ "$mode" != check ];then select_source;fi',
+            'select_source; test -z "$source_file"; exit 0',
+        )
+        self.script.write_text(text)
+        for flags in ([], ["--menu-only"], ["--upgrade"]):
+            self.assertEqual(self.invoke(*flags).returncode, 0)
 
     def test_repository_failure_is_fatal(self):
         self.assertEqual(self.run_prerequisites("debian", ["curl"], fail=True).returncode, 3)
-        self.assertEqual(self.calls.read_text().splitlines(), ["apt-get update"])
+        self.assertEqual(self.calls.read_text().splitlines(), ["apt-get -o Acquire::Retries=3 update"])

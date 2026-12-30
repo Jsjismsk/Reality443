@@ -1,6 +1,6 @@
-# R4 v1.12.1 个人节点使用指南
+# R4 v1.13.0 个人节点使用指南
 
-[项目首页](../README.md) · [完整安装包](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run) · [软件清单与版本](components-zh.md)
+[项目首页](../README.md) · [完整安装包](https://github.com/Jsjismsk/Reality443/releases/download/v1.13.0/Reality443-v1.13.0-offline.run) · [软件清单与版本](components-zh.md)
 
 ## 在线一键安装
 
@@ -18,27 +18,41 @@ curl -fsSL https://raw.githubusercontent.com/Jsjismsk/Reality443/main/install.sh
 
 脚本识别 x86_64 或 ARM64，优先只下载本机架构需要的应用。网络端不支持分段时，会校验完整文件再提取。脚本只在缺少基础依赖时调用系统软件源，不向各应用上游查询最新版本。若缺少 curl，Debian 先执行 `apt-get update && apt-get install -y ca-certificates curl`，Alpine 先执行 `apk add --no-cache ca-certificates curl`。
 
-## 离线安装
+如果精简系统连 curl 都没有，可以把下载好的 `install.sh` 上传后直接运行 `sh install.sh`。脚本会检查 Python 3.9+ 的版本、TLS、SQLite、gzip 和 ctypes 等模块，核对 CA 信任库、HTTPS 下载能力、账户、服务、解包和网络工具。只安装缺少的系统包，安装后再次检查。用 `sh install.sh --check` 可以只读检查，提前发现问题。
 
-下载 [Reality443-v1.12.1-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.12.1/Reality443-v1.12.1-offline.run)，只上传这一个文件，在文件所在目录执行。
+## 离线首次安装
+
+下载 [Reality443-v1.13.0-offline.run](https://github.com/Jsjismsk/Reality443/releases/download/v1.13.0/Reality443-v1.13.0-offline.run)，只上传这一个文件，在文件所在目录执行。
 
 ```sh
-sh Reality443-v1.12.1-offline.run
+sh Reality443-v1.13.0-offline.run
 ```
 
-离线包不访问 GitHub 或系统软件源。主机需要有 Python 3.9+ 和相应的系统工具。可先用 `sh Reality443-v1.12.1-offline.run --check` 检查。两个文件都在同一目录时，`sh install.sh --local` 会强制使用本版离线包，缺少文件时直接停止。
+离线包不访问 GitHub 或系统软件源。主机需要有 Python 3.9+ 和相应的系统工具。可先用 `sh Reality443-v1.13.0-offline.run --check` 检查。两个文件都在同一目录时，`sh install.sh --local` 会强制使用本版离线包，缺少文件时直接停止。
 
 ## 安装后与升级
 
 两种安装方式使用相同的固定组件。按 **1** 进入节点向导，之后用 `r4` 打开菜单。只安装管理器和缓存时加 `--menu-only`。域名验证、证书签发和远端连接仍需要相应网络。
 
-在线升级时请从独立 SSH 终端运行以下命令。
+### 在线更新
+
+在独立 SSH 终端或服务器控制台打开 `r4`，按 **E → 3**。先查看当前脚本、最新稳定版、已部署组件与新版内置版本。确认后按 **1** 一次更新，按 **0** 取消。只浏览菜单不会联网检查。
+
+| 命令 | 作用 |
+|---|---|
+| `r4 check-update` | 检查可用更新，不安装。可加 `--json`。 |
+| `r4 update` | 直接检查并应用远程更新。当前版本且文件完整时跳过下载。 |
+| `r4 software --verify` | 校验本机应用缓存。 |
+
+脚本按本次确认的 R4 版本校验下载安装包，保留面板数据库、网站、协议、密钥、证书、订阅和配置。只替换已经部署并且有变化的程序，按原运行状态重启受影响的服务。未部署的面板不会被启用。升级前仍建议将重要数据备份到安装目录外。
+
+如果旧版本还没有在线更新菜单，请先用以下命令升级一次。
 
 ```sh
 curl -fsSL --retry 3 https://github.com/Jsjismsk/Reality443/releases/latest/download/install.sh -o /root/r4-install.sh && sh /root/r4-install.sh --upgrade
 ```
 
-离线升级时上传新版 .run 文件，带 `--upgrade` 执行。使用 `--menu-only` 更新缓存后，也可以按 **E → 3** 更新已部署的应用。
+.run 和 `install.sh --local` 仅用于首次安装。升级统一走在线渠道。同目录即使已有安装包，普通在线安装和 `--upgrade` 也会检查系统依赖并从远程获取应用。
 
 - **新服务器**运行 `r4 install`。只给自己用、无需聚合订阅时，选从节点即可。需要统一订阅时，选主节点。
 - **本机监控** 在主节点按 **P → 5** 补装或检查本机探针。按 **S** 查看运行状态和证书自动续期状态。
@@ -80,15 +94,22 @@ curl -fsSL --retry 3 https://github.com/Jsjismsk/Reality443/releases/latest/down
 
 R4 用 Komari 服务账号在本机 SQLite 数据库的 `clients` 表中登记专属节点，使用保存在私有清单中的 UUID 识别它。不会代建管理员、读取管理员密码或启用全局自动发现。探针以独立非特权账号运行，关闭远程控制与探针自动升级。切为从节点时暂停本机上报，保留面板数据。重新升为主节点时复用原记录。
 
-### HTTPS 证书自动续期
+### HTTPS 证书到期时间与续期
 
 **默认开启，无需设置。** 主站、妙妙屋、Komari、已启用的静态站与反向代理域名由 Caddy 负责续期。安装摘要显示默认策略，HTTPS 验证通过后显示实际托管域名数量。配置中的 `auto_https disable_redirects` 只关闭自动跳转，R4 自行处理 HTTP 路由。[Caddy 官方说明](https://caddyserver.com/docs/caddyfile/options#auto-https)
 
 | 查看方式 | 反馈 |
 |---|---|
-| `r4 status` 或主菜单 **S** | 运行状态、自动续期是否开启、受管域名数量。 |
+| 主菜单 **T** 或 `r4 certs` | 逐个列出域名、到期时间（UTC）、剩余天数、证书状态、自动续期状态。 |
+| `r4 certs --json` | 额外提供证书指纹、是否过期、是否验证通过和磁盘一致性。 |
+| 主菜单 **S** 或 `r4 status` | 查看运行状态、续期覆盖情况和域名证书清单。 |
+| **T → 域名编号 → 1** | 手动刷新所选域名的证书。命令为 `r4 certs refresh www.example.org`，请换成自己的域名。 |
 | `r4 web`、`r4 diagnose` | 查看网站配置位置或排查 DNS、证书和 Caddy。 |
 | `r4 check` | 检查当前 HTTPS 证书及托管配置。静态站和反向代理可用 **M** 下对应项目的 **5** 单独检查。 |
+
+签发或续期正在进行时会显示进度，该域名暂时不提供重复申请入口。清单会用本机 TLS 握手读取实际生效的证书，验证失败或只能读到磁盘副本时单独标注。主站和共用同一证书的协议按域名合并。外部站点、远端落地与反向代理上游的证书由对方管理。
+
+手动刷新会先核查域名和现有签发任务。已有更新的磁盘证书时优先加载。确需申请时由 Caddy 响应 HTTP-01，验证新证书的域名、私钥和信任链后才切换。Caddy 和正在运行的依赖服务会短暂重启。脚本再次通过 TLS 握手核对新指纹，失败会尝试恢复原文件和服务。日常续期由 Caddy 处理，避免频繁手动申请触发[签发频率限制](https://letsencrypt.org/docs/rate-limits/)。
 
 保持 Caddy 运行，确保 A 和 AAAA 记录指向服务器，公网 TCP 80 可用于 HTTP-01，TCP 443 可用于 HTTPS。请保留 Caddy 数据目录。服务停用时会显示「已暂停」，已保存的配置与实际加载内容不一致时会提示「未能确认」。若受检证书已进入有效期最后 10% 且剩余不超过 7 天，脚本会提醒核对续期日志和域名解析。
 
@@ -186,7 +207,8 @@ Caddy 自动办理 HTTPS 证书。每次修改先校验配置，再应用并验�
 
 | 场景 | 操作和结果 |
 |---|---|
-| 软件管理 | **E → 1** 查看系统依赖，**E → 2** 校验缓存，**E → 3** 从当前安装包更新已部署的组件。 |
+| 软件管理 | **E → 1** 查看系统依赖，**E → 2** 校验缓存，**E → 3** 在线检查并一键更新脚本和已部署的组件。 |
+| 证书管理 | **T** 查看证书到期时间与自动续期状态，选择域名可手动刷新。 |
 | 查看节点 | 主菜单顶部显示面板、网站和客户端使用的协议地址。按 **C** 查看含凭据的完整链接，按 **S** 查看监听端口、来源限制、中转和落地。 |
 | 批量复制节点 | **9 → A** 导出本机和从节点的原始链接。**9 → Y** 复制节点 YAML。 |
 | 输入有误 | 交互终端只重问当前字段。输入 `:q` 或 `:Q` 取消当前表单。选择菜单里的 **0** 返回。 |
